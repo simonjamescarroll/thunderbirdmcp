@@ -29,9 +29,8 @@ from urllib.parse import unquote, urlparse
 import keyring
 
 from . import index as _index
-from .profile import find_profile
+from .profile import find_profile, read_prefs
 
-_PREF = re.compile(r'^user_pref\(("(?:[^"\\]|\\.)*"),\s*(.+)\);$')
 _DRAFT_ID = re.compile(r"^[a-f0-9]{32}$")
 _MESSAGE_ID = re.compile(r"^<[^\s<>@]+@[^\s<>@]+>$")
 _MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
@@ -39,19 +38,10 @@ _MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 def _prefs() -> dict:
     try:
-        path = find_profile() / "prefs.js"
-        contents = path.read_text(encoding="utf-8")
+        profile = find_profile()
     except FileNotFoundError:
         return {}
-    out = {}
-    for line in contents.splitlines():
-        match = _PREF.match(line.strip())
-        if match:
-            try:
-                out[json.loads(match[1])] = json.loads(match[2])
-            except (ValueError, TypeError):
-                continue
-    return out
+    return read_prefs(profile)
 
 
 def _header(value: str, name: str) -> str:

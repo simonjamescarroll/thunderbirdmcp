@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Accounts whose Local Directory lies outside the profile (Account Settings >
+  Server Settings) are indexed. Their store comes from `mail.server.<id>.directory`
+  or `directory-rel` in prefs.js, and their folders are named
+  `<directory name>/<folder>`, the account's existing IMAP prefix. Before, only
+  `<profile>/ImapMail` and `<profile>/Mail` were scanned and such accounts were
+  silently left out of search.
+
 ## 0.5.0 — 2026-11-26
 
 Focused on first-run experience and safer, leaner agent defaults.

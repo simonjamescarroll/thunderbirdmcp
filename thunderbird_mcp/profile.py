@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import configparser
+import json
 import os
+import re
 import sys
 import urllib.parse
 from dataclasses import dataclass
@@ -101,30 +103,103 @@ class Folder:
     mtime: float
 
 
-def _folder_name(profile: Path, mbox: Path) -> str:
+_PREF = re.compile(r'^user_pref\(("(?:[^"\\]|\\.)*"),\s*(.+)\);$')
+
+
+def read_prefs(profile: Path) -> dict:
+    """Return the user preferences in a profile's prefs.js; none if it is missing."""
+    try:
+        contents = (profile / "prefs.js").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    out = {}
+    for line in contents.splitlines():
+        match = _PREF.match(line.strip())
+        if match:
+            try:
+                out[json.loads(match[1])] = json.loads(match[2])
+            except (ValueError, TypeError):
+                continue
+    return out
+
+
+def _server_order(server: str) -> tuple[int, str]:
+    digits = server[len("server"):]
+    return (int(digits), server) if server.startswith("server") and digits.isdigit() else (sys.maxsize, server)
+
+
+def mail_stores(profile: Path) -> list[tuple[Path, str]]:
+    """Return each mail store root with the prefix of its folder names.
+
+    ImapMail and Mail hold one directory per account, so their folder names
+    already start with that directory. Thunderbird also lets an account keep its
+    store elsewhere (Server Settings > Local Directory); prefs.js then records it
+    in mail.server.<id>.directory-rel or .directory. Folders of such a store are
+    named after its directory, as the account's IMAP prefix expects. A store
+    that overlaps one already listed, or whose name another store already uses,
+    is left out so that every folder keeps one unique name.
+    """
+    stores = [(profile / base, "") for base in ("ImapMail", "Mail")]
+    covered = [root.resolve() for root, _ in stores]
+    names = set()
+    for root in covered:
+        if root.is_dir():
+            names.update(child.name for child in root.iterdir())
+    try:
+        prefs = read_prefs(profile)
+    except (OSError, UnicodeError):
+        prefs = {}
+    servers = {key.split(".")[2] for key in prefs
+               if key.startswith("mail.server.") and key.endswith((".directory", ".directory-rel"))}
+    for server in sorted(servers, key=_server_order):
+        candidates = []
+        relative = prefs.get(f"mail.server.{server}.directory-rel")
+        if isinstance(relative, str) and relative.startswith("[ProfD]"):
+            candidates.append(profile / relative[len("[ProfD]"):].lstrip("/\\"))
+        absolute = prefs.get(f"mail.server.{server}.directory")
+        if isinstance(absolute, str) and absolute and Path(absolute).expanduser().is_absolute():
+            candidates.append(Path(absolute).expanduser())
+        for candidate in candidates:
+            try:
+                directory = candidate.resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if not directory.is_dir():
+                continue
+            overlaps = any(directory == root or root in directory.parents or directory in root.parents
+                           for root in covered)
+            name = urllib.parse.unquote(directory.name)
+            if not overlaps and name not in names:
+                stores.append((directory, name))
+                covered.append(directory)
+                names.add(name)
+            break
+    return stores
+
+
+def _folder_name(profile: Path, mbox: Path, stores: list[tuple[Path, str]] | None = None) -> str:
     """Build a readable folder name from the mbox file path."""
-    for base in ("ImapMail", "Mail"):
-        root = profile / base
+    for root, prefix in stores if stores is not None else [(profile / base, "") for base in ("ImapMail", "Mail")]:
         try:
             rel = mbox.relative_to(root)
         except ValueError:
             continue
         # ".sbd" directories hold subfolders; collapse them into a path separator.
         parts = [urllib.parse.unquote(p[:-4] if p.endswith(".sbd") else p) for p in rel.parts]
-        return "/".join(parts)
+        return "/".join([prefix, *parts] if prefix else parts)
     return urllib.parse.unquote(mbox.name)
 
 
 def discover_folders(profile: Path) -> list[Folder]:
-    """Return Thunderbird mbox and Maildir folders in the profile.
+    """Return Thunderbird mbox and Maildir folders of the profile's mail stores.
 
     A file is treated as an mbox folder iff a sibling ``<name>.msf`` summary
     file exists — that is exactly how Thunderbird marks a real mail folder, and
     it cleanly skips .msf/.dat/.sbd and other metadata.
     """
     folders: list[Folder] = []
-    for base in ("ImapMail", "Mail"):
-        root = profile / base
+    stores = mail_stores(profile)
+    for root, _ in stores:
         if not root.is_dir():
             continue
         for msf in root.rglob("*.msf"):
@@ -139,13 +214,13 @@ def discover_folders(profile: Path) -> list[Folder]:
                 continue
             folders.append(
                 Folder(
-                    name=_folder_name(profile, mbox),
+                    name=_folder_name(profile, mbox, stores),
                     path=mbox,
                     size=st.st_size,
                     mtime=st.st_mtime,
                 )
             )
     from .maildir import discover
-    folders.extend(discover(profile))
+    folders.extend(discover(profile, stores))
     folders.sort(key=lambda f: f.name.lower())
     return folders

@@ -15,7 +15,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from .profile import Folder, _folder_name
+from .profile import Folder, _folder_name, mail_stores
 
 
 MAX_MESSAGE_BYTES = 100 * 1024 * 1024
@@ -75,11 +75,11 @@ def snapshot(path: Path, name: str = "") -> MaildirFolder:
                          entries=tuple(entries), fingerprint=fingerprint)
 
 
-def discover(profile: Path) -> list[MaildirFolder]:
+def discover(profile: Path, stores: list[tuple[Path, str]] | None = None) -> list[MaildirFolder]:
     """Discover only stores beneath Thunderbird's mail roots, including empty ones."""
     folders = []
-    for name in ("ImapMail", "Mail"):
-        root = profile / name
+    stores = mail_stores(profile) if stores is None else stores
+    for root, _ in stores:
         if not root.is_dir():
             continue
         for current, children, _ in os.walk(root, followlinks=False):
@@ -87,7 +87,7 @@ def discover(profile: Path) -> list[MaildirFolder]:
             children[:] = [child for child in children if child not in {"cur", "new", "tmp"}
                            and not (path / child).is_symlink()]
             if is_maildir(path):
-                folders.append(snapshot(path, _folder_name(profile, path)))
+                folders.append(snapshot(path, _folder_name(profile, path, stores)))
     return sorted(folders, key=lambda folder: folder.name.casefold())
 
 
