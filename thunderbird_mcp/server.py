@@ -341,26 +341,27 @@ def _start_background_build(full: bool) -> dict:
 
 
 @mcp.tool(annotations=WRITE_LOCAL)
-def reindex(full: bool = False, embeddings: bool = False) -> dict:
+def reindex(full: bool = False, embeddings: bool = False, folder: str | None = None) -> dict:
     """Refresh search from Thunderbird's downloaded mail without changing mail.
 
     Normally only changed folders are parsed and this returns when done. The
     first build, or full=True, runs in the background and returns immediately;
     call reindex again to see its progress. embeddings=True also computes local
-    semantic vectors, which can take several minutes.
+    semantic vectors, which can take several minutes. folder (a list_folders
+    name) refreshes only that folder, right away.
     """
     with _build_lock:
         running = bool(_build) and not _build.get("finished")
         last = dict(_build) if _build.get("finished") else None
-    if _background_builds and (running or full or not _index.default_db_path().is_file()
-                               or _index.build_incomplete()):
+    if _background_builds and (running or (folder is None and (
+            full or not _index.default_db_path().is_file() or _index.build_incomplete()))):
         if embeddings:
             raise ValueError("Build the index first, then call reindex(embeddings=True)")
         result = _start_background_build(full)
         if last and "error" in last["outcome"]:
             result["previous_error"] = last["outcome"]["error"]
         return result
-    stats = _index.reindex(full=full)
+    stats = _index.reindex(full=full, folder=folder)
     result = {"folders_indexed": stats.folders_indexed,
               "folders_unchanged": stats.folders_skipped,
               "messages_added": stats.messages_added, "seconds": stats.seconds,

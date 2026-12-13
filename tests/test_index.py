@@ -250,5 +250,55 @@ class IndexTests(MailFixture):
             conn.close()
 
 
+class FolderScopedReindexTests(MailFixture):
+    def subjects(self):
+        return sorted((row["folder"], row["subject"]) for row in self.rows())
+
+    def test_scoped_run_parses_only_the_chosen_folder_and_keeps_the_rest(self):
+        self.folder("INBOX", [mail("in1", "Inbox one")])
+        self.folder("Archive", [mail("ar1", "Archive one")])
+        self.refresh()
+        inbox = self.folder("INBOX", [mail("in1", "Inbox one"), mail("in2", "Inbox two")])
+        self.folder("Archive", [mail("ar1", "Archive one"), mail("ar2", "Archive two")])
+        parsed = []
+        original = index._iter_messages
+
+        def recording(path):
+            parsed.append(path)
+            return original(path)
+
+        with patch.object(index, "_iter_messages", side_effect=recording):
+            stats = self.refresh(folder="example.test/INBOX")
+        self.assertEqual(parsed, [inbox])
+        self.assertEqual((stats.folders_indexed, stats.folders_skipped), (1, 0))
+        self.assertEqual(self.subjects(), [
+            ("example.test/Archive", "Archive one"),
+            ("example.test/INBOX", "Inbox one"), ("example.test/INBOX", "Inbox two")])
+        self.assertEqual(self.refresh().folders_indexed, 1)
+        self.assertIn(("example.test/Archive", "Archive two"), self.subjects())
+
+    def test_folder_can_be_selected_by_path(self):
+        inbox = self.folder("INBOX", [mail("in1", "Inbox one")])
+        self.folder("Archive", [mail("ar1", "Archive one")])
+        self.assertEqual(self.refresh(folder=str(inbox)).folders_indexed, 1)
+        self.assertEqual(self.subjects(), [("example.test/INBOX", "Inbox one")])
+
+    def test_unknown_folder_is_an_error_and_changes_nothing(self):
+        self.folder("INBOX", [mail("in1", "Inbox one")])
+        self.refresh()
+        self.folder("INBOX", [mail("in1", "Inbox one"), mail("in2", "Inbox two")])
+        with self.assertRaisesRegex(ValueError, "example.test/Missing"):
+            self.refresh(folder="example.test/Missing")
+        self.assertEqual(self.subjects(), [("example.test/INBOX", "Inbox one")])
+
+    def test_scoped_first_run_leaves_the_build_marked_incomplete(self):
+        self.folder("INBOX", [mail("in1", "Inbox one")])
+        self.folder("Archive", [mail("ar1", "Archive one")])
+        self.refresh(folder="example.test/INBOX")
+        self.assertTrue(index.build_incomplete(self.db))
+        self.refresh()
+        self.assertFalse(index.build_incomplete(self.db))
+
+
 if __name__ == "__main__":
     unittest.main()

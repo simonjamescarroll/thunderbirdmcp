@@ -219,6 +219,7 @@ tbmail attachment-text 12345 1          # Read document text without exporting
 tbmail export 12345 ./message.eml
 tbmail export-attachment 12345 1 ./attachment.pdf
 tbmail reindex                         # Refresh downloaded mail
+tbmail reindex --folder mail.example.org/INBOX  # Refresh one folder only
 tbmail --json search 'invoice'          # Structured output for scripts/agents
 tbmail folders --account account2       # Folders in the local index
 tbmail folders --live --account account2
