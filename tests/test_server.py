@@ -141,6 +141,31 @@ class BackgroundIndexTests(unittest.TestCase):
                 self.assertEqual(refreshed["last_background_build"]["messages_added"], 1)
                 self.assertEqual(refreshed["messages_added"], 0)
 
+    def test_scoped_reindex_runs_in_the_foreground_before_any_build(self):
+        from thunderbird_mcp import server
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "profile" / "ImapMail" / "mail.example.test"
+            folder.mkdir(parents=True)
+            for name, word in (("INBOX", "quokka"), ("Archive", "wombat")):
+                message = EmailMessage()
+                message["Subject"], message["Message-ID"] = name, f"<{name}@example.test>"
+                message.set_content(word)
+                box = mailbox.mbox(folder / name)
+                box.add(message)
+                box.close()
+                (folder / f"{name}.msf").touch()
+            env = {key: value for key, value in os.environ.items() if not key.startswith("TB_")}
+            env.update(TB_PROFILE=str(root / "profile"), TB_MAIL_INDEX_DB=str(root / "index.sqlite"),
+                       TB_MCP_PROFILE="draft-only")
+            with patch.dict(os.environ, env, clear=True), patch.dict(server._build, clear=True), \
+                    patch.object(server, "_background_builds", True):
+                result = server.reindex(folder="mail.example.test/INBOX")
+                self.assertEqual((result["folders_indexed"], result["messages_added"]), (1, 1))
+                self.assertFalse(server._build)
+                with self.assertRaises(ValueError):
+                    server.reindex(folder="mail.example.test/Missing")
+
 
 class IndexRecoveryTests(unittest.TestCase):
     def test_failed_build_is_reported_and_interrupted_build_is_marked(self):

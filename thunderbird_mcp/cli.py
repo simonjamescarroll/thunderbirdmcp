@@ -101,6 +101,7 @@ def parser() -> argparse.ArgumentParser:
     reindex = command("reindex", "Refresh the local mail index")
     reindex.add_argument("--full", action="store_true")
     reindex.add_argument("--embeddings", action="store_true", help="Also refresh multilingual semantic embeddings")
+    reindex.add_argument("--folder", help="Refresh only this folder (name from `tbmail folders`, or its file path)")
 
     draft = command("draft", "Prepare a persistent draft without sending")
     draft.add_argument("--to", nargs="+", required=True)
@@ -313,7 +314,7 @@ def dispatch(args: argparse.Namespace) -> dict:
             return server.imap_list_folders(account=args.account)
         return server.list_folders(account=args.account)
     if args.command == "reindex":
-        return server.reindex(full=args.full, embeddings=args.embeddings)
+        return server.reindex(full=args.full, embeddings=args.embeddings, folder=args.folder)
     if args.command == "draft":
         return server.draft_email(to=args.to, subject=args.subject, body=_body(args),
             cc=args.cc, bcc=args.bcc, attachments=args.attach or None, account=args.account,

@@ -23,6 +23,14 @@ class CliTests(unittest.TestCase):
             self.assertTrue(cli.dispatch(cli.parser().parse_args(["send", "abc", "--confirm"]))["sent"])
         send.assert_called_once_with("abc", retry_failed=False)
 
+    def test_reindex_passes_the_folder_selector(self):
+        with patch("thunderbird_mcp.server.reindex", return_value={}) as reindex:
+            cli.dispatch(cli.parser().parse_args(["reindex", "--folder", "example.test/INBOX"]))
+            cli.dispatch(cli.parser().parse_args(["reindex", "--full"]))
+        self.assertEqual(reindex.call_args_list[0].kwargs,
+                         {"full": False, "embeddings": False, "folder": "example.test/INBOX"})
+        self.assertEqual(reindex.call_args_list[1].kwargs, {"full": True, "embeddings": False, "folder": None})
+
     def test_save_draft_dispatches_without_sending(self):
         with patch("thunderbird_mcp.server.save_draft_to_thunderbird", return_value={"saved": True}) as save, patch("thunderbird_mcp.server.send_draft") as send:
             self.assertTrue(cli.dispatch(cli.parser().parse_args(["save-draft", "abc"]))["saved"])

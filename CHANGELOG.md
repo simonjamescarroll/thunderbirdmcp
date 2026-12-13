@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Folder-scoped reindex.** `tbmail reindex --folder NAME` and the `reindex` tool's
+  `folder` argument refresh one folder; no other folder is parsed or changed.
+
 ## 0.6.0 — 2026-12-14
 
 Calendars and invitations, as an opt-in `calendar` toolset.

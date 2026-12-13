@@ -411,17 +411,26 @@ def reindex(
     full: bool = False,
     profile: Path | None = None,
     progress: Callable[[str], None] | None = None,
+    folder: str | None = None,
 ) -> IndexStats:
     """Refresh the index atomically per folder while preserving message IDs.
 
     A folder is re-parsed only when its mbox size or mtime changed since the
-    last run, so day-to-day reindexing is cheap.
+    last run, so day-to-day reindexing is cheap. ``folder`` (a folder name or
+    its file path) limits the run to that folder; no other folder is parsed.
     """
     from . import maildir, policy
     policy.require("index", tool="reindex")
     started = time.time()
     profile = profile or find_profile()
     folders = discover_folders(profile)
+    selected = folders
+    if folder is not None:
+        wanted_path = Path(folder).expanduser()
+        selected = [f for f in folders if f.name == folder or f.path == wanted_path]
+        if not selected:
+            raise ValueError(f"Unknown folder: {folder}. Use a name from `tbmail folders` or the folder's file path.")
+    scoped = folder is not None
     stats = IndexStats()
 
     # Folders commit one at a time, so an interrupted first build leaves a
@@ -435,7 +444,7 @@ def reindex(
         conn.commit()
         seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
 
-        for folder in folders:
+        for folder in selected:
             is_maildir = isinstance(folder, maildir.MaildirFolder)
             prior = seen.get(folder.name)
             if (
@@ -530,7 +539,7 @@ def reindex(
                 conn.execute("DELETE FROM maildir_entries WHERE folder=?", (row[0],))
                 conn.execute("DELETE FROM maildir_folders WHERE folder=?", (row[0],))
         conn.execute("UPDATE folders SET count=(SELECT count(*) FROM emails WHERE emails.folder=folders.folder)")
-        if not stats.folders_deferred:
+        if not stats.folders_deferred and not scoped:
             conn.execute("DELETE FROM index_meta WHERE key='build_incomplete'")
         conn.commit()
     finally:
