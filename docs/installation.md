@@ -208,6 +208,7 @@ commands can use `--account`.
 | --- | --- |
 | Profile not found | Set `TB_PROFILE` to the profile directory and run `tbmail accounts`. |
 | Local search has no recent messages | Let Thunderbird download the folders, then run `tbmail reindex`; use `--live` for current server mail. |
+| One mailbox must be searchable right away | Run `tbmail reindex --folder NAME` with a name from `tbmail folders`; only that folder is parsed. |
 | Maildir profile | Reindex to discover `cur` and `new` files. Temporary files are excluded. |
 | Credential or keyring error | Run from your logged-in desktop session and set credentials for the selected account and protocol. |
 | OAuth account cannot sign in | Use `tbmail auth-guide` and `tbmail auth-status`; check app registration, scopes, expiry and provider/tenant policy. |
