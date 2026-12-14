@@ -1,5 +1,6 @@
 """Profile discovery checks never inspect a user's real Thunderbird directory."""
 
+from contextlib import closing
 import json
 import mailbox
 import os
@@ -144,7 +145,7 @@ class ExternalStoreTests(unittest.TestCase):
         write_prefs(self.profile, {"mail.server.server2.directory": str(self.outside)})
         database = self.root / "index.sqlite"
         index.reindex(db_path=database, profile=self.profile)
-        with sqlite3.connect(database) as conn:
+        with closing(sqlite3.connect(database)) as conn:
             rows = conn.execute("SELECT folder, subject FROM emails ORDER BY folder").fetchall()
         self.assertEqual(rows, [("imap.example.test-1/INBOX", "inside"), ("mail.example.test/INBOX", "outside inbox")])
 
