@@ -329,7 +329,7 @@ send, move or export. Set these in the client's MCP environment to change that.
 | `TB_MCP_PROFILE=draft-only` | Default. Adds drafting and saving drafts to Thunderbird. |
 | `TB_MCP_PROFILE=full` | Adds sending, mailbox changes and file exports. |
 | `TB_MCP_TOOLSETS=core` | Default. Search, read, attachments, drafts and, with `full`, send/move/flags. |
-| `TB_MCP_TOOLSETS=core,organize,export` | Adds folder management and triage, or exports. Others: `automation` (scheduled send, events, operations, `send_email`), `provider` (Gmail/Graph), `admin` (identities, OAuth/OCR diagnostics). |
+| `TB_MCP_TOOLSETS=core,organize,export` | Adds folder management and triage, or exports. Others: `automation` (scheduled send, events, operations, `send_email`), `provider` (Gmail/Graph), `calendar` (calendars, invitations, `create_event`), `admin` (identities, OAuth/OCR diagnostics). |
 | `TB_MCP_TOOLSETS=all` | Every tool. |
 | `TB_MCP_TOOLS=a,b` | Explicit allowlist; overrides toolsets. |
 
@@ -337,7 +337,8 @@ Profiles are enforced at dispatch; toolsets only decide which tools an agent see
 and can call. `tbmail`, your own terminal CLI, keeps every tool and the `full`
 profile unless you set these variables. Restrictions apply at dispatch and operation boundaries, including background
 delivery. Live references use `organize_emails`; the older `move_emails` path
-continues to accept indexed IDs. Calendar read tools only read Thunderbird's local
+continues to accept indexed IDs. Agents see the calendar tools only with the
+`calendar` toolset (`TB_MCP_TOOLSETS=core,calendar`). Calendar read tools only read Thunderbird's local
 calendar stores, so cached network calendars are as current as Thunderbird's
 last sync. `create_event` (capability `calendar-write`, only in `full`) writes
 one event directly to a CalDAV calendar from Thunderbird's registry. With

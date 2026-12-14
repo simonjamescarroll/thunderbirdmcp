@@ -81,6 +81,10 @@ TOOLSETS = {
         "provider_search", "provider_labels", "provider_update_labels",
         "save_draft_to_provider", "send_draft_via_provider",
     }),
+    "calendar": frozenset({
+        "list_calendars", "list_events", "get_event",
+        "get_invitation", "draft_invitation_reply", "create_event",
+    }),
     "admin": frozenset({
         "list_identities", "authentication_evidence",
         "oauth_setup_guide", "ocr_status",

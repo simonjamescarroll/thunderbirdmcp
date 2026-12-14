@@ -973,7 +973,7 @@ def main(argv: list[str] | None = None) -> None:
         description="Thunderbird mail MCP server (stdio). MCP clients start this; "
                     "run thunderbird-mcp-setup to register it, and tbmail for the command line.",
         epilog="Environment: TB_MCP_PROFILE=read-only|draft-only|full (default draft-only); "
-               "TB_MCP_TOOLSETS=core,organize,export,automation,provider,admin or all (default core).")
+               "TB_MCP_TOOLSETS=core,organize,export,automation,provider,calendar,admin or all (default core).")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     # Unknown arguments are ignored so existing client configs keep starting.
     parser.parse_known_args(argv)

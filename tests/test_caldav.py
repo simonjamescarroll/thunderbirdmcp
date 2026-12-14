@@ -642,6 +642,7 @@ class CalDAVProtocolTests(unittest.IsolatedAsyncioTestCase):
             base = {key: value for key, value in os.environ.items() if not key.startswith("TB_")}
             base.update(TB_PROFILE=str(profile), TB_MAIL_INDEX_DB=str(root / "mail.sqlite"),
                         TB_OUTBOX_DB=str(root / "outbox.sqlite"), PYTHON_KEYRING_BACKEND="fake_keyring.Keyring",
+                        TB_MCP_PROFILE="full", TB_MCP_TOOLSETS="core,calendar",
                         PYTHONPATH=os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")])))
 
             async def run(environment):

@@ -25,6 +25,8 @@
   capability `calendar-write` (only in `full`) and
   `tbmail password-set --protocol caldav --calendar ID`. Limits are in the
   [workflow guide](docs/workflows.md#calendars-and-invitations).
+- New `calendar` toolset holding all six calendar and invitation tools. It is
+  opt-in, so agents see them with `TB_MCP_TOOLSETS=core,calendar` (or `all`).
 
 ### Changed
 

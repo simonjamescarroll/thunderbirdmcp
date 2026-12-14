@@ -232,6 +232,9 @@ scanned documents without extracted text are reported explicitly.
 
 ## Calendars and invitations
 
+MCP clients see these tools only with the `calendar` toolset
+(`TB_MCP_TOOLSETS=core,calendar`); `tbmail` always has them.
+
 ```sh
 tbmail call list_calendars
 tbmail call list_events --args '{"start":"2026-03-16","end":"2026-03-22","timezone":"Europe/Berlin"}'

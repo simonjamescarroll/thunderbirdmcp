@@ -333,7 +333,7 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
             index.reindex(db_path=database, profile=profile)
             base = {key: value for key, value in os.environ.items() if not key.startswith("TB_")}
             base.update(TB_PROFILE=str(profile), TB_MAIL_INDEX_DB=str(database),
-                        TB_OUTBOX_DB=str(root / "outbox.sqlite"))
+                        TB_OUTBOX_DB=str(root / "outbox.sqlite"), TB_MCP_TOOLSETS="core,calendar")
 
             async def run(environment, exercise):
                 parameters = StdioServerParameters(command=sys.executable, args=["-m", "thunderbird_mcp.server"],
