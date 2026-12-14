@@ -8,6 +8,7 @@ import mailbox
 import os
 import sys
 import tempfile
+import time
 import unittest
 from email.message import EmailMessage
 from pathlib import Path
@@ -17,6 +18,13 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from thunderbird_mcp import index
+
+
+def wait_for_build(server, seconds=10):
+    """Wait for the background build, which must not outlive a test's patches."""
+    deadline = time.monotonic() + seconds
+    while not server._build.get("finished") and time.monotonic() < deadline:
+        time.sleep(0.02)
 
 
 class ReplyRecipientsTests(unittest.TestCase):
@@ -109,7 +117,6 @@ class ToolsetTests(unittest.TestCase):
 
 class BackgroundIndexTests(unittest.TestCase):
     def test_first_build_runs_in_background_and_search_explains_state(self):
-        import time
         from thunderbird_mcp import server
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -131,10 +138,7 @@ class BackgroundIndexTests(unittest.TestCase):
                 missing = server.search_email("quokka", semantic=False)
                 self.assertIn("Call reindex", missing["error"])
                 self.assertEqual(server.reindex()["status"], "started")
-                for _ in range(200):
-                    if server._build.get("finished"):
-                        break
-                    time.sleep(0.05)
+                wait_for_build(server)
                 self.assertNotIn("error", server._build["outcome"])
                 self.assertEqual(server.search_email("quokka", semantic=False)["count"], 1)
                 refreshed = server.reindex()
@@ -169,7 +173,6 @@ class BackgroundIndexTests(unittest.TestCase):
 
 class IndexRecoveryTests(unittest.TestCase):
     def test_failed_build_is_reported_and_interrupted_build_is_marked(self):
-        import time
         from thunderbird_mcp import index, server
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -178,16 +181,16 @@ class IndexRecoveryTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), patch.dict(server._build, clear=True), \
                     patch.object(server, "_background_builds", True):
                 self.assertEqual(server.reindex()["status"], "started")
-                for _ in range(100):
-                    if server._build.get("finished"):
-                        break
-                    time.sleep(0.02)
+                wait_for_build(server)
                 failure = server.search_email("anything", semantic=False)["error"]
                 self.assertIn("failed", failure)
                 self.assertIn("TB_PROFILE", failure)
                 self.assertIn("error", server.mail_status()["index_build"]["outcome"])
                 retried = server.reindex()
                 self.assertIn("previous_error", retried)
+                # Left running, the retry would go on against the real profile
+                # and index once these patches are undone.
+                wait_for_build(server)
 
             folder = root / "profile" / "ImapMail" / "mail.example.test"
             folder.mkdir(parents=True)
