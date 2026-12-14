@@ -5,7 +5,8 @@
 ### Added
 
 - **Folder-scoped reindex.** `tbmail reindex --folder NAME` and the `reindex` tool's
-  `folder` argument refresh one folder; no other folder is parsed or changed.
+  `folder` argument refresh one folder; no other folder is parsed. Proposed and
+  implemented by D Povesma (@povesma, #6).
 
 ## 0.6.0 — 2026-12-14
 

@@ -170,6 +170,14 @@ class BackgroundIndexTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     server.reindex(folder="mail.example.test/Missing")
 
+    def test_scoped_reindex_during_a_build_says_the_folder_was_not_refreshed(self):
+        from thunderbird_mcp import server
+        with patch.dict(server._build, {"started": time.time(), "folders_started": 0}, clear=True), \
+                patch.object(server, "_background_builds", True):
+            result = server.reindex(folder="mail.example.test/INBOX")
+        self.assertEqual(result["status"], "building")
+        self.assertIn("mail.example.test/INBOX was not refreshed", result["notice"])
+
 
 class IndexRecoveryTests(unittest.TestCase):
     def test_failed_build_is_reported_and_interrupted_build_is_marked(self):

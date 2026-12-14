@@ -348,7 +348,8 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
     first build, or full=True, runs in the background and returns immediately;
     call reindex again to see its progress. embeddings=True also computes local
     semantic vectors, which can take several minutes. folder (a list_folders
-    name) refreshes only that folder, right away.
+    name) refreshes only that folder, right away; while a background build is
+    running it is not refreshed and the result says so.
     """
     with _build_lock:
         running = bool(_build) and not _build.get("finished")
@@ -360,6 +361,9 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
         result = _start_background_build(full)
         if last and "error" in last["outcome"]:
             result["previous_error"] = last["outcome"]["error"]
+        if folder is not None:
+            result["notice"] = (f"{folder} was not refreshed because a background build is running; "
+                                "call reindex with this folder again when it has finished.")
         return result
     stats = _index.reindex(full=full, folder=folder)
     result = {"folders_indexed": stats.folders_indexed,
