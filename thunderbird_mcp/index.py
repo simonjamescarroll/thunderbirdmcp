@@ -424,18 +424,19 @@ def reindex(
     started = time.time()
     profile = profile or find_profile()
     folders = discover_folders(profile)
-    selected = folders
-    if folder is not None:
-        wanted_path = Path(folder).expanduser()
-        selected = [f for f in folders if f.name == folder or f.path == wanted_path]
-        if not selected:
-            raise ValueError(f"Unknown folder: {folder}. Use a name from `tbmail folders` or the folder's file path.")
-    scoped = folder is not None
+    # The loop below reuses the name ``folder`` for each discovered folder.
+    wanted, scoped, selected = folder, folder is not None, folders
+    if scoped:
+        wanted_path = Path(os.path.abspath(Path(wanted).expanduser()))
+        selected = [f for f in folders if f.name == wanted or f.path == wanted_path]
+    unknown = ValueError(f"Unknown folder: {wanted}. Use a name from `tbmail folders` or the folder's file path.")
     stats = IndexStats()
 
     # Folders commit one at a time, so an interrupted first build leaves a
     # usable but partial index. Mark it until a run finishes every folder.
     fresh = not Path(db_path or default_db_path()).expanduser().is_file()
+    if scoped and not selected and fresh:
+        raise unknown
     conn = connect(db_path)
     try:
         maildir.ensure_schema(conn)
@@ -443,6 +444,12 @@ def reindex(
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
         conn.commit()
         seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
+        # Discovery skips a folder Thunderbird has emptied to a zero-length file.
+        # While it is still indexed it is a valid choice: nothing is parsed and
+        # the cleanup below drops its rows.
+        if scoped and not selected and not any(
+                wanted == row["folder"] or str(wanted_path) == row["path"] for row in seen.values()):
+            raise unknown
 
         for folder in selected:
             is_maildir = isinstance(folder, maildir.MaildirFolder)

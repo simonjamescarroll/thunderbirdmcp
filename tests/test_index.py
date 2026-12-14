@@ -282,6 +282,7 @@ class FolderScopedReindexTests(MailFixture):
         self.folder("Archive", [mail("ar1", "Archive one")])
         self.assertEqual(self.refresh(folder=str(inbox)).folders_indexed, 1)
         self.assertEqual(self.subjects(), [("example.test/INBOX", "Inbox one")])
+        self.assertEqual(self.refresh(folder=os.path.relpath(inbox)).folders_skipped, 1)
 
     def test_unknown_folder_is_an_error_and_changes_nothing(self):
         self.folder("INBOX", [mail("in1", "Inbox one")])
@@ -290,6 +291,22 @@ class FolderScopedReindexTests(MailFixture):
         with self.assertRaisesRegex(ValueError, "example.test/Missing"):
             self.refresh(folder="example.test/Missing")
         self.assertEqual(self.subjects(), [("example.test/INBOX", "Inbox one")])
+
+    def test_unknown_folder_does_not_create_an_index(self):
+        self.folder("INBOX", [mail("in1", "Inbox one")])
+        with self.assertRaises(ValueError):
+            self.refresh(folder="example.test/Missing")
+        self.assertFalse(self.db.exists())
+
+    def test_emptied_folder_is_dropped_rather_than_unknown(self):
+        inbox = self.folder("INBOX", [mail("in1", "Inbox one")])
+        self.folder("Archive", [mail("ar1", "Archive one")])
+        self.refresh()
+        inbox.write_bytes(b"")
+        self.assertEqual(self.refresh(folder="example.test/INBOX").folders_indexed, 0)
+        self.assertEqual(self.subjects(), [("example.test/Archive", "Archive one")])
+        with self.assertRaises(ValueError):
+            self.refresh(folder="example.test/INBOX")
 
     def test_scoped_first_run_leaves_the_build_marked_incomplete(self):
         self.folder("INBOX", [mail("in1", "Inbox one")])

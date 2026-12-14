@@ -373,7 +373,7 @@ sync new messages and folders before local search can find them. Refreshing
 this index does not fetch mail from IMAP. To refresh one folder only, use
 `tbmail reindex --folder NAME` or the `reindex` tool's `folder` argument, with a
 name from `tbmail folders` / `list_folders` (or the folder's file path): no other
-folder is parsed or changed, and an unknown folder is an error. Local exports need the local original;
+folder is parsed, and an unknown folder is an error. Local exports need the local original;
 live references fetch their original from IMAP. Reads do not change read/unread
 flags. Bodies are indexed up to 50,000 characters, with truncation reported.
 Export original `.eml` files for complete local content. Exports do not overwrite
