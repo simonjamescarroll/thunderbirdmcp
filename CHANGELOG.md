@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### Added
+
+- Read-only calendars: `list_calendars`, `list_events` and `get_event` read
+  snapshots of Thunderbird's local calendar stores, expand recurrences with
+  EXDATE/RDATE and modified occurrences within Thunderbird's own rule limits
+  and per-call time limits, and report each store file's `store_modified` time.
+  Cached network calendars are only as current as Thunderbird's last sync.
+- Invitations: `get_invitation` parses bounded `text/calendar`/`.ics` parts;
+  `draft_invitation_reply` prepares an iMIP accept/decline/tentative reply to the
+  organizer as an ordinary reviewable draft. It never sends by itself and does
+  not update the user's own calendar. An ORGANIZER matching neither From nor
+  Sender needs explicit `allow_organizer_mismatch`.
+- CalDAV event creation: `create_event` writes one non-recurring event, with
+  optional attendees, to a writable CalDAV calendar from Thunderbird's registry
+  after a preview and `confirm=true`. The confirm `uid` is a digest of the
+  previewed content and expires after 24 hours, so only a freshly previewed
+  event can be written; an existing event is reported, not rewritten.
+  Invitation delivery is reported as unknown unless the server states it;
+  `invite_by_mail` asks the server not to send and prepares a `METHOD:REQUEST`
+  draft for `send_draft`. Attendees require `send_draft` to be permitted. New
+  capability `calendar-write` (only in `full`) and
+  `tbmail password-set --protocol caldav --calendar ID`. Limits are in the
+  [workflow guide](docs/workflows.md#calendars-and-invitations).
+
+### Changed
+
+- Calendar reads and invitation replies no longer need the native companion,
+  which remains responsible for event edits and deletions, tasks, contacts,
+  filters and settings. Under `TB_MCP_ACCOUNTS`, only calendars whose explicit invitation
+  identity maps to one permitted account are visible.
+- New runtime dependency: `python-dateutil` for recurrence rules. Embedded
+  VTIMEZONE definitions are evaluated by a bounded built-in parser, after any
+  known IANA TZID.
+- Invitation reply drafts cannot be edited (prepare a new reply) and are not
+  handed to Thunderbird or provider Drafts, whose composers may drop the
+  calendar part.
+
 ### Fixed
 
 - Accounts whose Local Directory lies outside the profile (Account Settings >
@@ -10,6 +47,16 @@
   `<directory name>/<folder>`, the account's existing IMAP prefix. Before, only
   `<profile>/ImapMail` and `<profile>/Mail` were scanned and such accounts were
   silently left out of search.
+- `draft_forward` (and the new `draft_invitation_reply`) now authorize reading
+  the original message against the account that owns it. Previously an explicit
+  `account` was used for that check; under `TB_MCP_ACCOUNTS` the index's
+  row-level account scope still refused other accounts' messages, so this is
+  hardening rather than a reachable bypass.
+
+Validated with synthetic stores, mail and a loopback CalDAV server. One real
+event with an attendee was written to a SOGo server; whether the server
+notified the attendee is unconfirmed. No real mail client has processed a
+generated invitation reply.
 
 ## 0.5.0 — 2026-11-26
 

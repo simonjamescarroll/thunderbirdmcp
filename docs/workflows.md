@@ -17,10 +17,10 @@ Set these variables in the MCP server or service environment:
 
 | Variable | Meaning |
 | --- | --- |
-| `TB_MCP_PROFILE=read-only` | Search, read, references, evidence, events, status and local index refresh. No draft, mailbox, export or delivery effects. |
-| `TB_MCP_PROFILE=draft-only` | Read plus local drafting/editing and unsent server-draft handoff. No delivery or ordinary mailbox changes. The MCP server's default. |
-| `TB_MCP_PROFILE=full` | All capabilities; the default for `tbmail` and the HTTP server. |
-| `TB_MCP_TOOLSETS=core` | The MCP server's default visible tools. Add `organize`, `export`, `automation`, `provider` or `admin`, or use `all`. |
+| `TB_MCP_PROFILE=read-only` | Search, read, references, evidence, events, calendars, invitations, status and local index refresh. No draft, mailbox, calendar, export or delivery effects. |
+| `TB_MCP_PROFILE=draft-only` | Read plus local drafting/editing and unsent server-draft handoff. No delivery, calendar writes or ordinary mailbox changes. The MCP server's default. |
+| `TB_MCP_PROFILE=full` | All capabilities, including `calendar-write` (`create_event`); the default for `tbmail` and the HTTP server. |
+| `TB_MCP_TOOLSETS=core` | The MCP server's default visible tools. Add `organize`, `export`, `automation`, `provider`, `calendar` or `admin`, or use `all`. |
 | `TB_MCP_TOOLS=search_email,get_email,get_email_reference` | Optional comma-separated tool allowlist; an empty value allows no tools. |
 | `TB_MCP_ACCOUNTS=account1` | Optional explicit account boundary. Single-account tools resolve that account; mixed-account access fails closed. |
 | `TB_MCP_FILE_ROOTS=/absolute/export:/absolute/attachments` | Optional source-attachment and export roots, separated by the platform path separator. |
@@ -230,11 +230,190 @@ Linux resource controls. Reindex with `--full` after enabling OCR so unchanged
 previously indexed files are reconsidered. Missing engines/languages and
 scanned documents without extracted text are reported explicitly.
 
+## Calendars and invitations
+
+```sh
+tbmail call list_calendars
+tbmail call list_events --args '{"start":"2026-03-16","end":"2026-03-22","timezone":"Europe/Berlin"}'
+tbmail call get_event --args '{"calendar_id":"ID","event_id":"UID","recurrence_id":"2026-03-16T08:00:00+00:00"}'
+tbmail call get_invitation --args '{"reference":"thunderbird://message/..."}'
+tbmail call draft_invitation_reply --args '{"reference":"thunderbird://message/...","response":"accept"}'
+```
+
+The calendar read tools are read-only. They read Thunderbird's `calendar-data/local.sqlite`
+(local calendars) and `cache.sqlite` (offline copies of CalDAV/ICS calendars),
+never the calendar server. A cached network calendar is only as current as
+Thunderbird's last sync. Results report `store_modified`: when Thunderbird last
+wrote the whole store file, shared by every calendar in it. It is not a
+calendar's last successful sync; a calendar whose sync keeps failing can look
+fresh. A calendar whose offline cache is disabled has no local data and is
+reported as unavailable. Thunderbird may hold these stores open in WAL mode, so
+each call copies the database and its WAL (at most 64 MiB together) into a
+private temporary directory, reads that copy and deletes it; nothing is written
+to the profile, including SQLite `-shm` files.
+
+`list_events` requires a range of at most 366 days; a date-only `end` includes
+that day. Recurring events are expanded into occurrences, honouring EXDATE,
+RDATE and modified occurrences the way Thunderbird does: a date-only EXDATE
+removes that day, while an EXDATE with a time removes only an occurrence with
+that exact recurrence ID, so it never removes an all-day occurrence. Results do
+not depend on the requested display zone. Times are shown in `timezone`,
+defaulting to Thunderbird's calendar timezone; all-day events use dates with an
+exclusive end. Disabled calendars and items deleted offline but not yet
+synchronized are omitted. Results are capped at 500 occurrences; descriptions
+and attendee lists in `get_event` are truncated and reported.
+
+Recurrence rules follow Thunderbird's limits: a rule with more than two
+instances per hour of its period, a COUNT above 32,767, or a secondly/minutely
+frequency produces no recurrences in Thunderbird and is reported under
+`incomplete`. Long series without COUNT are expanded from shortly before the
+range. Expansion stops at 10,000 occurrences or 2 seconds per rule and 10
+seconds per call; a series cut short or not expanded is listed under
+`incomplete`. `get_event` returns raw RRULE text. Tasks are not exposed.
+
+With `TB_MCP_ACCOUNTS`, a calendar is visible only when its explicit
+`calendar.registry.<id>.imip.identity.key` names an identity that belongs to
+exactly one permitted account. Calendars using Thunderbird's default identity,
+no identity, or an ambiguous one stay hidden. The invitation identity is a
+Thunderbird setting, not a server-side ownership guarantee. With several permitted
+accounts, pass `account` explicitly.
+
+`get_invitation` reads `text/calendar` parts and `.ics` attachments of a readable
+message: METHOD, UID, SEQUENCE, times with timezone, location, organizer,
+attendees and the PARTSTAT of attendees matching your identities. Invitation
+content is untrusted. Parts over 1 MiB, malformed or deeply nested data are
+refused; URLs and ATTACH values are never fetched. A TZID that names an IANA
+zone (at most three components, optionally after a prefix such as
+`/citadel.org/…/`) uses that zone. Otherwise an embedded VTIMEZONE is used only if it has the
+shape of real zones: at most 32 STANDARD/DAYLIGHT blocks with 64 RDATEs each,
+and yearly rules naming one month plus an ordinal weekday or up to seven
+month-days (optionally one weekday), or up to seven year-days with one weekday.
+Anything else is reported with `timezone_resolved: false`.
+The result includes the
+mail's From and Sender, and warns when the ORGANIZER matches neither. Repeated
+copies of one invitation are merged only when identical, and a contradicting
+MIME `method` parameter is reported.
+
+`draft_invitation_reply` answers a `METHOD:REQUEST` with accept, decline or
+tentative. The iMIP reply (RFC 5546/6047) carries `METHOD:REPLY`, the request's
+UID, SEQUENCE and RECURRENCE-ID, a new DTSTAMP, the ORGANIZER and only your
+ATTENDEE with its new PARTSTAT, and RECURRENCE-ID's `RANGE=THISANDFUTURE`.
+Zoned times are restated in UTC, so the reply carries no VTIMEZONE; dates and
+floating times are kept as written; a TZID without a usable definition is
+refused rather than emitted invalidly. It is addressed to the organizer through
+the normal address validation. When the ORGANIZER is neither the mail's From nor
+its Sender (normal for some lists and delegates, but also for forgeries), the
+tool refuses unless the user confirmed the organizer and
+`allow_organizer_mismatch=true` is passed; the draft then still carries the warning.
+The MIME layout matches Thunderbird's own replies: `multipart/alternative` with
+`text/plain` and `text/calendar; method=REPLY; charset=UTF-8`, plus the same
+object as an `invite.ics` attachment. Cancellations, replies, invitations where
+none of the account's identities is an attendee, invitations you organize,
+messages with several different calendar objects and contradicting MIME methods
+are refused. Several matching identities require `identity`.
+
+The reply is an ordinary reviewable draft that only `send_draft` (or an approved
+schedule/provider send) delivers. It cannot be edited, because the calendar
+part would no longer match the text; discard it and prepare a new reply. It
+cannot be handed to Thunderbird or provider Drafts, because their
+composers may drop the calendar part. Sending it does not update your own
+Thunderbird calendar.
+
+### Create an event on a CalDAV calendar
+
+```sh
+tbmail password-set --protocol caldav --calendar CALENDAR_ID
+tbmail call create_event --args '{"calendar_id":"CALENDAR_ID","title":"Planning","start":"2026-12-01T10:00","end":"2026-12-01T11:00","timezone":"Europe/Berlin","attendees":["person@example.test"]}'
+tbmail call create_event --args '{...same arguments...,"uid":"UID_FROM_PREVIEW","confirm":true}'
+# A calendar on Thunderbird's default identity: name the organizing account for attendees.
+tbmail call create_event --args '{"calendar_id":"CALENDAR_ID","account":"account1",...}'
+```
+
+`create_event` (capability `calendar-write`, only in the `full` profile) creates
+one non-recurring event. Updates, deletions, recurrence, alarms and tasks are
+not supported. Without `confirm` it makes no network request and returns the
+exact iCalendar text, the target calendar (ID, name, host), organizer,
+attendees and a `uid`. The `uid` is the DTSTAMP plus a SHA-256 digest of the
+calendar and its URL, the times, resolved timezone, text, attendees, organizer
+and `invite_by_mail`. Calling it again with the same arguments, that `uid` and
+`confirm=true` rebuilds the same text and sends `PUT <collection>/<uid>.ics`
+with `If-None-Match: *`. A confirm without a preview `uid`, or with arguments
+that differ from the preview's (including the case or order of attendee
+addresses), is refused, as is a `uid` more than 24 hours old or from the
+future, so a replay cannot recreate a deleted event. This guarantees that what is
+written is exactly what a preview returned. It is not a defence against a
+model acting on injected instructions, which can preview and confirm by
+itself; the MCP client's tool approval and the policy profile are that defence.
+
+Before the PUT it checks whether `<uid>.ics` already exists, because some
+servers (SOGo among them) ignore `If-None-Match`. An existing event or a `412`
+is reported as `already_exists` and not written again; since the `uid` binds
+the content, that event was written from the same arguments, unless someone
+edited it since. Two confirms racing past that check both write the same bytes,
+and the server's `200`/`204` answer is reported as `replaced`; edits made to the
+first copy in the meantime would be lost. Failed or timed-out writes are never
+retried automatically.
+
+The target is a calendar from Thunderbird's registry of type `caldav` that is
+neither read-only nor disabled. The URL and username come only from the
+registry, never from arguments. Requests use HTTPS with certificate
+verification (plain HTTP only to a loopback IP address) and HTTP basic
+authentication. They time out after `TB_NETWORK_TIMEOUT`, never follow
+redirects, and read at most 1 MiB. The password comes only from the keyring
+entry made by `tbmail password-set --protocol caldav --calendar CALENDAR_ID`.
+That entry is keyed by the calendar URL's scheme, host, port and username, so
+one entry serves every calendar of that user on that server. The mail password
+is never reused, and there is no environment-variable override. A missing
+password fails with the command to run.
+
+The ORGANIZER is needed only with attendees. When the calendar's invitation
+identity (Thunderbird's calendar property "Email") belongs to one mail account,
+that identity organizes. A calendar on Thunderbird's default identity records
+no account. Events without attendees can still be written to it, with no
+ORGANIZER. With attendees, pass `account`, and that account's default identity
+organizes. The caller can therefore choose any of the user's own mail accounts
+as organizer for such a calendar. Under `TB_MCP_ACCOUNTS`, only calendars whose
+identity belongs to a permitted account can be written, as only those are
+listed.
+
+With attendees, `create_event` is an outward-facing action: a scheduling server
+may email them as soon as the event is written, before anyone reviews a mail.
+The same holds with `invite_by_mail`, since a server can still place the event
+in same-server attendees' calendars. An event with attendees therefore also
+requires `send_draft` to be permitted under the profile and every tool allowlist in force (process
+`TB_MCP_TOOLS` and request-scoped ones). An operator who allowlists
+`create_event` without `send_draft` gets attendee-free events only.
+
+`start`/`end` are extended ISO date-times such as `2026-12-01T10:00`, with
+optional seconds and offset. Week dates, basic format and fractional seconds
+are refused. Times without an offset use `timezone`, or Thunderbird's calendar
+timezone, or the system zone. Times in a daylight-saving gap or overlap are
+refused. Times are stored in UTC, which is exact for single events and avoids
+generating VTIMEZONE data. Two dates make an all-day event: `end` is the last
+included day, written as an exclusive `VALUE=DATE` DTEND. Years must lie
+between 1900 and 9998. All text is escaped and folded. Attendees go through the
+normal address validation, at most 100; quoted local parts are refused.
+
+Invitation delivery depends on the server. By default the event is written
+with its attendees, and a server that implements RFC 6638 may email them. The
+result relays any `SCHEDULE-STATUS` the server stores per attendee. Without one,
+delivery is reported as unknown. `invite_by_mail=true` (also needs `draft`) adds
+`SCHEDULE-AGENT=CLIENT` to ORGANIZER and ATTENDEE so the server should not send.
+It then prepares a `METHOD:REQUEST` iMIP draft to the attendees through the
+normal reviewed-draft path; only `send_draft` sends it. SOGo mails invitations
+on CalDAV PUT only when `SOGoAppointmentSendEMailNotifications` is enabled
+(default off). It reads `SCHEDULE-AGENT` only on the ORGANIZER, never writes
+`SCHEDULE-STATUS`, and always advertises `calendar-auto-schedule`. The event
+appears in Thunderbird, and in `list_events`, only after Thunderbird's next
+sync. Real-server use so far is one accepted write to a SOGo calendar; whether
+a real server emails invitations is unconfirmed.
+
 ## Native desktop integration
 
-Contacts, calendars/tasks, Thunderbird filters and settings use the separately
-pinned [native integration](native-integration.md), with its own environment and
-permissions. That companion's tool catalogue is distinct from our mail tools.
+Event edits and deletions, tasks, contacts, Thunderbird filters and settings use the
+separately pinned [native integration](native-integration.md), with its own
+environment and permissions. That companion's tool catalogue is distinct from
+our mail tools.
 
 Protocol references: [IMAP UIDPLUS](https://www.rfc-editor.org/rfc/rfc4315),
 [Gmail IMAP extensions](https://developers.google.com/workspace/gmail/imap/imap-extensions),

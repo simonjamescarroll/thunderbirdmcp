@@ -64,7 +64,8 @@ def parser() -> argparse.ArgumentParser:
     auth_login.add_argument("--port", type=int, default=0)
     password_set = command("password-set", "Save an account-specific password in the system keyring")
     password_set.add_argument("--account", help="Thunderbird account ID")
-    password_set.add_argument("--protocol", choices=("imap", "smtp"), default="imap")
+    password_set.add_argument("--protocol", choices=("imap", "smtp", "caldav"), default="imap")
+    password_set.add_argument("--calendar", help="Calendar ID from list_calendars; required for caldav")
     password_set.add_argument("--stdin", action="store_true", help="Read one password line from stdin instead of a hidden prompt")
     search = command("search", "Search mail by keywords, meaning or filters")
     search.add_argument("query", nargs="*", help='Search text; filters include from:, folder:, after: and before:; omit for recent mail')
@@ -278,8 +279,14 @@ def dispatch(args: argparse.Namespace) -> dict:
     if args.command == "password-set":
         from . import outgoing
         import getpass
-        config = outgoing.account_config(args.account)
-        secret = sys.stdin.readline(32769).removesuffix("\n").removesuffix("\r") if args.stdin else getpass.getpass("Mail password: ")
+        if (args.protocol == "caldav") != (args.calendar is not None) or (args.calendar and args.account):
+            raise ValueError("Use --calendar (and no --account) exactly when --protocol is caldav")
+        config = outgoing.account_config(args.account) if args.protocol != "caldav" else None
+        prompt = "CalDAV password: " if config is None else "Mail password: "
+        secret = sys.stdin.readline(32769).removesuffix("\n").removesuffix("\r") if args.stdin else getpass.getpass(prompt)
+        if config is None:
+            from . import caldav
+            return caldav.store_password(args.calendar, secret)
         return outgoing.store_password(config, args.protocol, secret)
     if args.command == "search":
         if args.live:

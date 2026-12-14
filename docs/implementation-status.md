@@ -30,7 +30,7 @@ or deliveries are needed to build and test these changes.
 | R17 | Implemented | Authenticated stateless Streamable HTTP, explicit accounts/file roots, principal-owned persisted state, host/origin/body limits and loopback default. Real MCP ASGI boundary tests; no public deployment. |
 | R18 | Implemented | Incremental Maildir adapter and identity-verified source reads. Seven adapter regressions plus existing index/message tests pass; existing IDs/reference format retained. |
 | R19 | Implemented | Opt-in bounded local Tesseract/Poppler/Pillow OCR. Six default regressions and an opt-in actual-engine test pass; real synthetic PNG/scanned-PDF extraction succeeded. |
-| R20 | Integration implemented; desktop verification open | Pinned separate native addon/broker integration, isolated conflicting package environments and three client configurations. Seven helper tests plus actual companion catalogue/stdio validation; native desktop operations not exercised. |
+| R20 | Integration implemented; calendar reads, invitation replies and event creation native (unreleased); desktop verification open | Pinned separate native addon/broker integration, isolated conflicting package environments and three client configurations. Seven helper tests plus actual companion catalogue/stdio validation; native desktop operations not exercised. Native calendar work is described below. |
 
 The final integrated CI suite passed **329 tests**, with two expected Linux-run skips:
 the native Windows launcher execution and the separately exercised optional
@@ -61,6 +61,36 @@ of universal provider compatibility. Actual OCR testing used an isolated
 Tesseract 4.1.1/English engine and Poppler with synthetic PNG and image-only PDF
 documents, not personal mail. The opt-in smoke can be repeated with installed
 engines using `TB_RUN_OCR_SMOKE=1` and the OCR test module.
+
+**Unreleased R20 change.** The owner chose to bring calendar reads,
+mailed-invitation replies and single-event creation into this server, partly
+reversing the original companion-only decision. Event edits and deletions,
+tasks, contacts, filters and settings remain with the companion. Usage and
+limits are in the [workflow guide](workflows.md#calendars-and-invitations).
+
+Storage semantics for the read tools (item flags, offline-deletion journal,
+floating times, exception rows, recurrence-ID and EXDATE matching, rule limits)
+were checked against comm-central's storage provider, `CalRecurrenceInfo` and
+`CalRecurrenceRule` source; the real store schema was inspected for structure
+only. Embedded VTIMEZONEs are evaluated by a bounded transition table instead of
+dateutil's `tzical`, whose per-lookup cost let a hostile zone stall the server.
+All 597 libical tzdata-derived VTIMEZONEs are accepted and match zoneinfo over
+2020-2027, gaps and overlaps included, except America/Havana, where that file
+and tzdata 2026e disagree about the November 2026 transition. SOGo's scheduling
+behaviour was established from its source, not from a live server: it mails
+invitations on PUT only when `SOGoAppointmentSendEMailNotifications` is enabled,
+checks `SCHEDULE-AGENT` only on the ORGANIZER, never writes `SCHEDULE-STATUS`
+and ignores `If-None-Match`.
+
+Two independent reviews and one re-check were run; their confirmed findings were
+fixed with regression tests. The last fix pass was checked with the suite and
+the reviewers' probe scripts, not re-reviewed. The full suite passes **402
+tests** with the two expected skips, on synthetic stores, mail and a loopback
+fake CalDAV server, including stdio protocol tests. The only real-server
+exercise is one event with one attendee written to a SOGo calendar on 17
+November 2026: the PUT was accepted and delivery was reported as unknown;
+whether the attendee was notified is unconfirmed. No invitation reply or
+`invite_by_mail` draft has been sent, and no mail client has processed one.
 
 Pending external verification is explicit: real mailbox-provider consent,
 delivery/flags/folders/IDLE behavior and interactive Thunderbird addon operations

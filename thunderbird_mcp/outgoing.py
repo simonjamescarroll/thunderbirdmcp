@@ -483,6 +483,7 @@ def _public(row, *, include_body: bool = True) -> dict:
     if not include_body:
         preview.pop("body", None)
         preview.pop("html_body", None)
+        preview.pop("calendar", None)
     result = json.loads(row["result"]) if row["result"] else None
     result_key = "thunderbird_draft" if result and result.get("operation") == "save_draft_to_thunderbird" else "delivery"
     return {"draft_id": row["id"], "status": row["status"], "created_at": row["created_at"],
@@ -497,7 +498,7 @@ def prepare_draft(to: list[str], subject: str, body: str, cc: list[str] | None =
                   in_reply_to: str | None = None, references: list[str] | None = None,
                   idempotency_key: str | None = None, account: str | None = None,
                   html_body: str | None = None, inline_attachments: list[dict] | None = None,
-                  identity: str | None = None) -> dict:
+                  identity: str | None = None, calendar: str | None = None) -> dict:
     """Validate and persist the exact MIME bytes and envelope to be sent later."""
     from . import policy as access
     config = account_config(account, identity=identity)
@@ -505,7 +506,8 @@ def prepare_draft(to: list[str], subject: str, body: str, cc: list[str] | None =
                    paths=[*(attachments or []), *[item.get("path", "") for item in inline_attachments or [] if isinstance(item, dict)]])
     records = _attachment_records(attachments, inline_attachments)
     preview, recipients, message, fingerprint = _compose(config, to, subject, body, cc=cc, bcc=bcc,
-        in_reply_to=in_reply_to, references=references, html_body=html_body, attachment_records=records)
+        in_reply_to=in_reply_to, references=references, html_body=html_body, attachment_records=records,
+        calendar=calendar)
     if idempotency_key is not None:
         idempotency_key = _header(idempotency_key, "Idempotency key")
         if not idempotency_key or len(idempotency_key) > 200:
@@ -562,7 +564,7 @@ def _attachment_records(attachments, inline_attachments) -> list[dict]:
 
 
 def _compose(config, to, subject, body, *, cc=None, bcc=None, in_reply_to=None,
-             references=None, html_body=None, attachment_records=(), message_id=None):
+             references=None, html_body=None, attachment_records=(), message_id=None, calendar=None):
     if not config["from_email"]:
         raise ValueError("No sender configured; set TB_FROM or select a Thunderbird identity")
     to_display, to_envelope = _addresses(to, "To")
@@ -579,6 +581,13 @@ def _compose(config, to, subject, body, *, cc=None, bcc=None, in_reply_to=None,
         raise ValueError("Body must be text without NUL characters")
     if html_body is not None and (not isinstance(html_body, str) or "\x00" in html_body):
         raise ValueError("HTML body must be text without NUL characters")
+    method = None
+    if calendar is not None:
+        method = re.search(r"^METHOD:([A-Z-]+)\r?$", calendar, re.M) if isinstance(calendar, str) else None
+        if method is None or "\x00" in calendar:
+            raise ValueError("Calendar data must be iCalendar text with a METHOD")
+        if html_body is not None or attachment_records:
+            raise ValueError("A calendar reply carries only a plain-text body and its iCalendar part")
     if in_reply_to and not _MESSAGE_ID.fullmatch(in_reply_to):
         raise ValueError("Invalid In-Reply-To message id")
     if references is not None and not isinstance(references, list):
@@ -603,6 +612,20 @@ def _compose(config, to, subject, body, *, cc=None, bcc=None, in_reply_to=None,
     if html_body is not None:
         msg.add_alternative(html_body, subtype="html")
     attachment_info = []
+    if calendar is not None:
+        # Thunderbird's iMIP layout: text and calendar alternatives, plus the same
+        # object as invite.ics for clients that only process attachments. The
+        # header is parsed so it serializes verbatim: RFC 6047 and Thunderbird
+        # write method=REPLY unquoted, while a constructed header is re-quoted.
+        data = calendar.encode()
+        part = BytesParser(policy=policy.SMTP).parsebytes(
+            f"Content-Type: text/calendar; method={method[1]}; charset=UTF-8\r\n"
+            f"Content-Transfer-Encoding: {'7bit' if data.isascii() else '8bit'}\r\n\r\n".encode() + data)
+        msg.make_alternative()
+        msg.attach(part)
+        msg.add_attachment(data, maintype="application", subtype="ics", filename="invite.ics")
+        attachment_info.append({"filename": "invite.ics", "content_type": "application/ics", "size": len(data),
+                                "sha256": hashlib.sha256(data).hexdigest()})
     total_bytes = 0
     for record in attachment_records:
         filename, data, content_type = record["filename"], record["data"], record["content_type"]
@@ -630,6 +653,8 @@ def _compose(config, to, subject, body, *, cc=None, bcc=None, in_reply_to=None,
                "in_reply_to": in_reply_to, "references": refs, "attachments": attachment_info}
     if html_body is not None:
         preview["html_body"] = html_body
+    if calendar is not None:
+        preview["calendar"] = calendar
     fingerprint_data = {key: value for key, value in preview.items() if key != "message_id"}
     fingerprint_data["account"] = config
     fingerprint = hashlib.sha256(json.dumps(fingerprint_data, sort_keys=True).encode()).hexdigest()
@@ -709,9 +734,14 @@ def edit_draft(draft_id: str, revision: int, changes: dict) -> dict:
         _revision(row, revision)
         if row["status"] not in {"prepared", "failed", "cancelled", "reconciled", "edited_for_thunderbird"}:
             raise ValueError("Only unsent local drafts or explicitly reconciled server drafts can be edited")
+        preview = json.loads(row["preview"])
+        # The calendar part (attendees, PARTSTAT, COMMENT) would go stale
+        # against any edit, so such drafts are regenerated instead.
+        if preview.get("calendar") is not None:
+            raise ValueError("Drafts carrying an iCalendar part cannot be edited; discard this draft and "
+                             "prepare it again with the tool that created it")
         if "identity" in changes:
             config = account_config(config["account_id"], identity=changes["identity"])
-        preview = json.loads(row["preview"])
         records = _captured_attachments(bytes(row["message"]))
         records = [record for record in records if not (("inline_attachments" if record.get("cid") else "attachments") in changes)]
         records.extend(_attachment_records(changes.get("attachments"), changes.get("inline_attachments")))
@@ -750,35 +780,48 @@ def discard_draft(draft_id: str, revision: int) -> dict:
         return _public(conn.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone())
 
 
+def original_source(reference: str, account: str | None, tool: str, *,
+                    ambiguous: str | None = None) -> tuple[str | None, bytes]:
+    """Read original MIME, resolving the account bound to the reference.
+
+    The read is authorized against the account that owns the message, never
+    the caller's ``account``, which only selects the account to reply or
+    forward from. A local message in several possible accounts raises
+    ``ambiguous`` when given; otherwise that account stays None rather than
+    being guessed.
+    """
+    from . import live, messages, providers, policy as access
+    if live.is_reference(reference):
+        locator = live.parse_reference(reference)
+        access.require("read", tool=tool, account=locator.account)
+        return account or locator.account, live._original(reference)[1]
+    if providers.is_reference(reference):
+        locator = providers.parse_reference(reference)
+        access.require("read", tool=tool, account=locator.account)
+        return account or locator.account, providers.original(reference)[1]
+    conn = _index.connect(read_only=True)
+    try:
+        row = messages._resolve(conn, reference)
+        owner = infer_account(row["folder"])
+        selected = account or owner
+        if ambiguous and selected is None and len([item for item in list_accounts()["accounts"] if not item.get("error")]) > 1:
+            raise ValueError(ambiguous)
+        access.require("read", tool=tool, account=owner)
+        return selected, messages._source_bytes(conn, row)
+    finally:
+        conn.close()
+
+
 def draft_forward(reference: str, to: list[str], body: str = "", attachment_ids: list[int] | None = None,
                   cc: list[str] | None = None, bcc: list[str] | None = None, account: str | None = None,
                   identity: str | None = None, html_body: str | None = None) -> dict:
     """Prepare a new conversation with explicit recipients and selected attachments."""
-    from . import live, messages, providers, policy as access
+    from . import messages, policy as access
     if attachment_ids is not None and (not isinstance(attachment_ids, list) or any(
             isinstance(item, bool) or not isinstance(item, int) or item < 1 for item in attachment_ids)):
         raise ValueError("attachment_ids must contain the positive IDs from list_attachments")
-    if live.is_reference(reference):
-        locator = live.parse_reference(reference)
-        access.require("read", tool="draft_forward", account=locator.account)
-        _, raw = live._original(reference)
-        selected = account or locator.account
-    elif providers.is_reference(reference):
-        locator = providers.parse_reference(reference)
-        access.require("read", tool="draft_forward", account=locator.account)
-        _, raw = providers.original(reference)
-        selected = account or locator.account
-    else:
-        conn = _index.connect(read_only=True)
-        try:
-            row = messages._resolve(conn, reference)
-            selected = account or infer_account(row["folder"])
-            if selected is None and len([item for item in list_accounts()["accounts"] if not item.get("error")]) > 1:
-                raise ValueError("The source account is ambiguous; select the forwarding account explicitly")
-            access.require("read", tool="draft_forward", account=selected)
-            raw = messages._source_bytes(conn, row)
-        finally:
-            conn.close()
+    selected, raw = original_source(reference, account, "draft_forward",
+                                    ambiguous="The source account is ambiguous; select the forwarding account explicitly")
     config = account_config(selected, identity=identity)
     access.require("draft", tool="draft_forward", account=config["account_id"])
     msg = BytesParser(policy=policy.default).parsebytes(raw)
@@ -1060,6 +1103,9 @@ def save_draft_to_thunderbird(draft_id: str, revision: int | None = None) -> dic
             raise ValueError("Draft does not exist")
         config, preview = json.loads(row["config"]), json.loads(row["preview"])
         access.require("draft", tool="save_draft_to_thunderbird", account=config["account_id"])
+        if preview.get("calendar") is not None:
+            raise ValueError("Drafts carrying an iCalendar part are not handed to Thunderbird Drafts: its composer "
+                             "may not keep the iMIP calendar part. Send the reviewed draft with send_draft instead.")
         if row["status"] not in {"prepared", "edited_for_thunderbird"}:
             previous = json.loads(row["result"]) if row["result"] else {}
             saved = previous.get("saved") if previous.get("operation") == "save_draft_to_thunderbird" else False

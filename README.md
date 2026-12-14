@@ -50,7 +50,8 @@ tools, set `TB_MCP_TOOLSETS` (see [profiles and toolsets](#profiles-and-toolsets
 | Reference and export | Reusable message references; original-message and attachment export; reviewed batch plans, checksums and recovery. |
 | Automate and inspect | Explicitly approved scheduled drafts, durable new-mail events, operation history/cancellation, authentication evidence and follow-up candidates. |
 | Accounts and access | Multiple accounts, BYO OAuth enrollment, enforced tool profiles/allowlists and optional authenticated Streamable HTTP. |
-| Thunderbird desktop | Contacts, calendars, tasks, filters and settings through the separate [pinned native companion](docs/native-integration.md). |
+| Calendars and invitations | Read-only calendar listing, recurrence-expanded events and event details from Thunderbird's local stores; parse mailed invitations and draft accept/decline/tentative replies to the organizer; create single events with attendees on Thunderbird's CalDAV calendars after a preview. |
+| Thunderbird desktop | Event edits and deletions, tasks, contacts, filters and settings through the separate [pinned native companion](docs/native-integration.md). |
 
 Local indexing and document extraction run on your machine; content returned to a
 hosted AI client goes to that client's model provider. The demo shows one workflow:
@@ -305,6 +306,7 @@ for complete examples and limits.
 | Native providers | `oauth_setup_guide`, `provider_search`, `provider_labels`, `provider_update_labels`, `save_draft_to_provider`, `send_draft_via_provider` |
 | Operations and evidence | `get_operation`, `list_operations`, `cancel_operation`, `authentication_evidence`, `follow_up_candidates` |
 | Scheduled sending and events | `schedule_draft`, `get_schedule`, `list_schedules`, `cancel_schedule`, `run_scheduled`, `watch_mail`, `list_mail_events` |
+| Calendars and invitations | `list_calendars`, `list_events`, `get_event`, `get_invitation`, `draft_invitation_reply`, `create_event` |
 
 Resources: `thunderbird://status`, `thunderbird://message/{key}`, and
 `thunderbird://imap/{account}/{fingerprint}/{folder}/{uidvalidity}/{uid}`.
@@ -335,7 +337,13 @@ Profiles are enforced at dispatch; toolsets only decide which tools an agent see
 and can call. `tbmail`, your own terminal CLI, keeps every tool and the `full`
 profile unless you set these variables. Restrictions apply at dispatch and operation boundaries, including background
 delivery. Live references use `organize_emails`; the older `move_emails` path
-continues to accept indexed IDs. Contacts/calendars/settings are supplied by
+continues to accept indexed IDs. Calendar read tools only read Thunderbird's local
+calendar stores, so cached network calendars are as current as Thunderbird's
+last sync. `create_event` (capability `calendar-write`, only in `full`) writes
+one event directly to a CalDAV calendar from Thunderbird's registry. With
+attendees it may make the server email them, so it also requires `send_draft` to be permitted;
+otherwise it writes only events without attendees. Event edits and deletions,
+tasks, contacts, filters and settings are supplied by
 the [optional native companion](docs/native-integration.md), which has its own
 profile and policy. See [implementation status](docs/implementation-status.md)
 for delivered capabilities and remaining validation requirements.
@@ -434,12 +442,17 @@ identity, TLS mode, and Sent folder. Passwords stay in the system keyring:
 tbmail accounts
 tbmail password-set --account account1 --protocol imap
 tbmail password-set --account account1 --protocol smtp
+tbmail password-set --protocol caldav --calendar CALENDAR_ID
 ```
 
 Passwords are entered through a hidden prompt, or one line through stdin with
 `--stdin`. Each stored credential is scoped to account, host, port, username,
 and protocol. The previous `thunderbird-mcp` username keyring entry still works
 for an unambiguous default account. Secondary accounts use scoped credentials.
+A CalDAV password (calendar ID from `list_calendars`) is keyed by the calendar
+URL's scheme, host, port and username, so it serves every calendar of that user
+on that server; it has no environment override, and the mail password is never
+reused for it.
 No passwords or OAuth tokens are placed in MCP client configurations.
 
 Environment overrides:

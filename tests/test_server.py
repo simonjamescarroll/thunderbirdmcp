@@ -315,6 +315,74 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
                     error = await session.call_tool("search_email", {"query": "before:nonsense"})
                     self.assertTrue(error.isError)
 
+    async def test_calendar_and_invitation_tools_through_protocol(self):
+        from test_calendars import build_profile
+        from test_invitations import invitation
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            profile = root / "profile"
+            build_profile(profile)
+            account = profile / "ImapMail" / "imap.example.test-1"
+            account.mkdir(parents=True)
+            box = mailbox.mbox(account / "INBOX")
+            box.add(invitation())
+            box.flush()
+            box.close()
+            (account / "INBOX.msf").touch()
+            database = root / "mail.sqlite"
+            index.reindex(db_path=database, profile=profile)
+            base = {key: value for key, value in os.environ.items() if not key.startswith("TB_")}
+            base.update(TB_PROFILE=str(profile), TB_MAIL_INDEX_DB=str(database),
+                        TB_OUTBOX_DB=str(root / "outbox.sqlite"))
+
+            async def run(environment, exercise):
+                parameters = StdioServerParameters(command=sys.executable, args=["-m", "thunderbird_mcp.server"],
+                                                   env=environment, cwd=str(Path(__file__).resolve().parents[1]))
+                async with stdio_client(parameters) as (reader, writer):
+                    async with ClientSession(reader, writer) as session:
+                        await session.initialize()
+                        await exercise(session)
+
+            async def call(session, name, arguments):
+                response = await session.call_tool(name, arguments)
+                self.assertFalse(response.isError, response.content)
+                return response.structuredContent or json.loads(response.content[0].text)
+
+            async def full(session):
+                calendars = await call(session, "list_calendars", {})
+                self.assertEqual(calendars["count"], 4)
+                events = await call(session, "list_events", {"start": "2026-03-30", "end": "2026-03-30",
+                                                             "timezone": "Europe/Berlin"})
+                self.assertEqual([(item["title"], item["start"]) for item in events["events"]],
+                                 [("Standup", "2026-03-30T09:00:00+02:00")])
+                occurrence = events["events"][0]
+                detail = await call(session, "get_event", {"calendar_id": occurrence["calendar_id"],
+                                                           "event_id": occurrence["event_id"],
+                                                           "recurrence_id": occurrence["recurrence_id"]})
+                self.assertEqual(detail["organizer"]["email"], "boss@example.test")
+                found = await call(session, "search_email", {"query": "Budget", "semantic": False})
+                reference = found["results"][0]["reference"]
+                parsed = await call(session, "get_invitation", {"reference": reference})
+                self.assertEqual(parsed["events"][0]["my_attendees"][0]["partstat"], "NEEDS-ACTION")
+                draft = await call(session, "draft_invitation_reply", {"reference": reference, "response": "decline"})
+                saved = await call(session, "get_draft", {"draft_id": draft["draft_id"]})
+                self.assertIn("METHOD:REPLY", saved["calendar"])
+                self.assertIn("PARTSTAT=DECLINED", saved["calendar"])
+                self.assertEqual(saved["to"], ['"Boss, The" <boss@example.test>'])
+
+            async def restricted(session):
+                tools = {tool.name for tool in (await session.list_tools()).tools}
+                self.assertTrue({"list_calendars", "list_events", "get_event", "get_invitation"} <= tools)
+                self.assertNotIn("draft_invitation_reply", tools)
+                denied = await session.call_tool("draft_invitation_reply", {"reference": "<invite@example.test>",
+                                                                            "response": "accept"})
+                self.assertTrue(denied.isError)
+                calendars = await call(session, "list_calendars", {})
+                self.assertEqual([item["id"] for item in calendars["calendars"]], ["cal-net"])
+
+            await run(base, full)
+            await run({**base, "TB_MCP_PROFILE": "read-only", "TB_MCP_ACCOUNTS": "account2"}, restricted)
+
 
 if __name__ == "__main__":
     unittest.main()

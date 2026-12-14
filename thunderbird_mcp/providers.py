@@ -462,6 +462,9 @@ def _prepared(draft_id: str, provider: str, revision: int, *, handoff: bool, ret
         frozen, preview = json.loads(row["config"]), json.loads(row["preview"])
         settings = config(provider, frozen=frozen)
         policy.require(capability, tool=tool, account=settings["account_id"])
+        if handoff and preview.get("calendar") is not None:
+            raise ValueError("Drafts carrying an iCalendar part are not handed to provider Drafts, whose editors "
+                             "may drop the iMIP calendar part. Send the reviewed draft instead.")
         if row["server_link"] or (row["status"] != "prepared" and not (row["status"] == "failed" and retry_failed and not handoff)):
             previous = json.loads(row["result"]) if row["result"] else {"sent": None, "delivery_uncertain": True}
             return None, None, None, {**previous, "draft_id": draft_id, "status": row["status"], "duplicate_prevented": True}

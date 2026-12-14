@@ -114,7 +114,24 @@ IMAP and native provider search are available when a message is not downloaded.
 
 ## Can it manage contacts, calendars, tasks and Thunderbird settings?
 
-Through the optional [native companion integration](native-integration.md).
+Calendar reads and invitation replies are built in. `list_calendars`,
+`list_events` and `get_event` read Thunderbird's local calendar stores, so a
+network calendar is only as current as Thunderbird's last sync.
+`draft_invitation_reply` prepares a reviewable reply to an emailed invitation's
+organizer; it does not change your own calendar. `create_event` creates one
+event, optionally with attendees, on a writable CalDAV calendar that Thunderbird
+syncs, after a preview and explicit confirmation. With attendees the calendar
+server may email them as soon as it is written, so attendees are accepted only
+when `send_draft` is permitted too. Its password is stored with
+`tbmail password-set --protocol caldav --calendar CALENDAR_ID`. Whether the
+server emails the attendees depends on the server and is reported only when
+the server says so; `invite_by_mail` instead prepares an invitation draft that
+only `send_draft` sends. Real-server use so far is one accepted write to a SOGo
+calendar; attendee notification is unconfirmed. See the
+[workflow guide](workflows.md#calendars-and-invitations).
+
+Changing or deleting events, tasks, contacts, filters and settings use the optional
+[native companion integration](native-integration.md).
 That separately maintained add-on/broker runs in its own environment and uses
 the MCP name `thunderbird-native`. The helper pins its source, preserves this
 project's `thunderbird` entry and defaults to native read-only tools. Native

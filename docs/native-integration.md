@@ -1,10 +1,16 @@
 # Optional native Thunderbird desktop integration
 
-Contacts, calendars, tasks, message filters and Thunderbird settings use a
-separate native MCP: [U-C4N/Thunderbird-MCP](https://github.com/U-C4N/Thunderbird-MCP).
+Editing and deleting calendar events, tasks, contacts, message filters and
+Thunderbird settings use a separate native MCP: [U-C4N/Thunderbird-MCP](https://github.com/U-C4N/Thunderbird-MCP).
 Our mail server remains `thunderbird`; the companion is registered as
-`thunderbird-native`. This implements roadmap R20 through an integration, not
-through new IMAP methods or an add-on maintained by this project.
+`thunderbird-native`. This implements that part of roadmap R20 through an
+integration, not through new IMAP methods or an add-on maintained by this project.
+
+Reading calendars and replying to emailed invitations no longer need the
+companion: our server reads Thunderbird's local calendar stores and prepares
+iMIP replies as ordinary drafts. Creating a single event on a CalDAV calendar
+is native too: `create_event` writes it to the server from Thunderbird's
+calendar registry. See [calendars and invitations](workflows.md#calendars-and-invitations).
 
 The reviewed pin is **1.4.0**, commit
 [`cddefb8010fa39ac85bf4787c3449dca45de2770`](https://github.com/U-C4N/Thunderbird-MCP/tree/cddefb8010fa39ac85bf4787c3449dca45de2770).
