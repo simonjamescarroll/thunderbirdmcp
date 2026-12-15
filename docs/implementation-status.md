@@ -30,7 +30,7 @@ or deliveries are needed to build and test these changes.
 | R17 | Implemented | Authenticated stateless Streamable HTTP, explicit accounts/file roots, principal-owned persisted state, host/origin/body limits and loopback default. Real MCP ASGI boundary tests; no public deployment. |
 | R18 | Implemented | Incremental Maildir adapter and identity-verified source reads. Seven adapter regressions plus existing index/message tests pass; existing IDs/reference format retained. |
 | R19 | Implemented | Opt-in bounded local Tesseract/Poppler/Pillow OCR. Six default regressions and an opt-in actual-engine test pass; real synthetic PNG/scanned-PDF extraction succeeded. |
-| R20 | Integration implemented; calendar reads, invitation replies and event creation native (unreleased); desktop verification open | Pinned separate native addon/broker integration, isolated conflicting package environments and three client configurations. Seven helper tests plus actual companion catalogue/stdio validation; native desktop operations not exercised. Native calendar work is described below. |
+| R20 | Integration implemented; calendar reads, invitation replies and event creation native (0.6.0); desktop verification open | Pinned separate native addon/broker integration, isolated conflicting package environments and three client configurations. Seven helper tests plus actual companion catalogue/stdio validation; native desktop operations not exercised. Native calendar work is described below. |
 
 The final integrated CI suite passed **329 tests**, with two expected Linux-run skips:
 the native Windows launcher execution and the separately exercised optional
@@ -62,7 +62,7 @@ Tesseract 4.1.1/English engine and Poppler with synthetic PNG and image-only PDF
 documents, not personal mail. The opt-in smoke can be repeated with installed
 engines using `TB_RUN_OCR_SMOKE=1` and the OCR test module.
 
-**Unreleased R20 change.** The owner chose to bring calendar reads,
+**R20 change in 0.6.0.** The owner chose to bring calendar reads,
 mailed-invitation replies and single-event creation into this server, partly
 reversing the original companion-only decision. Event edits and deletions,
 tasks, contacts, filters and settings remain with the companion. Usage and

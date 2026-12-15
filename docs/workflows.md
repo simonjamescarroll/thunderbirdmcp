@@ -203,7 +203,9 @@ no reminders. Same-subject messages are not merged.
 ## Maildir and optional OCR
 
 Reindexing discovers Thunderbird mbox and Maildir folders beneath `Mail` and
-`ImapMail`. Maildir `cur` and `new` files are indexed; `tmp` files are ignored.
+`ImapMail`, and in account stores kept outside the profile (Local Directory).
+`tbmail reindex --folder NAME` parses one folder only, but every folder is still
+discovered, so a Maildir profile is still scanned file by file. Maildir `cur` and `new` files are indexed; `tmp` files are ignored.
 Per-file checkpoints avoid reparsing unchanged MIME. Flag filename changes and
 new-to-cur moves retain existing message identities; normal refreshes preserve
 numeric IDs within the folder. Reads verify source identity again before

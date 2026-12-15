@@ -58,6 +58,10 @@ depend on a contributor's Thunderbird profile, keyring, real mail, or paid model
 account. When changing behavior, add a regression test for an observable failure
 or invariant. Use fictional domains such as `example.test` in fixtures, and
 keep generated indexes, exports, logs, and private evaluation data out of Git.
+Do not assert wall-clock limits: the macOS Intel CI runner is ten or more times
+slower than a development machine, so assert the mechanism that keeps the code
+fast. A test that starts a background index build must wait for it to finish
+before its patches end.
 
 Explain the problem and resulting behavior in a pull request. Include the
 relevant validation results and any limitations. For a documentation-only change,
