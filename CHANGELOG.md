@@ -58,7 +58,8 @@ Calendars and invitations, as an opt-in `calendar` toolset.
   or `directory-rel` in prefs.js, and their folders are named
   `<directory name>/<folder>`, the account's existing IMAP prefix. Before, only
   `<profile>/ImapMail` and `<profile>/Mail` were scanned and such accounts were
-  silently left out of search.
+  silently left out of search. Contributed by Maxime Lefrançois
+  (@maximelefrancois86, #5).
 - `draft_forward` (and the new `draft_invitation_reply`) now authorize reading
   the original message against the account that owns it. Previously an explicit
   `account` was used for that check; under `TB_MCP_ACCOUNTS` the index's
