@@ -360,13 +360,16 @@ class RecurrenceTests(unittest.TestCase):
         self.assertEqual(expand(start, end, ["EXDATE:garbage"])[1], "recurrence rule could not be expanded")
 
     def test_rule_that_never_matches_is_fast_and_empty(self):
+        from dateutil import rrule
         for rule in ("RRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30", "RRULE:FREQ=HOURLY;BYMONTH=2;BYMONTHDAY=30",
                      "RRULE:FREQ=WEEKLY;BYMONTH=4;BYMONTHDAY=31"):
-            began = time.monotonic()
-            found, problem = expand(dt.datetime(2026, 1, 1, 9, tzinfo=UTC), dt.datetime(2026, 1, 1, 10, tzinfo=UTC), [rule])
-            with self.subTest(rule=rule):
-                self.assertLess(time.monotonic() - began, 1.5)
-                self.assertEqual((found, problem), ([], None))
+            with self.subTest(rule=rule), patch.object(rrule, "rrulestr", wraps=rrule.rrulestr) as parsed:
+                self.assertEqual(expand(dt.datetime(2026, 1, 1, 9, tzinfo=UTC),
+                                        dt.datetime(2026, 1, 1, 10, tzinfo=UTC), [rule]), ([], None))
+                # Fast means dateutil runs the yearly probe and never the rule itself.
+                # A time bound cannot tell the two apart: the probe on a slow runner
+                # takes longer than the full search on a fast machine.
+                self.assertEqual([call.args[0].split(";")[0] for call in parsed.call_args_list], ["FREQ=YEARLY"])
 
     def test_long_running_hourly_series_starts_near_the_range(self):
         found, problem = expand(dt.datetime(2010, 1, 1, 9, 30, tzinfo=UTC), dt.datetime(2010, 1, 1, 10, tzinfo=UTC),
