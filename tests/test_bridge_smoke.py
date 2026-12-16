@@ -9,7 +9,10 @@ native-messaging manifest is read from that temporary HOME, so nothing is
 installed for the real user. Only the process group started here is stopped.
 """
 
+import datetime
 import email.message
+import email.utils
+import json
 import os
 import shutil
 import signal
@@ -81,6 +84,7 @@ PREFS = {
     "datareporting.policy.dataSubmissionEnabled": False,
     "datareporting.healthreport.uploadEnabled": False,
     "toolkit.telemetry.enabled": False,
+    "mail.compose.autosave": False,  # a window left open for review must not write a draft by itself
     "network.manage-offline-status": False,
     "offline.autoDetect": False,
     "devtools.console.stdout.chrome": True,
@@ -97,7 +101,22 @@ def _mbox(messages: list[email.message.EmailMessage]) -> bytes:
     return b"".join(out)
 
 
+BULK = 300
+
+
 def _synthetic_mail() -> bytes:
+    # Oldest first, as a mailbox grows: a broad search must still return the newest.
+    bulk = []
+    for number in range(BULK):
+        message = email.message.EmailMessage()
+        message["From"] = "Bulk Sender <bulk@example.invalid>"
+        message["To"] = "smoke@example.invalid"
+        message["Subject"] = f"Bulk {number:03d}"
+        message["Date"] = email.utils.format_datetime(
+            datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(hours=number))
+        message["Message-ID"] = f"<bulk-{number}@example.invalid>"
+        message.set_content("Filler.\n")
+        bulk.append(message)
     first = email.message.EmailMessage()
     first["From"] = "Alice Example <alice@example.invalid>"
     first["To"] = "Bridge Smoke <smoke@example.invalid>"
@@ -120,7 +139,7 @@ def _synthetic_mail() -> bytes:
     third["Date"] = "Wed, 02 Dec 2026 08:00:00 +0000"
     third["Message-ID"] = "<html-3@example.invalid>"
     third.set_content("<html><body><p>Rendered <b>marmalade</b> text</p></body></html>", subtype="html")
-    return _mbox([first, second, third])
+    return _mbox([*bulk, first, second, third])
 
 
 def _pref_value(value) -> str:
@@ -164,11 +183,13 @@ class BridgeSmokeTests(unittest.TestCase):
 
         # The real setup code writes the launcher and native manifest, into the
         # temporary HOME that the test Thunderbird will run with.
-        plan = setup.build_plan(project=PROJECT, home=cls.home, clients=[],
-                                python=Path(sys.executable), bridge="install")
+        plan = setup.build_plan(project=PROJECT, home=cls.home, python=Path(sys.executable),
+                                bridge="install", ordinary=False)
         setup.apply_plan(plan)
         cls.manifest = cls.home / ".mozilla/native-messaging-hosts" / f"{bridge.HOST_NAME}.json"
-        assert cls.manifest.is_file(), "setup did not write the native-messaging manifest"
+        written = sorted(str(path.relative_to(cls.home)) for path in cls.home.rglob("*") if path.is_file())
+        assert written == [".local/bin/thunderbird-mcp-bridge-host",
+                           f".mozilla/native-messaging-hosts/{bridge.HOST_NAME}.json"], written
 
         # A minimal environment: no session D-Bus, display or XDG paths of the
         # real user reach the test instance, and its temporary files stay here.
@@ -276,10 +297,18 @@ class BridgeSmokeTests(unittest.TestCase):
         self.assertEqual(self._find(query="quasar", unread=True)["count"], 1)
         self.assertEqual(bridge.search(account="account2", query="quasar", unread=False)["count"], 0)
 
-        everything = self._find(folder="Inbox")
+        everything = self._find(folder="Inbox", since="2026-11-30")
         self.assertEqual([item["subject"] for item in everything["results"]],
                          ["HTML only", "Lunch plans", "Quarterly QUASAR report"])  # newest first
         self.assertTrue(everything["complete"])
+        # The mailbox stores the oldest first; of 300 matches the five newest come back.
+        broad = bridge.search(account="account2", query="bulk", limit=5)
+        self.assertEqual([item["subject"] for item in broad["results"]],
+                         [f"Bulk {number}" for number in (299, 298, 297, 296, 295)])
+        self.assertEqual((broad["matched"], broad["scanned"], broad["complete"]), (BULK, BULK + 3, True))
+        self.assertNotIn("notice", broad)
+        newest = bridge.search(account="account2", limit=2)
+        self.assertEqual([item["subject"] for item in newest["results"]], ["HTML only", "Lunch plans"])
         self.assertEqual(bridge.search(account="account2", since="2026-12-01", until="2026-12-01")["count"], 1)
         self.assertEqual(bridge.search(account="account2", query="nebulafountain")["count"], 0)
         in_body = bridge.search(account="account2", query="nebulafountain", body=True)
@@ -347,6 +376,26 @@ class BridgeSmokeTests(unittest.TestCase):
                              "no_identity")
         self.assertEqual(bridge.search(account="account2", folder="Missing")["error"], "folder_not_found")
 
+        # Limited to account2, whose identity files drafts in account1 (Local
+        # Folders): saving is refused before anything is written there, by the
+        # server and by the add-on, and the review window remains available.
+        saved_before = (self.profile / "Mail/Local Folders/Drafts").read_bytes()
+        with patch.dict(os.environ, TB_MCP_ACCOUNTS="account2"):
+            with self.assertRaisesRegex(policy.PolicyError, "without save_as_draft"):
+                bridge.compose(to=["x@example.invalid"], subject="Restricted draft", body="x",
+                               account="account2", save_as_draft=True)
+            with self.assertRaises(bridge.BridgeError) as refused:
+                bridge.call("compose", {"mode": "new", "to": ["x@example.invalid"], "subject": "Restricted draft",
+                                        "body": "x", "account_id": "account2", "require_account_identity": True,
+                                        "save_as_draft": True})
+            self.assertEqual(refused.exception.code, "draft_destination_unknown")
+            restricted = bridge.compose(to=["x@example.invalid"], subject="Restricted review", body="x",
+                                        account="account2")
+            self.assertEqual((restricted.get("state"), restricted["account"], restricted["draft"]),
+                             ("open_for_review", "account2", None), restricted)
+        time.sleep(2)
+        self.assertEqual((self.profile / "Mail/Local Folders/Drafts").read_bytes(), saved_before)
+
         review = bridge.compose(to=["dana@example.invalid"], subject="Left open", body="For review.")
         self.assertEqual(review.get("state"), "open_for_review", review)
         self.assertTrue(review["window_open"])
@@ -369,9 +418,15 @@ class BridgeSmokeTests(unittest.TestCase):
         self.assertEqual(drafts[-1]["account"], "account1")
         self.assertEqual(drafts[-1]["index_folder"], "Local Folders/Drafts")
         self.assertEqual(bridge.index_folder("account2", "/Inbox"), "pop.example.invalid/Inbox")
-        later = bridge.folder_events(after=events["next_after"], session=events["session"])
+        later = bridge.folder_events(cursor=events["cursor"])
         self.assertFalse(later["reset"])
-        self.assertTrue(all(event["seq"] > events["next_after"] for event in later["events"]))
+        self.assertFalse([event for event in later["events"] if event["event"] == "folder_created"])
+        # Limited to account2, neither the events nor the cursor mention account1.
+        with patch.dict(os.environ, TB_MCP_ACCOUNTS="account2"):
+            limited = bridge.folder_events()
+        self.assertEqual({event["account"] for event in limited["events"]}, {"account2"})
+        self.assertEqual(set(json.loads(limited["cursor"])["after"]), {"account2"})
+        self.assertNotIn("Drafts", json.dumps(limited))
 
     def test_5_addon_reconnects_and_stays_connected_while_idle(self):
         before = bridge.read_endpoint()

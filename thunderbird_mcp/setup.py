@@ -268,12 +268,14 @@ def _client_update(client: str, raw: str, command: str, args: list[str] | None =
 def build_plan(
     *, project: Path | None = None, home: Path | None = None,
     clients: list[str] | None = None, python: Path | None = None,
-    bridge: str | None = None,
+    bridge: str | None = None, ordinary: bool = True,
 ) -> dict:
     """Return a serializable plan, including original bytes for change detection.
 
     ``report`` is safe to print; ``changes`` contains private config contents and
-    must never be printed or logged.
+    must never be printed or logged. ``bridge`` adds or removes the add-on
+    bridge's native-messaging files; ``ordinary=False`` leaves out the commands
+    and client configurations, so that a bridge change touches nothing else.
     """
     windows = sys.platform == "win32"
     explicit_project = project is not None
@@ -290,6 +292,8 @@ def build_plan(
         raise ValueError(f"Python environment is missing: {python}. Run uv sync in {project} first.")
     if not (project / "thunderbird_mcp/server.py").is_file():
         raise ValueError(f"Thunderbird MCP source was not found in {project}")
+    if not ordinary:
+        clients = []
     if clients is None:
         clients = [client for client in CLIENTS if _detected(client, home, use_env)]
     unknown = sorted(set(clients) - set(CLIENTS))
@@ -309,9 +313,10 @@ def build_plan(
         if changed:
             changes.append({"path": str(path), "before": before, "after": after, "mode": mode})
 
-    for name, module in (("thunderbird-mcp", "thunderbird_mcp.server"), ("tbmail", "thunderbird_mcp.cli"),
-                         ("thunderbird-mail", "thunderbird_mcp.cli"), ("thunderbird-mcp-setup", "thunderbird_mcp.setup"),
-                         ("thunderbird-mcp-service", "thunderbird_mcp.service"), ("thunderbird-mcp-http", "thunderbird_mcp.remote")):
+    commands = (("thunderbird-mcp", "thunderbird_mcp.server"), ("tbmail", "thunderbird_mcp.cli"),
+                ("thunderbird-mail", "thunderbird_mcp.cli"), ("thunderbird-mcp-setup", "thunderbird_mcp.setup"),
+                ("thunderbird-mcp-service", "thunderbird_mcp.service"), ("thunderbird-mcp-http", "thunderbird_mcp.remote"))
+    for name, module in commands if ordinary else ():
         if windows:
             script = bin_dir / (name + ".py")
             add(script, "# Managed by thunderbird-mcp-setup.\n" + _entrypoint_program(module, project) + "\n", 0o600, "command")
@@ -361,9 +366,10 @@ def build_plan(
         report["notes"].extend(notes)
         if client == "claude-desktop":
             report["notes"].append("Quit and reopen Claude Desktop to load Thunderbird.")
-    if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
-        report["notes"].append(f"Add {bin_dir} to PATH to run tbmail by name; MCP uses an absolute command.")
-    report["notes"].append("Reconnect or reload MCP in an existing agent session after setup; restart it if the client cannot reload. Use tbmail immediately from shell tools. See https://github.com/simonjamescarroll/thunderbirdmcp#reload-an-existing-session.")
+    if ordinary:
+        if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
+            report["notes"].append(f"Add {bin_dir} to PATH to run tbmail by name; MCP uses an absolute command.")
+        report["notes"].append("Reconnect or reload MCP in an existing agent session after setup; restart it if the client cannot reload. Use tbmail immediately from shell tools. See https://github.com/simonjamescarroll/thunderbirdmcp#reload-an-existing-session.")
     report["change_count"] = len(changes)
     return {"report": report, "changes": changes}
 
@@ -453,17 +459,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-index", action="store_true", help="Skip building the local search index after --apply")
     bridge = parser.add_mutually_exclusive_group()
     bridge.add_argument("--bridge", action="store_true",
-                        help="Also register the optional Thunderbird add-on bridge (native-messaging host; see docs/bridge.md)")
+                        help="Register only the optional Thunderbird add-on bridge (native-messaging host; see "
+                             "docs/bridge.md). Commands, clients and the index are left alone unless --clients is given")
     bridge.add_argument("--remove-bridge", action="store_true",
-                        help="Remove the add-on bridge's native-messaging manifest and launcher")
+                        help="Remove only the add-on bridge's native-messaging manifest and launcher")
     args = parser.parse_args(argv)
     if args.clients and "none" in args.clients and len(args.clients) > 1:
         parser.error("--clients none cannot be combined with client names")
+    bridge_action = "install" if args.bridge else "remove" if args.remove_bridge else None
+    # A bridge change does only that, unless ordinary setup is asked for as well.
+    ordinary = bridge_action is None or args.clients is not None
     try:
         plan = build_plan(project=args.project, home=args.home, python=args.python, clients=[] if args.clients == ["none"] else args.clients,
-                          bridge="install" if args.bridge else "remove" if args.remove_bridge else None)
+                          bridge=bridge_action, ordinary=ordinary)
         report = apply_plan(plan) if args.apply else {**plan["report"], "applied": False}
-        if args.apply and not args.no_index:
+        if args.apply and not args.no_index and ordinary:
             report["index"] = build_initial_index(Path(plan["report"]["python"]), Path(plan["report"]["project"]))
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
