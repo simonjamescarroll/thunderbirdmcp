@@ -635,6 +635,11 @@ uv run python scripts/benchmark_search.py --export-corpus /tmp/synthetic-mail-be
 uv run python scripts/benchmark_search.py --score-results /tmp/other-system-results.json
 ```
 
+A separate head-to-head run against the TKasperczyk/thunderbird-mcp add-on
+(3,193 synthetic messages, 99 queries, both tools through MCP) is reported in
+[docs/benchmark.md](docs/benchmark.md), including the categories where the
+add-on did better and the limits of the test.
+
 The dependency lock is checked in and the MCP SDK is constrained to its supported
 v1 API. Keep `backups/`, `exports/`, private retrieval evaluation data, logs,
 and private SQLite files out of Git. Published tests contain synthetic mail only.

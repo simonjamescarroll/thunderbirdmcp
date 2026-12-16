@@ -66,7 +66,8 @@ Do not put already-covered needs back on the missing-feature list:
 - OAuth refresh persistence and reply headers already exist; onboarding,
   identity selection and server draft editing are the remaining extensions.
 - Local semantic/document search and reusable references remain central to the
-  terminal workflow. No shared competitor benchmark has established a quality winner.
+  terminal workflow. One [head-to-head search benchmark](docs/benchmark.md) has been
+  run; it shows different strengths per query type, not a quality winner.
 
 The proposed first implementation sequence is **R01 → finish the R02 handoff →
 R03/R04 → R05/R06**, followed by fuller draft editing/reconciliation and the P1

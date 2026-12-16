@@ -143,9 +143,11 @@ Its main combination is local mail and document retrieval, reusable references,
 reviewable outgoing mail, multiple transports and a terminal interface.
 The [comparison](comparison.md) reviews five projects and links their source and
 issue evidence; its baseline is explicitly v0.3.1. The
-[implementation record](implementation-status.md) tracks subsequent work. No
-shared competitor benchmark establishes this project as the most accurate,
-fastest or “best” MCP. The included synthetic benchmark is a regression test.
+[implementation record](implementation-status.md) tracks subsequent work. One
+[head-to-head search benchmark](benchmark.md) against the TKasperczyk add-on has
+been run on synthetic mail: each tool was ahead on different kinds of query. It
+does not establish either as the most accurate, fastest or “best” MCP. The
+smaller synthetic benchmark in the README is a regression test.
 
 ## Is this the same project as U-C4N/Thunderbird-MCP?
 
