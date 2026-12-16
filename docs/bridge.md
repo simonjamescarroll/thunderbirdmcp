@@ -49,7 +49,9 @@ When the add-on is not connected, each tool returns
    and the manifest
    `~/.mozilla/native-messaging-hosts/thunderbird_mcp_bridge.json`, which allows
    only this add-on to start the launcher. `--remove-bridge --apply` deletes
-   both and keeps backups.
+   both and keeps backups. Either flag does only this: it leaves the other
+   commands, the MCP client configurations and the search index alone, unless
+   `--clients` is given as well.
 
 2. Install the add-on from the `addon/` directory of a source checkout (it is
    not in the wheel). Either load it until the next restart: Add-ons and Themes
@@ -71,35 +73,59 @@ When the add-on is not connected, each tool returns
    the host, the add-on connects within a minute.
 
 Snap and Flatpak builds of Thunderbird confine native programs and have not
-been tried. macOS and Windows are not supported by `--bridge` yet: the manifest
-locations there were not verified, so setup refuses instead of guessing.
+been tried. The bridge is implemented for Linux only: on macOS and Windows the
+setup refuses and the tools report that the bridge is not connected.
 
 ## How it is connected
 
 ```
-MCP server --Unix socket + token--> native host --native messaging--> add-on
+MCP server --Unix socket, mutual proof--> native host --native messaging--> add-on
 ```
 
 - The add-on opens a native-messaging port. Thunderbird starts the host
   program for it and stops it when Thunderbird exits, so there is no daemon,
-  no open network port and nothing running while Thunderbird is closed.
-- The host listens on a Unix socket in `~/.local/state/thunderbird-mcp/bridge/`
-  (mode 0700; `TB_MCP_BRIDGE_DIR` overrides it and must then be set for both
-  Thunderbird and the MCP server). It writes `endpoint.json` (mode 0600) with a
-  random token for that session. A client must present the token and, on
-  Linux, run as the same user. Where Unix sockets are unavailable the host
-  falls back to a loopback TCP port with the same token; that path has unit
-  tests only.
-- Every message is length-prefixed JSON of at most 1 MiB in each direction.
-  Requests carry an ID, answers are matched to it, and each request has a time
-  limit (30 seconds by default, 120 at most).
+  no network port and nothing running while Thunderbird is closed.
+- The host listens on a Unix socket, never on a network address. The socket
+  and `endpoint.json` live in `$XDG_RUNTIME_DIR/thunderbird-mcp/bridge/`
+  (`/run/user/<uid>/...` when the variable is missing), which is private and
+  cleared at logout, or in `~/.local/state/thunderbird-mcp/bridge/` when there
+  is no private runtime directory. `TB_MCP_BRIDGE_DIR` overrides the location
+  and must then be set for both Thunderbird and the MCP server.
+- The directory must be the user's own with mode 0700, and nobody else may be
+  able to rename or replace any directory on the path to it; otherwise the host
+  does not start and the client reports the bridge as not connected. Both open
+  the directory once and reach the endpoint file and the socket through that
+  open directory, so a path swapped afterwards changes nothing.
+- `endpoint.json` (mode 0600) holds a random token for that session. The token
+  is never sent. The host first proves it knows the token and then the client
+  does, each with an HMAC over fresh random values from both sides, and each
+  checks that the other end of the socket runs as the same user. A stale or
+  forged endpoint therefore reads as "bridge not connected".
+- Every message is length-prefixed JSON of at most 1 MiB in each direction (1
+  KiB before authentication). Requests carry an ID and answers are matched to
+  it. A call has one deadline for everything from connecting to the last byte
+  of the answer (30 seconds by default, 120 at most), and the handshake has its
+  own of 5 seconds, however slowly a peer sends.
+- If Thunderbird stops reading from the host, waiting requests fail at their
+  deadline and the host ends the session; the add-on reconnects.
 - The add-on returns account names, identities, folders, message headers and
   text. Thunderbird's MailExtension APIs do not expose passwords or OAuth
   tokens, and the add-on makes no network connections.
 
-Mail content does cross from Thunderbird to the server process on the same
-machine; that is the feature. Anything able to read the user's private files
-could read the token, as it could read the mail store itself.
+### What this does not protect against
+
+Mail content crosses from Thunderbird to the server process on the same
+machine; that is the feature.
+
+The profile, tool and account restrictions are enforced by the MCP server, not
+by the host or the add-on. **Any program running as the same user can read
+`endpoint.json` and talk to the host directly, with no restriction applied.**
+What it can then do is exactly what the add-on implements: list accounts,
+search and read mail in every account, open compose windows and save drafts.
+It cannot send, move, delete or flag mail, because the add-on has neither the
+operations nor the permissions. Such a program could usually read the mail
+store on disk as well. If an agent with shell access under your own user must
+be kept away from some accounts, do not install the bridge.
 
 ## Limits
 
@@ -113,7 +139,12 @@ These come from Thunderbird's APIs and were observed on 140.7.1:
   ignoring case, against subject, sender and recipients. `body=True` hands the
   query to Thunderbird, which matches it as one exact, case-sensitive phrase in
   subject, sender or body and may read or download each message to do so.
-- Scans stop after 15 seconds; `complete: false` reports a cut-off result.
+- Scans stop after 15 seconds. Thunderbird returns messages in folder order,
+  usually oldest first; every match is considered and the newest are kept, so
+  a complete scan returns the newest matches of the mailbox. A scan that was
+  cut short reports `complete: false`, why (`stopped`) and the folder it had
+  reached (`stopped_in`): its results are the newest of what was scanned, and
+  folders after that one were not searched.
 - A folder Thunderbird has never opened (no summary file yet) is skipped by
   Thunderbird without an error.
 - **References last one Thunderbird session.** Thunderbird's message IDs are
@@ -122,17 +153,25 @@ These come from Thunderbird's APIs and were observed on 140.7.1:
   the `message_id` header, which `get_email` accepts once the mail is indexed.
 - Compose is plain text. For a reply or forward, the text is placed above the
   quoted original that Thunderbird generates. Attachments are not supported.
+- **No draft saving under `TB_MCP_ACCOUNTS`.** Thunderbird saves a draft in the
+  folder configured for the identity, which is often in another account (Local
+  Folders is the default for POP3), and no official API reports that folder
+  before the draft is written. With an account restriction `save_as_draft` is
+  therefore refused; the compose window for review still works.
 - Encrypted messages are not decrypted.
 - Flags, tags, moves, deletion and address books are not implemented, although
   official APIs exist for them.
 
 ## Folder-change events
 
-The add-on reports new mail and folder changes; the host keeps the latest 1000
-of a session in memory. `thunderbird_mcp.bridge.folder_events(after, limit,
-session)` returns them with a cursor. Each event names Thunderbird's account
-and folder path and, when it can be established, the matching local index
-folder (`index_folder`), which is what `reindex(folder=...)` takes.
+The add-on reports new mail and folder changes; the host keeps the latest 500
+per account of a session in memory. `thunderbird_mcp.bridge.folder_events(cursor,
+limit)` returns the events after an opaque cursor. Each event names
+Thunderbird's account and folder path and, when it can be established, the
+matching local index folder (`index_folder`), which is what `reindex(folder=...)`
+takes. Every account has its own stream and counter: under `TB_MCP_ACCOUNTS`
+the events, the cursor and the `reset` flag depend only on the permitted
+accounts.
 
 That mapping is not always derivable. The index names folders after their
 files (`<store directory>/<file path>`), while the add-on reports the folder's
@@ -145,10 +184,13 @@ profile the index reads, and `None` otherwise. Nothing uses these events yet.
 On Linux with Thunderbird 140.7.1esr, 16 December 2026:
 
 - Unit tests (`tests/test_bridge.py`) run the real host against a fake add-on
-  over pipes: framing, the 1 MiB limit in each direction, token and permission
-  checks, answer matching, time limits, disconnects, events, setup, and policy
-  (read-only cannot compose, account restriction, toolset hidden by default,
-  not-connected results).
+  over pipes, and the client against scripted impostor hosts: framing and size
+  limits, mutual authentication (the token never leaves the client), directory
+  trust and path swaps, deadlines against slow peers, a stalled Thunderbird
+  pipe, overlapping sessions, per-account events, setup, and policy (read-only
+  cannot compose, account restriction, toolset hidden by default,
+  not-connected results). The add-on's search and draft rules run in Node with
+  a scripted `messenger` when Node is installed.
 - An opt-in end-to-end test starts the installed Thunderbird and exercises
   status, search, read, compose-as-draft, events and reconnection through the
   real add-on:
