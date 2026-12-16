@@ -11,6 +11,7 @@ companion: our server reads Thunderbird's local calendar stores and prepares
 iMIP replies as ordinary drafts. Creating a single event on a CalDAV calendar
 is native too: `create_event` writes it to the server from Thunderbird's
 calendar registry. See [calendars and invitations](workflows.md#calendars-and-invitations).
+Reading contacts and message filters no longer needs the companion either; see [contacts and message filters](workflows.md#contacts-and-message-filters).
 
 The reviewed pin is **1.4.0**, commit
 [`cddefb8010fa39ac85bf4787c3449dca45de2770`](https://github.com/U-C4N/Thunderbird-MCP/tree/cddefb8010fa39ac85bf4787c3449dca45de2770).

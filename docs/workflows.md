@@ -17,10 +17,10 @@ Set these variables in the MCP server or service environment:
 
 | Variable | Meaning |
 | --- | --- |
-| `TB_MCP_PROFILE=read-only` | Search, read, references, evidence, events, calendars, invitations, status and local index refresh. No draft, mailbox, calendar, export or delivery effects. |
+| `TB_MCP_PROFILE=read-only` | Search, read, references, evidence, events, calendars, invitations, contacts, filters, status and local index refresh. No draft, mailbox, calendar, export or delivery effects. |
 | `TB_MCP_PROFILE=draft-only` | Read plus local drafting/editing and unsent server-draft handoff. No delivery, calendar writes or ordinary mailbox changes. The MCP server's default. |
 | `TB_MCP_PROFILE=full` | All capabilities, including `calendar-write` (`create_event`); the default for `tbmail` and the HTTP server. |
-| `TB_MCP_TOOLSETS=core` | The MCP server's default visible tools. Add `organize`, `export`, `automation`, `provider`, `calendar` or `admin`, or use `all`. |
+| `TB_MCP_TOOLSETS=core` | The MCP server's default visible tools. Add `organize`, `export`, `automation`, `provider`, `calendar`, `contacts` or `admin`, or use `all`. |
 | `TB_MCP_TOOLS=search_email,get_email,get_email_reference` | Optional comma-separated tool allowlist; an empty value allows no tools. |
 | `TB_MCP_ACCOUNTS=account1` | Optional explicit account boundary. Single-account tools resolve that account; mixed-account access fails closed. |
 | `TB_MCP_FILE_ROOTS=/absolute/export:/absolute/attachments` | Optional source-attachment and export roots, separated by the platform path separator. |
@@ -413,9 +413,58 @@ appears in Thunderbird, and in `list_events`, only after Thunderbird's next
 sync. Real-server use so far is one accepted write to a SOGo calendar; whether
 a real server emails invitations is unconfirmed.
 
+## Contacts and message filters
+
+MCP clients see the contacts tools only with the `contacts` toolset
+(`TB_MCP_TOOLSETS=core,contacts`) and `list_filters` with `organize`; `tbmail`
+always has them. All four only read files in the profile and never change them.
+
+```sh
+tbmail call list_address_books
+tbmail call search_contacts --args '{"query":"garcia","limit":10}'
+tbmail call get_contact --args '{"id":"pab:CARD-UID"}'
+tbmail call list_filters --args '{"account":"account1"}'
+```
+
+Address books are the profile's SQLite files registered under
+`ldap_2.servers.*`: `abook.sqlite` (Personal Address Book), `history.sqlite`
+(Collected Addresses), and `abook-N.sqlite` for added local and CardDAV books.
+CardDAV books are Thunderbird's local copy, only as current as its last sync.
+Each call copies the database and its WAL (at most 64 MiB) to a private
+temporary directory like the calendar tools, so nothing is written, locked or
+checkpointed in the profile. A missing, unreadable or damaged book is reported
+per book; LDAP directories are listed as unsupported.
+
+`search_contacts` matches name, nickname and every email address, ignoring
+case, and returns contacts and mailing lists (with member counts), at most 100.
+Contact IDs are `BOOK:CARD-UID`. A card with a stored vCard is read from that
+vCard, like Thunderbird does: all emails in preference order (`PREF`, then
+file order), names, organization, title and phones. Older cards without a
+vCard use their stored fields (two emails at most). A vCard that cannot be read
+is reported with Thunderbird's cached name and first two emails. Addresses,
+birthdays, notes and photos are not returned. `get_contact` on a list returns
+up to 200 members.
+
+Address books belong to the whole profile, not to an account, so with
+`TB_MCP_ACCOUNTS` set the contacts tools refuse every call. CardDAV usernames or
+URLs are not treated as proof of ownership.
+
+`list_filters` reads `msgFilterRules.dat` in each account's mail directory
+(`rules.dat` if Thunderbird has not yet migrated it; at most 4 MiB) and parses it
+as Thunderbird does: each rule's name, enabled state, when it runs (`incoming`,
+`manual`, `after_junk_classification`, `after_sending`, `archiving`,
+`periodic`), conditions (attribute or quoted header, operator, value, AND/OR)
+and actions with their values. A rule Thunderbird cannot parse (unknown action
+or attribute, a condition without an operator) is listed with
+`unparseable: true`, its raw text and `enabled: false`, since Thunderbird
+disables it. Where Thunderbird would stop loading the file, the result says so
+under `problem`. Without `account` every permitted account is listed; with
+`TB_MCP_ACCOUNTS`, filters follow the same account rules as other per-account
+tools. Filter text is untrusted data.
+
 ## Native desktop integration
 
-Event edits and deletions, tasks, contacts, Thunderbird filters and settings use the
+Event edits and deletions, tasks, contact and filter changes, and settings use the
 separately pinned [native integration](native-integration.md), with its own
 environment and permissions. That companion's tool catalogue is distinct from
 our mail tools.
