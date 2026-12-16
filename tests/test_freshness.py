@@ -747,12 +747,12 @@ class FreshnessTests(MailFixture):
         real = index._migrate
 
         def slow_migrate(*args, **kwargs):
-            time.sleep(0.6)  # Connecting took most of the budget.
+            time.sleep(1.2)  # Connecting took most of the budget.
             return real(*args, **kwargs)
         writer = sqlite3.connect(self.db)
         writer.execute("BEGIN IMMEDIATE")
         try:
-            with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "1"}), \
+            with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "2"}), \
                     patch.object(index, "_migrate", side_effect=slow_migrate):
                 started = time.monotonic()
                 result = server.search_email("wombat", semantic=False)
@@ -761,7 +761,9 @@ class FreshnessTests(MailFixture):
             writer.rollback()
             writer.close()
         self.assertEqual(result["freshness"]["stale"]["reason"], "index_busy")
-        self.assertLess(elapsed, 1.35)  # Not 0.6 s plus another whole 1 s lock wait.
+        # About 2 s when the waits share the budget; 1.2 s plus a whole 2 s wait when they
+        # do not. The wide margin keeps a slow CI machine from failing this.
+        self.assertLess(elapsed, 2.8)
 
     def test_folder_whose_budget_went_to_setup_is_not_remembered_as_interrupted(self):
         original, real_connect = index._iter_messages, index.connect
