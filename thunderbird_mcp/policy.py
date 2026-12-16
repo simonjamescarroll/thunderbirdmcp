@@ -45,6 +45,8 @@ TOOL_CAPABILITIES = {
     "reindex": "index",
     "search_page": "read", "special_folders": "read", "watch_mail": "read",
     "run_scheduled": "send", "recover_export": "file-write",
+    "bridge_status": "read", "bridge_search": "read", "bridge_get_message": "read",
+    "bridge_compose": "draft",
     "provider_search": "read", "provider_labels": "read", "provider_update_labels": "mail-write",
     "save_draft_to_provider": "draft", "send_draft_via_provider": "send",
     "oauth_setup_guide": "read", "ocr_status": "read",
@@ -86,6 +88,10 @@ TOOLSETS = {
     "provider": frozenset({
         "provider_search", "provider_labels", "provider_update_labels",
         "save_draft_to_provider", "send_draft_via_provider",
+    }),
+    # Needs the optional add-on in a running Thunderbird; see docs/bridge.md.
+    "bridge": frozenset({
+        "bridge_status", "bridge_search", "bridge_get_message", "bridge_compose",
     }),
     "calendar": frozenset({
         "list_calendars", "list_events", "get_event", "list_tasks",
@@ -244,7 +250,8 @@ def allowed(tool: str, capability: str | None = None) -> bool:
 def _argument_scope(arguments: dict) -> tuple[str | None, list[str | Path]]:
     account = arguments.get("account")
     reference = arguments.get("reference")
-    if isinstance(reference, str) and reference.startswith(("thunderbird://imap/", "thunderbird://gmail/", "thunderbird://graph/")):
+    if isinstance(reference, str) and reference.startswith(("thunderbird://imap/", "thunderbird://gmail/", "thunderbird://graph/",
+                                                             "thunderbird://bridge/")):
         encoded_account = urlsplit(reference).path.strip("/").split("/", 1)[0]
         reference_account = unquote(encoded_account)
         if account is not None and account != reference_account:
@@ -343,7 +350,8 @@ def guard(fn, name: str, capability: str):
                 and not values.arguments.get("reference") and values.arguments.get("id") is None):
             values.arguments["account"] = next(iter(selected_policy.accounts))
         account, paths = _argument_scope(values.arguments)
-        if name in {"list_accounts", "oauth_setup_guide", "ocr_status"} and account is None and selected_policy.accounts:
+        if (name in {"list_accounts", "oauth_setup_guide", "ocr_status", "bridge_status"}
+                and account is None and selected_policy.accounts):
             account = next(iter(selected_policy.accounts))
         # Every public call is checked independently, even nested Python calls.
         _require_tool(current(), capability, name)
