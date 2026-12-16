@@ -11,6 +11,7 @@ from email.utils import getaddresses
 
 from mcp.types import ToolAnnotations
 
+from . import freshness as _freshness
 from . import imap as _imap
 from . import index as _index
 from . import live as _live
@@ -111,14 +112,14 @@ def list_accounts() -> dict:
     return result
 
 
-@mcp.tool(annotations=READ_LOCAL)
+@mcp.tool(annotations=READ_REMOTE)
 def search_email(
     query: str = "", limit: int = 20, folder: str | None = None,
     since: str | None = None, until: str | None = None,
     sender: str | None = None, recipient: str | None = None,
     semantic: bool = True, deduplicate_threads: bool = True,
     has_attachment: bool | None = None, attachment: str | None = None,
-    account: str | None = None,
+    account: str | None = None, live_inbox: bool = False,
 ) -> dict:
     """Search local mail by words or meaning, returning durable references.
 
@@ -131,6 +132,8 @@ def search_email(
     set deduplicate_threads=False when you need every matching message.
     Use get_email(reference=...) for the body, get_thread for its conversation,
     and get_email_reference for a citation you can reuse in another session.
+    Changed folders are refreshed first; freshness says how current results are.
+    live_inbox=True also lists newer IMAP INBOX matches separately, unranked.
     """
     building = _index_build_status()
     if not _index.default_db_path().is_file():
@@ -138,20 +141,36 @@ def search_email(
                 "results": [], "count": 0}
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
-    # tbmail calls tools directly, without main()'s MCP-startup migration.
-    # The fast user_version check avoids reparsing mail during ordinary search.
-    _index.connect().close()
+    # tbmail calls tools directly, without main()'s MCP-startup migration. Only
+    # an index too old to search is migrated here; newer migrations happen in
+    # the refresh, within its budget, and never when refresh is off.
+    conn = _index.connect(read_only=True)
+    try:
+        searchable = conn.execute("PRAGMA user_version").fetchone()[0] >= _index.SEARCHABLE_SCHEMA_VERSION
+    finally:
+        conn.close()
+    if not searchable:
+        _index.connect().close()
+    account_prefix = _outgoing.account_config(account)["account_prefix"] if account else None
+    fresh = _refresh_before_search(query, folder, account_prefix, semantic)
     results = _search.search(
         query, limit=limit, use=("fts", "vec") if semantic else ("fts",),
         folder=folder, sender=sender, recipient=recipient, since=since,
         until=until, deduplicate_threads=deduplicate_threads,
-        has_attachment=has_attachment, attachment=attachment,
-        account_prefix=_outgoing.account_config(account)["account_prefix"] if account else None,
+        has_attachment=has_attachment, attachment=attachment, account_prefix=account_prefix,
     )
     for result in results:
         result["snippet"] = result.get("snippet", "").replace("\x02", "»").replace("\x03", "«")
     response = {"count": len(results), "results": results,
-                "diagnostics": getattr(results, "diagnostics", {})}
+                "diagnostics": getattr(results, "diagnostics", {}), "freshness": fresh}
+    if live_inbox:
+        if has_attachment is not None or attachment is not None:
+            response["live_inbox"] = {"results": [], "error": "Attachment filters need the local index."}
+        elif not _policy.allowed("search_live_email", "read"):
+            response["live_inbox"] = {"results": [], "error": "search_live_email is not permitted by this policy."}
+        else:
+            response["live_inbox"] = _freshness.live_inbox(query, account=account, sender=sender,
+                                                           recipient=recipient, since=since, until=until)
     if building:
         response["notice"] = building["message"]
     elif _index.build_incomplete():
@@ -293,6 +312,15 @@ def _index_build_status() -> dict | None:
             f"The search index is still being built ({folders} started, began "
             f"{int(time.time() - _build['started'])}s ago); results may be incomplete. "
             "Try again shortly.")}
+
+
+def _refresh_before_search(query: str, folder: str | None, account_prefix: str | None,
+                           semantic: bool) -> dict:
+    """Refresh changed local folders unless a build runs or indexing is not permitted."""
+    blocked = ("background_build" if _index_build_status()
+               else None if _policy.allowed("reindex", "index") else "not_permitted")
+    return _freshness.check(query, folder=folder, account_prefix=account_prefix,
+                            semantic=semantic, blocked=blocked)
 
 
 def _last_build_error() -> str | None:
@@ -641,9 +669,15 @@ def search_page(query: str = "", source: str = "local", limit: int = 20,
     does not shift pages; moved/deleted live messages appear in page_errors.
     """
     from . import pagination
-    return pagination.search_page(query, source=source, limit=limit, cursor=cursor,
-                                   account=account, scopes=scopes, filters=filters,
-                                   semantic=semantic, deduplicate_threads=deduplicate_threads)
+    fresh = None
+    if source == "local" and cursor is None and _index.default_db_path().is_file():
+        prefix = _outgoing.account_config(account)["account_prefix"] if account else None
+        folder = filters.get("folder") if isinstance(filters, dict) else None
+        fresh = _refresh_before_search(query, folder, prefix, semantic)
+    result = pagination.search_page(query, source=source, limit=limit, cursor=cursor,
+                                    account=account, scopes=scopes, filters=filters,
+                                    semantic=semantic, deduplicate_threads=deduplicate_threads)
+    return {**result, "freshness": fresh} if fresh is not None else result
 
 
 @mcp.tool(annotations=WRITE_LOCAL, capability="file-write")

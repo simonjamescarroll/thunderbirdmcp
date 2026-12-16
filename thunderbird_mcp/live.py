@@ -115,6 +115,16 @@ def _deadline(deadline: float) -> None:
         raise TimeoutError("Live IMAP operation reached its time limit; narrow the search")
 
 
+def _bounded_timeout(deadline: float, configured: float, connection=None) -> float:
+    """Wait no longer than the remaining time, nor than the configured network timeout."""
+    _deadline(deadline)
+    timeout = min(configured, deadline - time.monotonic())
+    sock = getattr(connection, "sock", None)
+    if sock is not None:
+        sock.settimeout(timeout)
+    return timeout
+
+
 @contextmanager
 def _literal_limit(connection, maximum: int):
     """Reject a server's oversized literal before imaplib allocates its body."""
@@ -272,7 +282,8 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
                  account: str | None = None, sender: str | None = None,
                  recipient: str | None = None, subject: str | None = None,
                  since: str | None = None, until: str | None = None,
-                 unread: bool | None = None, _snapshot_limit: int | None = None) -> dict:
+                 unread: bool | None = None, _snapshot_limit: int | None = None,
+                 _deadline: float | None = None) -> dict:
     """Search one live folder, returning headers without marking messages read.
 
     Words/quoted phrases are literal IMAP TEXT matches joined with AND. Supports
@@ -327,12 +338,22 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
     if unread is not None:
         criteria.append("UNSEEN" if unread else "SEEN")
     config = outgoing.account_config(account)
-    deadline = time.monotonic() + OPERATION_SECONDS
+    deadline = time.monotonic() + OPERATION_SECONDS if _deadline is None else _deadline
+    if _deadline is not None:
+        configured = config["timeout"]
+        # The caller's short budget bounds connecting, logging in and each step.
+        config = {**config, "timeout": _bounded_timeout(deadline, configured)}
     warnings, results = [], []
     with _session(config) as connection:
+        if _deadline is not None:
+            _bounded_timeout(deadline, configured, connection)
         validity = _select(connection, folder)
+        if _deadline is not None:
+            _bounded_timeout(deadline, configured, connection)
         uids = _search_uids(connection, criteria, deadline)
         for uid in uids[:_snapshot_limit or limit]:
+            if _deadline is not None:
+                _bounded_timeout(deadline, configured, connection)
             locator = Locator(config["account_id"], _fingerprint(config), folder, validity, uid)
             if _snapshot_limit is not None:
                 results.append({"reference": locator.reference, "account_id": locator.account,

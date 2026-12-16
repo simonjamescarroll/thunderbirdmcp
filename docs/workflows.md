@@ -95,6 +95,8 @@ tbmail call search_page --args '{"cursor":"CURSOR_FROM_PREVIOUS_RESULT","limit":
 tbmail call search_page --args '{"source":"live","scopes":[{"account":"account1","folder":"INBOX"},{"account":"account1","folder":"Projects"}]}'
 ```
 
+A new local search first indexes mail added to the searched folders within
+`TB_SEARCH_REFRESH_SECONDS` and reports it in `freshness`; continuation pages do not.
 Private snapshots last one hour, retain at most 5,000 results, and remain stable
 when new mail arrives. Live fan-out accepts up to ten explicit scopes. Results
 report known matches, omitted items, failed scopes, moved/deleted page entries,
@@ -205,7 +207,9 @@ no reminders. Same-subject messages are not merged.
 Reindexing discovers Thunderbird mbox and Maildir folders beneath `Mail` and
 `ImapMail`, and in account stores kept outside the profile (Local Directory).
 `tbmail reindex --folder NAME` parses one folder only, but every folder is still
-discovered, so a Maildir profile is still scanned file by file. Maildir `cur` and `new` files are indexed; `tmp` files are ignored.
+discovered, so a Maildir profile is still scanned file by file. The
+freshness check before a local search reads only each Maildir's `cur`/`new`
+directory times, so a flag change there also counts as a change to refresh. Maildir `cur` and `new` files are indexed; `tmp` files are ignored.
 Per-file checkpoints avoid reparsing unchanged MIME. Flag filename changes and
 new-to-cur moves retain existing message identities; normal refreshes preserve
 numeric IDs within the folder. Reads verify source identity again before

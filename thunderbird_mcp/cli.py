@@ -79,6 +79,8 @@ def parser() -> argparse.ArgumentParser:
     search.add_argument("--all-messages", action="store_true", help="Show individual messages instead of one result per conversation")
     search.add_argument("--account", help="Restrict search to this Thunderbird account")
     search.add_argument("--live", action="store_true", help="Search IMAP directly; default folder INBOX, server text matching")
+    search.add_argument("--live-inbox", action="store_true",
+                        help="Also list matching INBOX mail on the server that is newer than the local index")
     search.add_argument("--subject", help="Subject filter (live search only)")
     flags = search.add_mutually_exclusive_group()
     flags.add_argument("--unread", action="store_true", default=None, help="Find unread messages (live search only)")
@@ -293,6 +295,8 @@ def dispatch(args: argparse.Namespace) -> dict:
         if args.live:
             if args.has_attachment is not None or args.attachment is not None:
                 raise ValueError("Attachment filters use the local index; omit --live for attachment search.")
+            if args.live_inbox:
+                raise ValueError("--live-inbox adds live mail to a local search; omit --live.")
             return server.search_live_email(" ".join(args.query), limit=args.limit,
                 folder=args.folder, account=args.account, sender=args.sender,
                 recipient=args.recipient, subject=args.subject, since=args.since,
@@ -302,7 +306,8 @@ def dispatch(args: argparse.Namespace) -> dict:
         return server.search_email(" ".join(args.query), limit=args.limit, folder=args.folder,
             since=args.since, until=args.until, sender=args.sender, recipient=args.recipient,
             semantic=not args.keyword, deduplicate_threads=not args.all_messages,
-            has_attachment=args.has_attachment, attachment=args.attachment, account=args.account)
+            has_attachment=args.has_attachment, attachment=args.attachment, account=args.account,
+            live_inbox=args.live_inbox)
     if args.command == "read":
         return server.get_email(reference=args.reference)
     if args.command == "thread":
@@ -365,6 +370,26 @@ def _json(result: dict) -> str:
     return "".join(f"\\u{ord(c):04x}" if 127 <= ord(c) <= 159 else c for c in raw)
 
 
+def _freshness(fresh: dict) -> str:
+    if fresh.get("error") and "current" not in fresh:
+        return "Index freshness unknown: " + _safe(fresh["error"])
+    stale = fresh.get("stale")
+    if stale:
+        line = (f"Index: {stale['count']} changed folder(s) not refreshed ({_safe(stale['reason'])}): "
+                + ", ".join(_safe(name) for name in stale["folders"]) + ("…" if stale["count"] > len(stale["folders"]) else ""))
+    else:
+        line = "Index: up to date with Thunderbird's local mail"
+    if fresh.get("refreshed"):
+        line += f" · refreshed {fresh['refreshed']} folder(s) now"
+    if fresh.get("pending_full_refresh"):
+        line += f" · {fresh['pending_full_refresh']} folder(s) await a full refresh for in-place changes"
+    line += f" · last indexed {_safe(fresh.get('last_indexed') or 'never')}"
+    for key in ("error", "note", "attachments_pending", "hint"):
+        if fresh.get(key):
+            line += " · " + _safe(fresh[key])
+    return line
+
+
 def _message(message: dict) -> str:
     lines = []
     for key, title in (("subject", "Subject"), ("date", "Date"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("account_id", "Account"), ("folder", "Folder"), ("reference", "Reference"), ("id", "ID")):
@@ -402,6 +427,19 @@ def render(result: dict, args: argparse.Namespace) -> str:
             lines.append("\nRead: tbmail read <id-or-reference> · Cite: tbmail reference <id-or-reference>")
         for warning in result.get("diagnostics", {}).get("warnings", []):
             lines.append("\n" + _safe(warning))
+        if result.get("freshness"):
+            lines.append("\n" + _freshness(result["freshness"]))
+        inbox = result.get("live_inbox")
+        if inbox is not None:
+            lines.append(f"\nNewer on the server (INBOX, not ranked): {len(inbox.get('results', []))}")
+            for row in inbox.get("results", []):
+                lines.append(f"  {_safe(row.get('date', ''))}  {_safe(row.get('subject', ''))}")
+                lines.append(f"    From: {_safe(row.get('from', ''))} · {_safe(row.get('reference', ''))}")
+            for entry in inbox.get("accounts", []):
+                if entry.get("error"):
+                    lines.append(f"  {_safe(entry['account_id'])}: {_safe(entry['error'])}")
+            if inbox.get("error"):
+                lines.append("  " + _safe(inbox["error"]))
         return "\n".join(lines)
     if args.command == "read":
         return _message(result)
