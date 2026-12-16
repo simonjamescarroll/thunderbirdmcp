@@ -57,6 +57,7 @@ tools, set `TB_MCP_TOOLSETS` (see [profiles and toolsets](#profiles-and-toolsets
 | Accounts and access | Multiple accounts, BYO OAuth enrollment, enforced tool profiles/allowlists and optional authenticated Streamable HTTP. |
 | Calendars and invitations | Read-only calendar listing, recurrence-expanded events, event details and tasks from Thunderbird's local stores; parse mailed invitations and draft accept/decline/tentative replies to the organizer; create single events with attendees, edit non-recurring events and delete events or whole series on Thunderbird's CalDAV calendars after a preview. |
 | Contacts and filters | Read-only address book search and contact details (all emails in preference order, phones, organization, mailing lists) and each account's message filters, straight from the profile files. |
+| Optional add-on bridge (experimental, Linux) | With our small add-on installed and Thunderbird running: search, read and open compose windows for review through Thunderbird's own signed-in accounts, with no stored credentials. It searches what Thunderbird holds locally, not the server, and it cannot send. See [the bridge guide](docs/bridge.md). |
 | Thunderbird desktop | Task changes, contact and filter changes, and settings only through a separate third-party [native companion](docs/native-integration.md), pinned one release behind upstream and not exercised by this project against a real Thunderbird. |
 
 Local indexing and document extraction run on your machine; content returned to a
@@ -315,6 +316,7 @@ for complete examples and limits.
 | Scheduled sending and events | `schedule_draft`, `get_schedule`, `list_schedules`, `cancel_schedule`, `run_scheduled`, `watch_mail`, `list_mail_events` |
 | Calendars and invitations | `list_calendars`, `list_events`, `get_event`, `list_tasks`, `get_invitation`, `draft_invitation_reply`, `create_event`, `update_event`, `delete_event` |
 | Contacts and filters | `list_address_books`, `search_contacts`, `get_contact`, `list_filters` |
+| Optional add-on bridge | `bridge_status`, `bridge_search`, `bridge_get_message`, `bridge_compose` |
 
 Resources: `thunderbird://status`, `thunderbird://message/{key}`, and
 `thunderbird://imap/{account}/{fingerprint}/{folder}/{uidvalidity}/{uid}`.
@@ -337,7 +339,7 @@ send, move or export. Set these in the client's MCP environment to change that.
 | `TB_MCP_PROFILE=draft-only` | Default. Adds drafting and saving drafts to Thunderbird. |
 | `TB_MCP_PROFILE=full` | Adds sending, mailbox changes and file exports. |
 | `TB_MCP_TOOLSETS=core` | Default. Search, read, attachments, drafts and, with `full`, send/move/flags. |
-| `TB_MCP_TOOLSETS=core,organize,export` | Adds folder management, triage and `list_filters`, or exports. Others: `automation` (scheduled send, events, operations, `send_email`), `provider` (Gmail/Graph), `calendar` (calendars, tasks, invitations, `create_event`, `update_event`, `delete_event`), `contacts` (address books), `admin` (identities, OAuth/OCR diagnostics). |
+| `TB_MCP_TOOLSETS=core,organize,export` | Adds folder management, triage and `list_filters`, or exports. Others: `automation` (scheduled send, events, operations, `send_email`), `provider` (Gmail/Graph), `calendar` (calendars, tasks, invitations, `create_event`, `update_event`, `delete_event`), `contacts` (address books), `bridge` (optional add-on), `admin` (identities, OAuth/OCR diagnostics). |
 | `TB_MCP_TOOLSETS=all` | Every tool. |
 | `TB_MCP_TOOLS=a,b` | Explicit allowlist; overrides toolsets. |
 
