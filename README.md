@@ -376,16 +376,25 @@ name from `tbmail folders` / `list_folders` (or the folder's file path): no othe
 folder is parsed, and an unknown folder is an error.
 
 Before a local search (`search_email`, a new local `search_page`, `tbmail search`
-without `--live`), folders whose file changed since they were indexed are
-refreshed, smallest first, within `TB_SEARCH_REFRESH_SECONDS` (default 3; `0`
-turns it off). A folder still being parsed at the limit is rolled back and left
-to the next refresh, so a large changed folder such as a big INBOX may not fit:
-a changed mbox is parsed again in full. Nothing is refreshed while a background
-build runs, or when the policy does not permit `reindex`. Each response carries
-a compact `freshness` block: whether the searched folders are current, when they
-were last indexed, the newest change to Thunderbird's local files, and which
-changed folders were not refreshed and why. A refresh error is reported there;
-the search still runs on the existing index. Just-indexed mail is found by
+without `--live`), folders that may hold mail the index lacks are refreshed,
+smallest first, within `TB_SEARCH_REFRESH_SECONDS` (default 3; `0` turns it off).
+The check reads only file and directory times and sizes, never Maildir message
+files. Thunderbird appends new mail to an mbox, so when an mbox has only grown,
+just the appended messages are indexed, starting again from the last indexed
+message so that one caught mid-write is completed. The prefix is used only if
+that message's separator and headers are still where they were; otherwise
+(for example after compaction) the folder is parsed in full, and a folder still
+being parsed at the limit is rolled back and left for the next refresh. Status
+flags and deletions that Thunderbird writes in place do not make results stale;
+they are reconciled by the next full refresh (`tbmail reindex` or the timer),
+which keeps the IDs of mail indexed at search time. Nothing is refreshed while
+a background build runs, or when the policy does not permit `reindex`. Each
+response carries a compact `freshness` block: whether the searched folders are
+current, when they were last indexed, the newest change to Thunderbird's local
+files, which folders still lack mail and why, and how many await a full
+refresh for in-place changes. A refresh error is reported there; the search
+still runs on the existing index. A changed Maildir folder counts as possibly
+holding new mail, even when only a flag (a file rename) changed. Just-indexed mail is found by
 keywords; semantic matching includes it after `thunderbird-mcp-embed` runs.
 `search_email(live_inbox=true)` / `tbmail search --live-inbox` also asks each
 account's IMAP INBOX for matching mail newer than that account's newest indexed

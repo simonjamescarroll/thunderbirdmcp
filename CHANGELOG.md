@@ -8,11 +8,16 @@
   `folder` argument refresh one folder; no other folder is parsed. Proposed and
   implemented by D Povesma (@povesma, #6).
 - **Fresh local search.** `search_email`, new local `search_page` searches and
-  `tbmail search` first refresh folders whose file changed since they were
-  indexed, within `TB_SEARCH_REFRESH_SECONDS` (default 3, `0` disables). They
-  skip the refresh while a background build runs or when the policy does not
-  permit `reindex`, and never fail because of it. Responses carry a compact
-  `freshness` block (also one line in `tbmail search`).
+  `tbmail search` first index mail Thunderbird has added since the last refresh,
+  within `TB_SEARCH_REFRESH_SECONDS` (default 3, `0` disables). An mbox that has
+  only grown is indexed from its last indexed message onwards, so new mail in a
+  large INBOX is searchable at once; in-place flag changes and deletions wait
+  for the next full refresh, which keeps the new messages' IDs. The check stats
+  files and directories only. Searches skip the refresh while a background build
+  runs or when the policy does not permit `reindex`, and never fail because of
+  it. Responses carry a compact `freshness` block (also one line in `tbmail
+  search`). The index schema gains two `folders` columns, added in place
+  without re-parsing mail.
 - **Opt-in live INBOX top-up.** `search_email(live_inbox=true)` / `tbmail search
   --live-inbox` lists matching server INBOX mail newer than the local index as a
   separate, unranked list with per-account errors. Off by default.
