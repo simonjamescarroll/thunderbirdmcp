@@ -7,6 +7,14 @@
 - **Folder-scoped reindex.** `tbmail reindex --folder NAME` and the `reindex` tool's
   `folder` argument refresh one folder; no other folder is parsed. Proposed and
   implemented by D Povesma (@povesma, #6).
+- **Read-only contacts.** `list_address_books`, `search_contacts` and
+  `get_contact`, in a new opt-in `contacts` toolset, read the profile's local
+  and CardDAV address books from private snapshots: every email in preference
+  order, names, organization, phones and mailing lists with members. They refuse
+  while `TB_MCP_ACCOUNTS` is set, since address books belong to no account.
+- **Read-only message filters.** `list_filters` (in the `organize` toolset)
+  parses each account's `msgFilterRules.dat` as Thunderbird does and reports
+  unparseable rules with their raw text instead of dropping them.
 
 ## 0.6.0 — 2026-12-14
 
