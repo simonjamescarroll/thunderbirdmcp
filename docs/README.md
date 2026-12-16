@@ -14,6 +14,7 @@ Codex, Claude Code, OpenCode and Terminalman.
 | Edit or delete events; add tasks, contacts, filters and settings | [Optional native integration](native-integration.md) |
 | Search, read and compose through a running Thunderbird's own sessions | [Optional add-on bridge (experimental)](bridge.md) |
 | Choose between Thunderbird MCP servers | [Dated comparison](comparison.md) |
+| See measured search results against the TKasperczyk add-on, and their limits | [Search benchmark](benchmark.md) |
 | Check implemented roadmap work and remaining verification | [Implementation record](implementation-status.md) |
 | See changes by version | [Changelog](../CHANGELOG.md) |
 | Run checks or contribute | [Contributing](../CONTRIBUTING.md) |

@@ -144,9 +144,11 @@ reviewable outgoing mail, multiple transports and a terminal interface.
 The [comparison](comparison.md) reviews the Thunderbird MCP servers at their
 releases of 16 December 2026, with pinned source links, and says where each one
 is the better choice. The [implementation record](implementation-status.md)
-tracks what this project has verified. No
-shared competitor benchmark establishes this project as the most accurate,
-fastest or “best” MCP. The included synthetic benchmark is a regression test.
+tracks what this project has verified. One
+[head-to-head search benchmark](benchmark.md) against the TKasperczyk add-on has
+been run on synthetic mail: each tool was ahead on different kinds of query. It
+does not establish either as the most accurate, fastest or “best” MCP. The
+smaller synthetic benchmark in the README is a regression test.
 
 ## Is this the same project as U-C4N/Thunderbird-MCP?
 
