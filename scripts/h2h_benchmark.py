@@ -27,6 +27,7 @@ import os
 import platform
 import queue
 import random
+import re
 import shutil
 import signal
 import socket
@@ -44,12 +45,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import h2h_corpus as corpus  # noqa: E402
 
 ADDON_ID = "thunderbird-mcp@tkasperczyk.dev"
+WARM_UP_QUERY = "status update"
 # Words a keyword-literate agent leaves out of an all-words-must-match engine.
 STOP_WORDS = set("""a an and are as at be by do for from has have i in into is it me my of on or our the their they
 to was we what when which who with you your el la los las un una de del que en por para con se su me va es al lo
 porque esta está""".split())
-# Preferences for the throwaway profile. The first four are what side-loading
-# the unsigned add-on needed; the rest keep a fresh profile quiet and offline.
+# Preferences for the throwaway profile. On Thunderbird 140.7.1esr side-loading the
+# unsigned add-on needed only extensions.autoDisableScopes; the next three are set for
+# builds or profiles that are stricter. The rest keep a fresh profile quiet.
 THUNDERBIRD_PREFS = {
     "extensions.autoDisableScopes": 0,
     "extensions.enabledScopes": 15,
@@ -68,11 +71,15 @@ THUNDERBIRD_PREFS = {
     "mail.spotlight.firstRunDone": True,
     "mail.winsearch.firstRunDone": True,
     "mail.rights.version": 1,
+    # Gloda does not index while Thunderbird is in offline mode, so it runs "online"
+    # inside a network namespace that has no route out; these keep it from switching.
     "offline.autoDetect": False,
     "network.manage-offline-status": False,
-    "offline.startup_state": 3,
-    "browser.offline": True,
+    "offline.startup_state": 0,
+    "mail.startup.enabledMailCheckOnce": False,
     "mailnews.database.global.indexer.enabled": True,
+    # Lets this script read Gloda's database while Thunderbird runs, to verify indexing.
+    "storage.sqlite.exclusiveLock.enabled": False,
 }
 
 # ---------------------------------------------------------------- MCP over stdio
@@ -194,8 +201,10 @@ def theirs_calls(case: dict, folders: dict, *, k: int = corpus.K) -> list[dict]:
         return [{"tool": "searchMessages", "arguments": {"query": "mid:" + case["message_id"], **filters}}]
     if "attachment_name" in case:
         scope = [filters["folderPath"]] if "folderPath" in filters else [folders[key] for key in sorted(folders)]
+        # It inspects only maxResults x 4 flagged messages per folder, so ask for the
+        # documented maximum and cut to k after merging.
         return [{"tool": "searchAttachments", "arguments": {"nameContains": case["attachment_name"],
-                                                            "folderPath": uri, "maxResults": k}} for uri in scope]
+                                                            "folderPath": uri, "maxResults": 200}} for uri in scope]
     if case.get("text"):
         text = case["text"]
         if case.get("phrase"):
@@ -387,13 +396,13 @@ def run_ours(args) -> dict:
                     error = payload.get("error") if isinstance(payload, dict) else None
                     state = (payload.get("diagnostics") or {}).get("semantic") if isinstance(payload, dict) else None
                     return [{**call, "semantic_state": state}], ours_ids(call["tool"], payload), [error] if error else []
-                first = time.perf_counter()
-                ask(cases[0])  # warm-up: loads the model in default mode; not part of the timings
-                warm_up = time.perf_counter() - first
+                # One text query that is not a benchmark case: in default mode it loads the
+                # embedding model. Reported as the first-call time, not part of the latencies.
+                _, warm_up = client.call("search_email", {"query": WARM_UP_QUERY, "limit": corpus.K, "semantic": semantic})
                 results = run_cases(cases, ask, args.repeat)
             finally:
                 client.close()
-            return {"first_call_seconds": round(warm_up, 2), "results": results}
+            return {"first_call_seconds": round(warm_up, 3), "results": results}
 
         keyword = mode(False)
         start = time.perf_counter()
@@ -453,7 +462,7 @@ def run_competitor_inner(args) -> dict:
     """Runs inside `unshare -rn`: a network namespace with only loopback."""
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
     isolated = _network_isolated()
-    if not isolated and not args.allow_network:
+    if not isolated:
         raise SystemExit("The network namespace is not isolated; refusing to start third-party code.")
     cases = load_cases(args.corpus)
     mails = corpus.corpus()
@@ -482,7 +491,7 @@ def run_competitor_inner(args) -> dict:
     started = time.monotonic()
     thunderbird = subprocess.Popen(
         ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24", args.thunderbird, "--profile", str(profile),
-         "--no-remote", "--new-instance", "-offline"], env=env, stdout=log, stderr=subprocess.STDOUT,
+         "--no-remote", "--new-instance"], env=env, stdout=log, stderr=subprocess.STDOUT,
         start_new_session=True)
     bridge = None
     try:
@@ -546,11 +555,13 @@ def run_competitor_inner(args) -> dict:
             stable = stable + 1 if complete else 0
         gloda_seconds = time.monotonic() - started - 20  # two confirming checks are not indexing time
         uris = {key: uri for key, (uri, _) in folders.items()}
-        # A functional check through the tool itself: one background sentence per folder.
+        # A functional check through the tool itself: a phrase from the newest template
+        # message of every folder. It skips the sentence's first word: Gloda did not match
+        # a phrase starting at the word that follows an inverted question mark.
         probes = {}
         for (account, folder), uri in sorted(uris.items()):
             last = [m for m in mails if (m.account, m.folder) == (account, folder) and m.key.startswith("bg-")][-1]
-            words = " ".join(corpus.unquoted(last.body).split(". ")[0].split()[:6]).strip(".,?¿")
+            words = " ".join(re.findall(r"\w+", re.split(r"[.?!,;:]", last.body.lstrip("¿¡"))[0])[1:5])
             payload, _ = bridge.call("searchMessages", {"query": f'"{words}"', "searchBody": True,
                                                         "folderPath": uri, "maxResults": 200})
             ids = theirs_ids([payload], 200)
@@ -562,10 +573,15 @@ def run_competitor_inner(args) -> dict:
             errors = [p["error"] for p in payloads if isinstance(p, dict) and p.get("error")]
             return calls, theirs_ids(payloads, corpus.K), errors
 
-        first = time.perf_counter()
-        ask(cases[0])
-        warm_up = time.perf_counter() - first
+        _, warm_up = bridge.call("searchMessages", {"query": WARM_UP_QUERY, "searchBody": True, "maxResults": corpus.K})
         results = run_cases(cases, ask, args.repeat)
+        # Control, not scored: the misspelt queries again with the correct spelling,
+        # to show their zero comes from the typo and not from a gap in the index.
+        typo_control = {}
+        for case in cases:
+            if case["category"] == "typo":
+                payload, _ = bridge.call("searchMessages", {"query": case["corrected"], "searchBody": True, "maxResults": corpus.K})
+                typo_control[case["id"]] = score_case(case, theirs_ids([payload], corpus.K))["recall"]
         return {
             "system": "TKasperczyk/thunderbird-mcp", "version": bridge.server.get("version"), "tag": args.tag,
             "commit": args.commit, "xpi_sha256": sha256(args.xpi), "bridge_sha256": sha256(args.bridge),
@@ -574,16 +590,17 @@ def run_competitor_inner(args) -> dict:
             "node": subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip(),
             "interface": "MCP stdio: node mcp-bridge.cjs -> add-on HTTP server on 127.0.0.1 in Thunderbird",
             "thunderbird_must_be_running": True,
-            "isolation": {"network_namespace_without_external_route": isolated, "thunderbird_offline_flag": True,
+            "isolation": {"network_namespace_without_external_route": isolated, "thunderbird_offline_flag": False,
                           "throwaway_profile": True, "temporary_home": True},
             "addon": {key: addon_state.get(key) for key in ("id", "version", "active", "appDisabled", "signedState")},
             "setup": {"addon_ready_seconds": round(addon_seconds, 1),
                       "folders_parsed_seconds": round(folders_seconds, 1),
                       "gloda_indexed_seconds": round(gloda_seconds, 1),
                       "gloda_verification": state, "gloda_progress": history, "gloda_probes": probes,
+                      "typo_queries_spelt_correctly_recall": typo_control,
                       "folder_counts": {f"{a}/{f}": n for (a, f), n in sorted(expected_counts.items())}},
             "modes": {"addon": {"description": "searchMessages / searchAttachments, see calls per case",
-                                "first_call_seconds": round(warm_up, 2), "results": results}},
+                                "first_call_seconds": round(warm_up, 3), "results": results}},
         }
     finally:
         if bridge is not None:
@@ -696,7 +713,6 @@ def main(argv=None) -> int:
             sub.add_argument("--keep", action="store_true", help="Keep the throwaway profile for inspection")
         if name == "competitor-inner":
             sub.add_argument("--node-path", required=True)
-            sub.add_argument("--allow-network", action="store_true")
     sub = commands.add_parser("report")
     sub.add_argument("--ours", type=Path, required=True)
     sub.add_argument("--competitor", type=Path, required=True)
