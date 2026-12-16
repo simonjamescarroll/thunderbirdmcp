@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Thunderbird MCP Bridge",
+  "description": "Optional companion to thunderbird-mcp: lets its local MCP server search and read mail and open compose windows for review through Thunderbird's own sessions. It cannot send mail.",
+  "version": "0.1.0",
+  "author": "thunderbird-mcp contributors",
+  "homepage_url": "https://github.com/simonjamescarroll/thunderbirdmcp",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "thunderbird-mcp-bridge@simonjamescarroll.github.io",
+      "strict_min_version": "128.0"
+    }
+  },
+  "background": {
+    "scripts": ["operations.js", "background.js"]
+  },
+  "permissions": [
+    "accountsRead",
+    "messagesRead",
+    "compose",
+    "compose.save",
+    "nativeMessaging",
+    "alarms"
+  ]
+}

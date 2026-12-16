@@ -22,6 +22,8 @@ from typing import Any
 
 import tomlkit
 
+from . import bridge as _bridge
+
 CLIENTS = ("claude", "claude-desktop", "codex", "opencode", "agy", "gemini")
 SERVER_NAME = "thunderbird"
 
@@ -266,6 +268,7 @@ def _client_update(client: str, raw: str, command: str, args: list[str] | None =
 def build_plan(
     *, project: Path | None = None, home: Path | None = None,
     clients: list[str] | None = None, python: Path | None = None,
+    bridge: str | None = None,
 ) -> dict:
     """Return a serializable plan, including original bytes for change detection.
 
@@ -319,6 +322,35 @@ def build_plan(
             report["files"].append({"path": str(path), "kind": "command", "changed": False, "preserved_entrypoint": True})
         else:
             add(path, _launcher(python, module, project), 0o755, "command")
+    if bridge not in (None, "install", "remove"):
+        raise ValueError("bridge must be install or remove")
+    if bridge:
+        # The add-on bridge is optional: Thunderbird starts this launcher through
+        # the native-messaging manifest only when the project's add-on asks.
+        if sys.platform != "linux":
+            raise ValueError("The add-on bridge setup is implemented and verified on Linux only; "
+                             "see docs/bridge.md for the state of other systems.")
+        host = bin_dir / "thunderbird-mcp-bridge-host"
+        manifest = home / ".mozilla/native-messaging-hosts" / (_bridge.HOST_NAME + ".json")
+        if bridge == "install":
+            add(host, _launcher(python, "thunderbird_mcp.bridge_host", project), 0o755, "bridge-host")
+            add(manifest, json.dumps({
+                "name": _bridge.HOST_NAME,
+                "description": "thunderbird-mcp add-on bridge host",
+                "path": str(host), "type": "stdio",
+                "allowed_extensions": [_bridge.ADDON_ID],
+            }, indent=2) + "\n", 0o600, "native-messaging-manifest")
+            report["notes"].append(
+                f"Bridge: install the add-on from {project / 'addon'} in Thunderbird and add the bridge "
+                "toolset (TB_MCP_TOOLSETS=core,bridge). See docs/bridge.md.")
+        else:
+            for path, kind in ((manifest, "native-messaging-manifest"), (host, "bridge-host")):
+                before = _read(path)
+                report["files"].append({"path": str(path), "kind": kind, "changed": before is not None,
+                                        "remove": True})
+                if before is not None:
+                    changes.append({"path": str(path), "before": before, "after": None, "mode": None})
+            report["notes"].append("Bridge: also remove the add-on in Thunderbird's Add-ons Manager.")
     for client in dict.fromkeys(clients):
         path = _client_path(client, home, use_env)
         before = _read(path)
@@ -357,6 +389,9 @@ def apply_plan(plan: dict) -> dict:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(change["before"])
             report["backups"].append(str(backup))
+        if change["after"] is None:
+            path.unlink()
+            continue
         fd, temp = tempfile.mkstemp(prefix=".thunderbird-", dir=path.parent)
         try:
             with os.fdopen(fd, "wb") as stream:
@@ -416,11 +451,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project", type=Path, help="Optional source checkout; installed packages use their own interpreter")
     parser.add_argument("--python", type=Path, help="Override the selected Python interpreter")
     parser.add_argument("--no-index", action="store_true", help="Skip building the local search index after --apply")
+    bridge = parser.add_mutually_exclusive_group()
+    bridge.add_argument("--bridge", action="store_true",
+                        help="Also register the optional Thunderbird add-on bridge (native-messaging host; see docs/bridge.md)")
+    bridge.add_argument("--remove-bridge", action="store_true",
+                        help="Remove the add-on bridge's native-messaging manifest and launcher")
     args = parser.parse_args(argv)
     if args.clients and "none" in args.clients and len(args.clients) > 1:
         parser.error("--clients none cannot be combined with client names")
     try:
-        plan = build_plan(project=args.project, home=args.home, python=args.python, clients=[] if args.clients == ["none"] else args.clients)
+        plan = build_plan(project=args.project, home=args.home, python=args.python, clients=[] if args.clients == ["none"] else args.clients,
+                          bridge="install" if args.bridge else "remove" if args.remove_bridge else None)
         report = apply_plan(plan) if args.apply else {**plan["report"], "applied": False}
         if args.apply and not args.no_index:
             report["index"] = build_initial_index(Path(plan["report"]["python"]), Path(plan["report"]["project"]))
