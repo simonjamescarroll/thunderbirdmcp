@@ -51,7 +51,13 @@ TOOL_CAPABILITIES = {
     **dict.fromkeys(("list_calendars", "list_events", "get_event", "get_invitation"), "read"),
     "draft_invitation_reply": "draft",
     "create_event": "calendar-write",
+    **dict.fromkeys(("list_address_books", "search_contacts", "get_contact", "list_filters"), "read"),
 }
+# Address books belong to the whole profile, not to an account, so an account
+# boundary cannot be applied to them; these tools refuse instead.
+PROFILE_WIDE_TOOLS = frozenset({"list_address_books", "search_contacts", "get_contact"})
+PROFILE_WIDE_MESSAGE = ("Address books are shared by every account in the profile, so contacts tools are "
+                        "unavailable while TB_MCP_ACCOUNTS restricts accounts")
 
 
 # Every tool schema costs context on each request and dilutes tool choice. The
@@ -67,7 +73,7 @@ TOOLSETS = {
     }),
     "organize": frozenset({
         "special_folders", "create_folder", "manage_folder",
-        "organize_emails", "follow_up_candidates", "search_page",
+        "organize_emails", "follow_up_candidates", "search_page", "list_filters",
     }),
     "export": frozenset({
         "export_email", "export_attachment", "plan_export", "execute_export", "recover_export",
@@ -85,6 +91,7 @@ TOOLSETS = {
         "list_calendars", "list_events", "get_event",
         "get_invitation", "draft_invitation_reply", "create_event",
     }),
+    "contacts": frozenset({"list_address_books", "search_contacts", "get_contact"}),
     "admin": frozenset({
         "list_identities", "authentication_evidence",
         "oauth_setup_guide", "ocr_status",
@@ -329,6 +336,8 @@ def guard(fn, name: str, capability: str):
         values = signature.bind(*args, **kwargs)
         values.apply_defaults()
         selected_policy = current()
+        if name in PROFILE_WIDE_TOOLS and selected_policy.accounts is not None:
+            raise PolicyError(PROFILE_WIDE_MESSAGE)
         if (selected_policy.accounts is not None and len(selected_policy.accounts) == 1
                 and "account" in values.arguments and values.arguments["account"] is None
                 and not values.arguments.get("reference") and values.arguments.get("id") is None):

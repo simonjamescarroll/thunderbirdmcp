@@ -113,6 +113,10 @@ class ToolsetTests(unittest.TestCase):
             asyncio.run(server.mcp.call_tool("plan_export", {"items": [], "directory": "/tmp"}))
         with patch.dict(os.environ, {"TB_MCP_TOOLSETS": "core,typo"}), self.assertRaises(ValueError):
             policy.enabled_toolsets()
+        contacts = {"list_address_books", "search_contacts", "get_contact"}
+        self.assertFalse((contacts | {"list_filters"}) & core)
+        self.assertEqual(listed(TB_MCP_TOOLSETS="core,contacts"), core | contacts)
+        self.assertIn("list_filters", listed(TB_MCP_TOOLSETS="core,organize"))
 
 
 class BackgroundIndexTests(unittest.TestCase):
