@@ -394,9 +394,8 @@ async function opCompose(params) {
       // Body details replace the whole editor content, so the quoted original
       // Thunderbird generated is read back and kept below the new text.
       const generated = await messenger.compose.getComposeDetails(tab.id);
-      await messenger.compose.setComposeDetails(tab.id, {
-        plainTextBody: text + "\n\n" + (generated.plainTextBody ?? ""),
-      });
+      const quoted = (generated.plainTextBody ?? "").replace(/^(\s*\n)+/, "");
+      await messenger.compose.setComposeDetails(tab.id, { plainTextBody: text + "\n\n" + quoted });
     }
     const composed = await messenger.compose.getComposeDetails(tab.id);
     const identityAccount = owners.get(composed.identityId) ?? null;

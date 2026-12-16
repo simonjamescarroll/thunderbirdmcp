@@ -163,8 +163,9 @@ On Linux with Thunderbird 140.7.1esr, 16 December 2026:
   not touch an existing profile or a running Thunderbird.
 
 Not verified: Thunderbird 128 (the declared minimum) and 153, IMAP accounts and
-any real mail server, installing the add-on through the Add-ons Manager,
-macOS, Windows, Snap and Flatpak.
+any real mail server, a new-mail event (the test instance is offline; folder
+creation and count changes were observed), installing the add-on through the
+Add-ons Manager, macOS, Windows, Snap and Flatpak.
 
 The separate [native companion](native-integration.md) is unaffected and is
 still what the documentation recommends for contacts, filters and settings.

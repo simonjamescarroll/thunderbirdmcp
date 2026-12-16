@@ -325,6 +325,28 @@ class BridgeSmokeTests(unittest.TestCase):
         self.assertIn(b"nebulafountain", drafts)  # the quoted original survived
         self.assertIn(b"In-Reply-To: <lunch-2@example.invalid>", drafts)
 
+        first = self._find(query="quasar")["results"][0]
+        forward = bridge.compose(mode="forward", reference=first["reference"], to=["erin@example.invalid"],
+                                 body="For your files.", save_as_draft=True)
+        self.assertEqual((forward.get("state"), forward["subject"]),
+                         ("saved_as_draft", "Fwd: Quarterly QUASAR report"), forward)
+        reply_all = bridge.compose(mode="reply_all", reference=first["reference"], body="Thanks all.",
+                                   save_as_draft=True)
+        self.assertEqual((reply_all.get("state"), reply_all["identity"]), ("saved_as_draft", "id1"), reply_all)
+        drafts = (self.profile / "Mail/Local Folders/Drafts").read_bytes().replace(b"\r\n", b"\n")
+        self.assertIn(b"For your files.\n\n-------- Forwarded Message --------", drafts)
+        self.assertIn(b'filename="notes.txt"', drafts)  # an inline forward keeps the attachment
+
+        # Requests that cannot be carried out as stated are refused, with no window left open.
+        self.assertEqual(bridge.compose(to=["x@example.invalid"], body="x", identity="id999")["error"],
+                         "identity_not_found")
+        self.assertEqual(bridge.compose(to=["x@example.invalid"], body="x", account="account1",
+                                        identity="id1")["error"], "identity_mismatch")
+        with patch.dict(os.environ, TB_MCP_ACCOUNTS="account1"):  # Local Folders has no identity
+            self.assertEqual(bridge.compose(to=["x@example.invalid"], body="x", account="account1")["error"],
+                             "no_identity")
+        self.assertEqual(bridge.search(account="account2", folder="Missing")["error"], "folder_not_found")
+
         review = bridge.compose(to=["dana@example.invalid"], subject="Left open", body="For review.")
         self.assertEqual(review.get("state"), "open_for_review", review)
         self.assertTrue(review["window_open"])
@@ -343,6 +365,7 @@ class BridgeSmokeTests(unittest.TestCase):
                 break
             time.sleep(1)
         self.assertTrue(drafts, events)
+        self.assertLessEqual({event["event"] for event in drafts}, {"folder_created", "folder_info"})
         self.assertEqual(drafts[-1]["account"], "account1")
         self.assertEqual(drafts[-1]["index_folder"], "Local Folders/Drafts")
         self.assertEqual(bridge.index_folder("account2", "/Inbox"), "pop.example.invalid/Inbox")
