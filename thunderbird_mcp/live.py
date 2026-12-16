@@ -101,9 +101,9 @@ def _config(locator: Locator) -> dict:
 
 
 @contextmanager
-def _session(config):
+def _session(config, deadline: float | None = None):
     try:
-        with imap.session(config=config) as connection:
+        with imap.session(config=config, deadline=deadline) as connection:
             yield connection
     except (imaplib.IMAP4.error, OSError) as exc:
         # Protocol exceptions can include server responses and credentials.
@@ -344,7 +344,7 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
         # The caller's short budget bounds connecting, logging in and each step.
         config = {**config, "timeout": _bounded_timeout(deadline, configured)}
     warnings, results = [], []
-    with _session(config) as connection:
+    with _session(config, _deadline) as connection:
         if _deadline is not None:
             _bounded_timeout(deadline, configured, connection)
         validity = _select(connection, folder)

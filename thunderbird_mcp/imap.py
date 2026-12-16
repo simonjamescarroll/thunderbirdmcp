@@ -21,6 +21,8 @@ from . import index as _index
 from .outgoing import account_config, credential_key, password
 
 CHUNK = 500
+# Under a caller's deadline, LOGOUT is a courtesy that must not cost much.
+LOGOUT_SECONDS = 1.0
 
 _LIST_RE = re.compile(r'\((?P<flags>[^)]*)\) (?P<delim>"[^"]*"|NIL) (?P<name>.+)')
 _MSGID_RE = re.compile(rb"Message-ID:\s*(<[^>\r\n]+>)", re.I)
@@ -73,16 +75,32 @@ def _q(name: str) -> str:
 
 
 @contextmanager
-def session(*, config: dict | None = None, require_move: bool = False, account: str | None = None):
+def session(*, config: dict | None = None, require_move: bool = False, account: str | None = None,
+            deadline: float | None = None):
+    """An authenticated IMAP connection; with a ``deadline`` (time.monotonic())
+    no setup step or the final logout waits past it."""
     if config is not None and account is not None:
         raise ValueError("Select either config or account, not both")
     config = config or account_config(account)
     if not config["imap_host"] or not config["imap_user"]:
         raise ValueError("No IMAP account configured")
+
+    def timeout() -> float:
+        if deadline is None:
+            return config["timeout"]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("IMAP time limit reached")
+        return min(config["timeout"], remaining)
+
+    def bound() -> None:
+        if deadline is not None:
+            m.sock.settimeout(timeout())
+
     oauth2 = config.get("imap_auth", "password") == "oauth2"
     if oauth2:
         from . import oauth
-        secret = oauth.access_token(config, "imap")
+        secret = oauth.access_token({**config, "timeout": timeout()}, "imap")
     else:
         secret = password(config, "imap")
     context = ssl.create_default_context()
@@ -90,10 +108,12 @@ def session(*, config: dict | None = None, require_move: bool = False, account: 
     try:
         if config["imap_tls"] == "ssl":
             m = imaplib.IMAP4_SSL(config["imap_host"], config["imap_port"],
-                                  ssl_context=context, timeout=config["timeout"])
+                                  ssl_context=context, timeout=timeout())
         else:
-            m = imaplib.IMAP4(config["imap_host"], config["imap_port"], timeout=config["timeout"])
+            m = imaplib.IMAP4(config["imap_host"], config["imap_port"], timeout=timeout())
+            bound()
             _check(m.starttls(ssl_context=context), "STARTTLS")
+        bound()
         try:
             if oauth2:
                 payload = oauth.xoauth2(config["imap_user"], secret).encode("utf-8")
@@ -109,6 +129,7 @@ def session(*, config: dict | None = None, require_move: bool = False, account: 
                 _check(m.login(config["imap_user"], secret), "LOGIN")
         except imaplib.IMAP4.error:
             raise RuntimeError("IMAP authentication failed") from None
+        bound()
         # imaplib keeps the pre-auth capability list; Dovecot only advertises MOVE after login.
         caps = _check(m.capability(), "CAPABILITY")[0].decode().upper().split()
         if require_move and "MOVE" not in caps:
@@ -117,7 +138,13 @@ def session(*, config: dict | None = None, require_move: bool = False, account: 
     finally:
         try:
             if m is not None:
-                m.logout()
+                if deadline is not None and deadline <= time.monotonic():
+                    # A stalled server must not hold the caller past its deadline.
+                    m.shutdown()
+                else:
+                    if deadline is not None:
+                        m.sock.settimeout(min(deadline - time.monotonic(), LOGOUT_SECONDS))
+                    m.logout()
         except Exception:
             pass
 

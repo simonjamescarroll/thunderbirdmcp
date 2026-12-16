@@ -11,10 +11,18 @@ from email.utils import format_datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import cli, freshness, index, live, maildir, outgoing, server
+from thunderbird_mcp import cli, freshness, imap, index, live, maildir, oauth, outgoing, server
 from test_accounts import account_prefs
 from test_index import MailFixture, mail
 from test_live import FakeIMAP
+
+
+def html_report(word):
+    """A message with over 64 KiB of markup before its only distinctive text."""
+    message = mail(None, subject="Long report",
+                   body='<div class="filler"></div>\n' * 4000 + f"<p>Closing word {word}.</p>\n")
+    message.replace_header("Content-Type", 'text/html; charset="utf-8"')
+    return message
 
 
 class FreshnessTests(MailFixture):
@@ -180,7 +188,7 @@ class FreshnessTests(MailFixture):
                                9: mail("server-only", subject="Platypus reminder",
                                        Date="Wed, 16 Dec 2026 08:00:00 +0000")})
 
-        def session(*, config):
+        def session(*, config, deadline=None):
             if config["account_id"] == "account2":
                 raise OSError("synthetic network failure")
             return contextlib.nullcontext(connection)
@@ -497,7 +505,7 @@ class FreshnessTests(MailFixture):
         self.assertEqual(found["count"], 1)
 
     def live_topup(self, connection, **kwargs):
-        def session(*, config):
+        def session(*, config, deadline=None):
             self.sessions.append(config)
             if config["account_id"] == "account2":
                 raise OSError("synthetic network failure")
@@ -623,3 +631,208 @@ class FreshnessTests(MailFixture):
         self.assertEqual(result["count"], 2)
         self.assertTrue(result["freshness"]["current"])
         self.assertEqual(result["freshness"]["refreshed"], 1)
+
+    def test_large_last_message_changed_after_its_first_64_kib_is_reindexed(self):
+        self.append(html_report("numbat"))
+        self.refresh()
+        data = self.inbox.read_bytes()
+        self.assertGreater(len(data) - data.rindex(b"\nFrom "), 64 * 1024 + 1000)
+        # Same size, same first 64 KiB: a different message sits at the anchor.
+        self.inbox.write_bytes(data.replace(b"Closing word numbat", b"Closing word dugong"))
+        self.touch(self.inbox, 10)
+        result = server.search_email("dugong", semantic=False)
+        self.assertEqual(result["count"], 1)
+        self.assertTrue(result["freshness"]["current"])
+
+    def test_large_last_message_replaced_by_a_longer_one_gets_neither_its_id_nor_its_attachments(self):
+        report = html_report("numbat")
+        report.add_attachment("Zephyrlattice findings", subtype="plain", filename="findings.txt")
+        self.append(report)
+        self.refresh()
+        before = next(row["id"] for row in self.inbox_rows() if row["subject"] == "Long report")
+        data = self.inbox.read_bytes()
+        self.inbox.write_bytes(data.replace(b"Closing word numbat", b"Closing word dugong, revised")
+                               .replace(b"Zephyrlattice findings", b"Quokkadrift findings"))
+        self.touch(self.inbox, 10)
+        self.append(mail("after", subject="After", body="Bilby arrived"))
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            self.assertEqual(server.search_email("dugong", semantic=False)["count"], 1)
+        self.assertEqual(parsed.call_args.args, (self.inbox,))  # Not a tail pass.
+        reports = [row for row in self.inbox_rows() if row["subject"] == "Long report"]
+        self.assertEqual(len(reports), 1)
+        self.assertNotEqual(reports[0]["id"], before)
+        self.assertEqual(server.search_email("zephyrlattice", semantic=False)["count"], 0)
+        self.refresh()
+        self.assertEqual(server.search_email("quokkadrift", semantic=False)["count"], 1)
+
+    def test_large_message_indexed_mid_write_is_completed_with_the_same_id(self):
+        self.refresh()
+        message = html_report("numbat")
+        message.replace_header("Subject", "Echidna notes")
+        whole = b"From MAILER-DAEMON Wed Dec 16 08:00:00 2026\n" + message.as_bytes() + b"\n"
+        cut = 100 * 1024
+        self.append(raw=whole[:cut])
+        partial = server.search_email("echidna", semantic=False)
+        self.assertEqual(partial["count"], 1)
+        self.append(raw=whole[cut:])
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            completed = server.search_email("numbat", semantic=False)
+        self.assertEqual(len(parsed.call_args.args), 3)  # A tail pass from the truncated message.
+        self.assertEqual(completed["count"], 1)
+        self.assertEqual(completed["results"][0]["id"], partial["results"][0]["id"])
+
+    def test_message_indexed_with_only_its_from_line_is_no_anchor(self):
+        separator = b"From MAILER-DAEMON Wed Dec 16 08:00:00 2026\n"
+        self.append(raw=separator)  # Thunderbird has written nothing after it yet.
+        self.refresh()
+        data = self.inbox.read_bytes()
+        # Rewritten before the separator, which stays at the same offset, then grown.
+        self.inbox.write_bytes(data.replace(b"Platypus payment due", b"Numbatus payment due")
+                               + mail("late", subject="Late", body="Arrived late").as_bytes() + b"\n")
+        self.touch(self.inbox, 10)
+        result = server.search_email("numbatus", semantic=False)
+        self.assertEqual(result["count"], 1)
+        self.assertTrue(result["freshness"]["current"])
+
+    def test_search_after_the_profile_moved_parses_once_and_leaves_attachments_to_a_full_refresh(self):
+        report = mail("report", subject="Report", body="See the attached report")
+        report.add_attachment("Zephyrlattice findings", subtype="plain", filename="findings.txt")
+        self.append(report)
+        moved = self.root / "moved-profile"
+        shutil.copytree(self.profile, moved)
+        shutil.rmtree(self.profile)
+        self.profile = moved
+        with patch.dict(os.environ, {"TB_PROFILE": str(moved)}):
+            with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+                first = self.search()
+            self.assertEqual(parsed.call_count, 2)  # INBOX and Archive, in full.
+            self.assertTrue(first["freshness"]["current"])
+            with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+                second = self.search()
+            parsed.assert_not_called()
+            self.assertTrue(second["freshness"]["current"])
+            self.assertEqual(server.search_email("zephyrlattice", semantic=False)["count"], 0)
+            self.refresh()
+            self.assertEqual(server.search_email("zephyrlattice", semantic=False)["count"], 1)
+
+    def test_refresh_committed_by_another_process_meanwhile_keeps_its_tail_state(self):
+        real, done = index._tail_anchor, []
+
+        def another_process_refreshes_first(*args):
+            anchor = real(*args)
+            if not done:
+                done.append(True)
+                self.refresh()  # Commits a full refresh of INBOX before this pass locks.
+            return anchor
+        with patch.object(index, "_tail_anchor", side_effect=another_process_refreshes_first):
+            self.assertEqual(self.search()["count"], 1)
+        self.append(mail("next", subject="Next", body="Bandicoot"))
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            self.assertEqual(server.search_email("bandicoot", semantic=False)["count"], 1)
+        self.assertEqual(len(parsed.call_args.args), 3)
+
+    def test_tail_state_repair_is_retried_when_the_anchor_cannot_be_read(self):
+        self.search()
+        self.simulate_old_writer(self.inbox)
+        with patch.object(index, "_anchor_read", return_value=None):
+            self.refresh()  # Skips INBOX as unchanged; its repair fails transiently.
+        self.refresh()
+        self.append(mail("next", subject="Next", body="Bandicoot"))
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            self.assertEqual(server.search_email("bandicoot", semantic=False)["count"], 1)
+        self.assertEqual(len(parsed.call_args.args), 3)
+
+    def test_lock_waits_after_a_slow_step_share_the_remaining_budget(self):
+        self.downgrade_to_version_3()
+        real = index._migrate
+
+        def slow_migrate(*args, **kwargs):
+            time.sleep(0.6)  # Connecting took most of the budget.
+            return real(*args, **kwargs)
+        writer = sqlite3.connect(self.db)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "1"}), \
+                    patch.object(index, "_migrate", side_effect=slow_migrate):
+                started = time.monotonic()
+                result = server.search_email("wombat", semantic=False)
+                elapsed = time.monotonic() - started
+        finally:
+            writer.rollback()
+            writer.close()
+        self.assertEqual(result["freshness"]["stale"]["reason"], "index_busy")
+        self.assertLess(elapsed, 1.35)  # Not 0.6 s plus another whole 1 s lock wait.
+
+    def test_folder_whose_budget_went_to_setup_is_not_remembered_as_interrupted(self):
+        original, real_connect = index._iter_messages, index.connect
+
+        def slow(path, *tail, **options):
+            for message in original(path, *tail, **options):
+                time.sleep(0.3)
+                yield message
+
+        def slow_connect(*args, **kwargs):
+            if not kwargs.get("read_only"):
+                time.sleep(0.25)  # Waiting for another writer's lock, say.
+            return real_connect(*args, **kwargs)
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.4"}), \
+                patch.object(index, "connect", side_effect=slow_connect), \
+                patch.object(index, "_iter_messages", side_effect=slow) as parsed:
+            self.assertEqual(self.search()["freshness"]["stale"]["reason"], "time_budget")
+            self.assertEqual(freshness._interrupted, {})
+            self.search()
+        self.assertEqual(parsed.call_count, 2)  # Tried again: it never had the budget to itself.
+
+    def test_imap_session_setup_and_logout_stay_within_the_deadline(self):
+        events = []
+
+        class Socket:
+            def settimeout(self, value):
+                events.append(("wait", value, time.monotonic()))
+
+        class Server:
+            def __init__(self, host, port, timeout):
+                events.append(("wait", timeout, time.monotonic()))
+                time.sleep(0.2)
+                self.sock = Socket()
+
+            def starttls(self, ssl_context):
+                time.sleep(0.2)
+                return "OK", [b""]
+
+            def authenticate(self, mechanism, respond):
+                time.sleep(0.2)
+                respond(b"")
+                return "OK", [b""]
+
+            def capability(self):
+                return "OK", [b"IMAP4rev1"]
+
+            def logout(self):
+                events.append(("logout",))
+
+            def shutdown(self):
+                events.append(("shutdown",))
+
+        def access_token(config, protocol):
+            events.append(("wait", config["timeout"], time.monotonic()))
+            time.sleep(0.2)
+            return "synthetic-token"
+        config = {"imap_host": "imap.example.test", "imap_port": 143, "imap_user": "reader", "imap_tls": "starttls",
+                  "imap_auth": "oauth2", "timeout": 15, "account_id": "account1"}
+        with patch.object(imap.imaplib, "IMAP4", Server), patch.object(oauth, "access_token", access_token), \
+                patch.object(oauth, "xoauth2", return_value="synthetic-payload"):
+            deadline = time.monotonic() + 2
+            with self.assertRaises(TimeoutError), imap.session(config=config, deadline=deadline):
+                time.sleep(deadline - time.monotonic() + 0.01)  # The server stalls past the deadline.
+                raise TimeoutError
+            waits = [event for event in events if event[0] == "wait"]
+            self.assertEqual(len(waits), 5)  # Token, connect, STARTTLS, login, CAPABILITY.
+            for _, value, at in waits:
+                self.assertTrue(0 < value <= deadline - at + 0.01, (value, deadline - at))
+            self.assertEqual(events[-1], ("shutdown",))  # No LOGOUT round trip after the deadline.
+            events.clear()
+            with self.assertRaises(RuntimeError), imap.session(config=config, deadline=time.monotonic() + 30):
+                raise RuntimeError("synthetic failure")
+            self.assertEqual(events[-1], ("logout",))
+            self.assertLessEqual(events[-2][1], imap.LOGOUT_SECONDS)
