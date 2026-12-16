@@ -1,6 +1,6 @@
 # Thunderbird MCP: search and draft your Thunderbird mail from an AI agent
 
-**No add-on. Works with Thunderbird closed. Finds text inside PDF and Office attachments.**
+**No add-on required. Searches and reads your mail with Thunderbird closed. Finds text inside PDF and Office attachments.**
 
 <!-- mcp-name: io.github.simonjamescarroll/thunderbirdmcp -->
 
@@ -16,6 +16,9 @@ Codex, OpenCode and Gemini.
 
 - **Nothing to install inside Thunderbird.** It reads the mail Thunderbird has
   already downloaded, so Thunderbird updates and add-on restrictions cannot break it.
+  Mail that arrived since Thunderbird last synced is not in the local search: each
+  search refreshes changed folders first and reports how current it is, and live
+  IMAP search covers the rest when credentials are set up.
 - **Finds what Thunderbird search misses.** Keyword and local semantic search over
   messages and the text of PDF/Office attachments. The index stays on your machine.
 - **Safe by default.** Agents get a draft-only profile: drafts are saved to
