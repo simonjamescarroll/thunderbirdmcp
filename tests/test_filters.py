@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -111,6 +112,49 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(parsed["rules"][0]["description"], "")
         self.assertEqual(filters.parse("")["rules"], [])
 
+    def test_integers_follow_thunderbird_to_integer(self):
+        for text, expected in (("9", 9), (" 17 ", 17), ("\u00b2", 0), ("17abc", 0), ("x48", 48), ("-3", -3),
+                               ("99999999999", 0), ("", 0)):
+            self.assertEqual(filters._integer(text), expected, text)
+        parsed = filters.parse('version="\u00b2"\nname="R"\ntype="\u00b2"\n')
+        self.assertEqual(parsed["version"], 0)
+        self.assertEqual(parsed["rules"][0]["type"], {"value": 16, "runs": ["manual"]})
+
+    def test_or_search_is_bounded_to_the_current_term(self):
+        scanned = []
+
+        class Counting(str):
+            def find(self, sub, start=0, end=None):
+                if sub == "O":
+                    scanned.append((end if end is not None else len(self)) - start)
+                return str.find(self, sub, start, len(self) if end is None else end)
+        text = "AND (subject,contains,x) " * 400 + "x" * 100_000
+        terms, _ = filters._condition(Counting(text), filters.MAX_CONDITIONS)
+        self.assertEqual(len(terms), 400)
+        self.assertLess(sum(scanned), len(text))
+
+    def test_rule_without_conditions_matches_every_message(self):
+        for condition in ('condition=""\n', 'condition="AND (subject,contains,x"\n', ""):
+            rule = filters.parse('name="Empty"\nenabled="yes"\naction="Delete"\n' + condition)["rules"][0]
+            self.assertEqual((rule["match"], rule["conditions"]), ("all messages (no conditions)", []), condition)
+
+    def test_condition_and_action_counts_are_bounded_in_linear_time(self):
+        text = 'version="9"\nname="Many"\n' + 'condition="ALL"\n' * 200_000 + 'name="Next"\naction="Delete"\n'
+        self.assertLess(len(text), filters.MAX_FILE_BYTES)
+        began = time.monotonic()
+        rules = filters.parse(text)["rules"]
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual((rules[0]["unparseable"], rules[0]["enabled"]), (True, False))
+        self.assertIn(f"more than {filters.MAX_CONDITIONS} conditions", rules[0]["reason"])
+        self.assertEqual(rules[1]["actions"], [{"action": "Delete"}])
+        line = 'condition="' + "AND (subject,contains,x) " * 100_000 + '"\n'
+        began = time.monotonic()
+        rule = filters.parse('name="Long"\n' + line)["rules"][0]
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertIn("conditions", rule["reason"])
+        rule = filters.parse('name="Acts"\n' + 'action="Delete"\n' * (filters.MAX_ACTIONS + 1))["rules"][0]
+        self.assertIn(f"more than {filters.MAX_ACTIONS} actions", rule["reason"])
+
 
 class ListFiltersTests(unittest.TestCase):
     def setUp(self):
@@ -141,6 +185,31 @@ class ListFiltersTests(unittest.TestCase):
         with patch.object(filters, "MAX_FILE_BYTES", 10):
             entry = server.list_filters(account="account1")["accounts"][0]
         self.assertEqual((entry["available"], entry["reason"]), (False, "The filter file exceeds the 4 MiB read limit"))
+        exact = self.profile / "ImapMail" / "imap.example.test-2" / "msgFilterRules.dat"
+        exact.write_bytes(b"x" * 10)
+        with patch.object(filters, "MAX_FILE_BYTES", 10):
+            self.assertTrue(server.list_filters(account="account2")["accounts"][0]["available"])
+
+    @unittest.skipIf(not hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_fifo_is_refused_without_blocking(self):
+        os.mkfifo(self.profile / "ImapMail" / "imap.example.test-2" / "msgFilterRules.dat")
+        result = {item["account_id"]: item for item in server.list_filters()["accounts"]}
+        self.assertEqual(result["account2"]["reason"], "The filter file is not a regular file")
+        self.assertEqual(result["account1"]["count"], 6)
+
+    def test_one_failing_file_does_not_hide_other_accounts(self):
+        real = filters.parse
+
+        def parse(text):
+            if "Boss" in text:
+                raise ValueError("synthetic")
+            return real(text)
+        (self.profile / "ImapMail" / "imap.example.test-2" / "msgFilterRules.dat").write_text(
+            'version="9"\nname="Other"\naction="Delete"\ncondition="ALL"\n')
+        with patch.object(filters, "parse", parse):
+            result = {item["account_id"]: item for item in server.list_filters()["accounts"]}
+        self.assertEqual(result["account1"]["reason"], "The filter file could not be parsed")
+        self.assertEqual(result["account2"]["rules"][0]["name"], "Other")
 
     def test_account_restrictions(self):
         with policy.context(policy.Policy(accounts={"account1"})):
@@ -154,6 +223,15 @@ class ListFiltersTests(unittest.TestCase):
             self.assertNotIn("Boss", json.dumps(result))
         with policy.context(policy.Policy(accounts={"account2"})):
             self.assertNotIn("Boss", json.dumps(server.list_filters()))
+
+    def test_authorization_runs_before_prefs_even_with_no_accounts(self):
+        from thunderbird_mcp import outgoing
+        with patch.dict(os.environ, TB_MCP_TOOLS="search_email"), \
+                patch.object(outgoing, "_prefs", side_effect=AssertionError("prefs read")), \
+                self.assertRaises(policy.PolicyError):
+            filters.list_filters()
+        with patch.object(outgoing, "_prefs", return_value={}):
+            self.assertEqual(filters.list_filters()["accounts"], [])
 
     def test_policy_and_toolset(self):
         with patch.dict(os.environ, TB_MCP_PROFILE="read-only"):

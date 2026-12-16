@@ -14,10 +14,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import outgoing
-from .profile import find_profile
+from .profile import NotRegularFile, find_profile, open_regular
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_RULES = 1000
+MAX_CONDITIONS = 500
+MAX_ACTIONS = 100
 MAX_RAW = 2000
 SPACE = " \t\n\v\f\r"
 SOURCE = "Thunderbird's msgFilterRules.dat files in the profile"
@@ -137,17 +139,17 @@ def _term(text: str) -> dict:
     return term
 
 
-def _condition(text: str) -> tuple[list[dict], str | None]:
-    """nsMsgFilterList::ParseCondition; returns terms and a warning."""
+def _condition(text: str, limit: int) -> tuple[list[dict], str | None]:
+    """nsMsgFilterList::ParseCondition; returns terms and a warning. Stops
+    after limit + 1 terms so the caller can report the excess."""
     if text == "ALL":
         return [{"match_all": True}], None
     terms, pos = [], 0
-    while True:
+    while len(terms) <= limit:
         opening = text.find("(", pos)
         if opening < 0:
             return terms, None
-        or_at = text.find("O", pos)
-        boolean = "or" if 0 <= or_at < opening else "and"
+        boolean = "or" if text.find("O", pos, opening) >= 0 else "and"
         index, in_quote, closing = opening + 1, False, -1
         while index < len(text):
             if text[index] == "\\" and text[index + 1:index + 2] == '"':
@@ -162,6 +164,33 @@ def _condition(text: str) -> tuple[list[dict], str | None]:
             return terms, "Thunderbird ignores the unterminated end of this condition"
         terms.append({"boolean": boolean, **_term(text[opening + 1:closing].replace('\\"', '"'))})
         pos = closing
+    return terms, None
+
+
+def _integer(text: str) -> int:
+    """nsTSubstring::ToInteger (radix 10, int32) as LoadTextFilters uses it:
+    skip leading non-hex characters, honouring '-'; read ASCII digits up to the
+    first other character; a hex letter in the number or an overflow gives 0,
+    as does text without digits."""
+    negate, index = False, 0
+    while index < len(text) and text[index] not in "0123456789abcdefABCDEF":
+        negate = negate or text[index] == "-"
+        index += 1
+    if index == len(text):
+        return 0
+    result = 0
+    for char in text[index:]:
+        if "0" <= char <= "9":
+            result = result * 10 + ord(char) - 48
+        elif char in "abcdefABCDEF":
+            return 0
+        elif char in "xX" and result == 0:
+            continue
+        else:
+            break
+        if result > 2**31 - 1:
+            return 0
+    return -result if negate else result
 
 
 def _types(value: int) -> list[str]:
@@ -178,7 +207,11 @@ def _finish(rule: dict) -> dict:
         for key in ("conditions", "match", "actions"):
             rule.pop(key, None)
         return rule
-    if terms is not None:
+    if not terms:
+        # An empty expression evaluates true (nsMsgSearchBoolExpression::OfflineEvaluate).
+        rule["match"] = "all messages (no conditions)"
+        rule["conditions"] = []
+    else:
         if any(term.get("match_all") for term in terms):
             rule["match"] = "all messages"
         else:
@@ -221,7 +254,7 @@ def parse(text: str) -> dict:
             rule, action = {"index": len(rules), "name": value, "enabled": False, "type": None,
                             "actions": [], "_terms": None, "_raw": ""}, None
         elif attribute == "version":
-            version = int(value) if value.strip().isdigit() else 0
+            version = _integer(value)
         elif attribute == "logging":
             logging = value == "yes"
         elif rule is None:
@@ -233,14 +266,18 @@ def parse(text: str) -> dict:
         elif attribute == "description":
             rule["description"] = value
         elif attribute == "type":
-            number = int(value) if value.strip().isdigit() else 0
+            number = _integer(value)
             if version < MANUAL_CONTEXT_VERSION:
                 number |= MANUAL
             rule["type"] = {"value": number, "runs": _types(number)}
         elif attribute == "scriptname":
             rule["script"] = value
+        elif rule.get("unparseable") and attribute in ("action", "actionvalue", "customid", "condition"):
+            continue  # Its raw text is reported; parsing more of it adds nothing.
         elif attribute == "action":
-            if value in ACTIONS:
+            if len(rule["actions"]) >= MAX_ACTIONS:
+                unparseable(f"the rule has more than {MAX_ACTIONS} actions, which are not shown")
+            elif value in ACTIONS:
                 action = {"action": value}
                 rule["actions"].append(action)
             else:
@@ -258,7 +295,7 @@ def parse(text: str) -> dict:
                 action["custom_id"] = value
         elif attribute == "condition":
             try:
-                terms, warning = _condition(value)
+                terms, warning = _condition(value, MAX_CONDITIONS - len(rule["_terms"] or []))
             except LookupError as exc:
                 unparseable(str(exc))
             except FilterFileError as exc:
@@ -267,7 +304,11 @@ def parse(text: str) -> dict:
                 rule["_raw"] = text[started:]
                 break
             else:
-                rule["_terms"] = (rule["_terms"] or []) + terms
+                if rule["_terms"] is None:
+                    rule["_terms"] = []
+                rule["_terms"].extend(terms)
+                if len(rule["_terms"]) > MAX_CONDITIONS:
+                    unparseable(f"the rule has more than {MAX_CONDITIONS} conditions, which are not shown")
                 if warning:
                     rule.setdefault("warnings", []).append(warning)
     if rule is not None:
@@ -292,13 +333,16 @@ def _directory(account: str, prefs: dict, profile: Path) -> Path | None:
 def _read(directory: Path) -> tuple[str | None, str | None]:
     # Thunderbird copies a legacy rules.dat to msgFilterRules.dat on first use.
     for name in ("msgFilterRules.dat", "rules.dat"):
-        path = directory / name
         try:
-            if path.stat().st_size > MAX_FILE_BYTES:
+            with open_regular(directory / name) as reader:
+                data = reader.read(MAX_FILE_BYTES + 1)
+            if len(data) > MAX_FILE_BYTES:
                 return None, "The filter file exceeds the 4 MiB read limit"
-            return path.read_bytes().decode("utf-8", "replace"), None
+            return data.decode("utf-8", "replace"), None
         except FileNotFoundError:
             continue
+        except NotRegularFile:
+            return None, "The filter file is not a regular file"
         except OSError as exc:
             return None, f"The filter file could not be read ({type(exc).__name__})"
     return "", None
@@ -306,6 +350,8 @@ def _read(directory: Path) -> tuple[str | None, str | None]:
 
 def list_filters(account: str | None = None) -> dict:
     from . import policy as access
+    if not access.allowed("list_filters", "read"):
+        raise access.PolicyError("list_filters is not permitted by the profile or tool allowlist")
     prefs = outgoing._prefs()
     if account is not None:
         accounts = [outgoing._account_id(account, prefs)]
@@ -333,7 +379,13 @@ def list_filters(account: str | None = None) -> dict:
             if error:
                 entry.update(available=False, reason=error)
             else:
-                parsed = parse(text)
+                try:
+                    parsed = parse(text)
+                except (ValueError, IndexError, TypeError, OverflowError, RecursionError):
+                    # One file must never hide the other accounts' filters.
+                    entry.update(available=False, reason="The filter file could not be parsed")
+                    result.append(entry)
+                    continue
                 entry.update(available=True, logging=parsed["logging"], file_version=parsed["version"],
                              count=len(parsed["rules"]), rules=parsed["rules"])
                 if parsed["problem"]:

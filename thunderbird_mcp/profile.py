@@ -6,6 +6,7 @@ import configparser
 import json
 import os
 import re
+import stat
 import sys
 import urllib.parse
 from dataclasses import dataclass
@@ -224,3 +225,23 @@ def discover_folders(profile: Path) -> list[Folder]:
     folders.extend(discover(profile, stores))
     folders.sort(key=lambda f: f.name.lower())
     return folders
+
+
+class NotRegularFile(OSError):
+    """A profile path is a FIFO, device or directory, not a regular file."""
+
+
+def open_regular(path: Path):
+    """Open a profile file for binary reading, refusing anything not regular.
+
+    O_NONBLOCK keeps a FIFO swapped in after a stat() from blocking the open;
+    fstat() then checks the file actually opened.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise NotRegularFile(f"{path.name} is not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise

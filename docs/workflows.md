@@ -438,8 +438,8 @@ per book; LDAP directories are listed as unsupported.
 `search_contacts` matches name, nickname and every email address, ignoring
 case, and returns contacts and mailing lists (with member counts), at most 100.
 Contact IDs are `BOOK:CARD-UID`. A card with a stored vCard is read from that
-vCard, like Thunderbird does: all emails in preference order (`PREF`, then
-file order), names, organization, title and phones. Older cards without a
+vCard, like Thunderbird does: all emails in preference order (the `PREF`
+parameter, then file order; `TYPE=PREF` is not a preference), names, organization, title and phones. Older cards without a
 vCard use their stored fields (two emails at most). A vCard that cannot be read
 is reported with Thunderbird's cached name and first two emails. Addresses,
 birthdays, notes and photos are not returned. `get_contact` on a list returns
@@ -455,9 +455,11 @@ as Thunderbird does: each rule's name, enabled state, when it runs (`incoming`,
 `manual`, `after_junk_classification`, `after_sending`, `archiving`,
 `periodic`), conditions (attribute or quoted header, operator, value, AND/OR)
 and actions with their values. A rule Thunderbird cannot parse (unknown action
-or attribute, a condition without an operator) is listed with
+or attribute, a condition without an operator, more than 500 conditions or 100
+actions) is listed with
 `unparseable: true`, its raw text and `enabled: false`, since Thunderbird
-disables it. Where Thunderbird would stop loading the file, the result says so
+disables it. A rule without conditions matches every message, as in
+Thunderbird. Where Thunderbird would stop loading the file, the result says so
 under `problem`. Without `account` every permitted account is listed; with
 `TB_MCP_ACCOUNTS`, filters follow the same account rules as other per-account
 tools. Filter text is untrusted data.

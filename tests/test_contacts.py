@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import policy, server
+from thunderbird_mcp import contacts, policy, server
 from test_accounts import account_prefs
 from test_calendars import write_prefs
 
@@ -32,7 +32,7 @@ ANA = "\r\n".join([
 # vCard 3.0 as Google CardDAV sends it: folded lines and an escaped colon.
 DAV = "\r\n".join([
     "BEGIN:VCARD", "VERSION:3.0", "FN:Dav Per", " son", "N:Person;Dav;;;", "item1.EMAIL;TYPE=INTERNET:carddav@example.test",
-    "NOTE:see https\\://example.test", "END:VCARD", ""])
+    "ORG:Ops\\, Inc\\:;Sec\\;ret", "TITLE:Line\\none\\\\two", "END:VCARD", ""])
 
 
 def write_book(path: Path, cards: dict, lists=(), members=()):
@@ -84,6 +84,50 @@ def build_profile(profile: Path):
     write_book(profile / "abook-2.sqlite", {"locked-1": {"PrimaryEmail": "hidden@example.test"}})
 
 
+class VCardTests(unittest.TestCase):
+    @staticmethod
+    def emails(version, *lines):
+        card = "\r\n".join(["BEGIN:VCARD", f"VERSION:{version}", "FN:x", *lines, "END:VCARD"])
+        return contacts._from_vcard(card)["emails"]
+
+    def test_type_pref_is_not_a_preference_like_thunderbird(self):
+        # VCardProperties.getAllEntriesSorted reads only the PREF parameter.
+        for preferred in ("EMAIL;TYPE=PREF:b@example.test", "EMAIL;TYPE=INTERNET,PREF:b@example.test",
+                          "EMAIL;TYPE=internet;TYPE=pref:b@example.test", "EMAIL;PREF:b@example.test"):
+            self.assertEqual(self.emails("3.0", "EMAIL;TYPE=INTERNET:a@example.test", preferred),
+                             ["a@example.test", "b@example.test"], preferred)
+        self.assertEqual(self.emails("3.0", "EMAIL:a@example.test", "EMAIL;PREF=1:b@example.test"),
+                         ["b@example.test", "a@example.test"])
+
+    def test_vcard_21_bare_pref_and_types(self):
+        # translateVCard21 turns bare PREF into PREF=1 and CELL into TYPE=CELL.
+        card = "\r\n".join(["BEGIN:VCARD", "VERSION:2.1", "FN:x", "EMAIL;INTERNET:a@example.test",
+                             "EMAIL;PREF;INTERNET:b@example.test", "TEL;CELL;VOICE:+1", "END:VCARD"])
+        parsed = contacts._from_vcard(card)
+        self.assertEqual(parsed["emails"], ["b@example.test", "a@example.test"])
+        self.assertEqual(parsed["phones"], [{"number": "+1", "types": ["cell"]}])
+
+    def test_pref_ordering_matches_get_all_entries_sorted(self):
+        # Keys: PREF value, or 101, 102, ... for unpreferred entries; stable sort.
+        self.assertEqual(self.emails("4.0", "EMAIL;PREF=1:one@example.test", "EMAIL;PREF=0:zero@example.test"),
+                         ["zero@example.test", "one@example.test"])
+        self.assertEqual(self.emails("4.0", "EMAIL:u1@example.test", "EMAIL;PREF=102:p@example.test",
+                                     "EMAIL:u2@example.test"),
+                         ["u1@example.test", "p@example.test", "u2@example.test"])
+
+    def test_only_crlf_or_lf_end_a_line(self):
+        card = "\r\n".join(["BEGIN:VCARD", "VERSION:4.0", "FN:Real\u2028Name", "EMAIL:real@example.test",
+                             "NOTE:hi\u2028EMAIL;PREF=1:spoof@attacker.test\x0bTEL:1\x85X", "END:VCARD"])
+        parsed = contacts._from_vcard(card)
+        self.assertEqual(parsed["emails"], ["real@example.test"])
+        self.assertEqual((parsed["display_name"], parsed["phones"]), ("Real\u2028Name", []))
+
+    def test_non_ascii_or_overlong_pref_digits_do_not_crash(self):
+        self.assertEqual(self.emails("4.0", "EMAIL;PREF=\u00b2:a@example.test", "EMAIL;PREF=1:b@example.test",
+                                     "EMAIL;PREF=" + "9" * 5000 + ":c@example.test"),
+                         ["b@example.test", "a@example.test", "c@example.test"])
+
+
 class ContactsTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -95,10 +139,21 @@ class ContactsTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_list_address_books_reads_wal_without_touching_the_profile(self):
-        before = sorted(path.name for path in self.profile.iterdir())
+    def snapshot(self):
+        return {path.relative_to(self.profile): (path.read_bytes(), path.stat().st_mtime_ns)
+                for path in sorted(self.profile.rglob("*")) if path.is_file()}
+
+    def test_tools_leave_every_profile_file_byte_for_byte_unchanged(self):
+        before = self.snapshot()
+        self.assertIn(Path("abook.sqlite-wal"), before)
+        for call in (server.list_address_books, lambda: server.search_contacts("example"),
+                     lambda: server.get_contact("pab:vc-1"), lambda: server.get_contact("pab:list-1"),
+                     lambda: server.get_contact("Team:dav-1")):
+            call()
+            self.assertEqual(self.snapshot(), before)
+
+    def test_list_address_books(self):
         result = server.list_address_books()
-        self.assertEqual(sorted(path.name for path in self.profile.iterdir()), before)
         books = {item["id"]: item for item in result["address_books"]}
         self.assertEqual(books["pab"]["name"], "Personal Address Book")
         self.assertEqual((books["pab"]["contact_count"], books["pab"]["list_count"]), (3, 1))
@@ -164,6 +219,8 @@ class ContactsTests(unittest.TestCase):
     def test_carddav_vcard_unfolds_and_unescapes(self):
         card = server.get_contact("Team:dav-1")
         self.assertEqual((card["display_name"], card["emails"]), ("Dav Person", ["carddav@example.test"]))
+        self.assertEqual((card["organization"], card["department"]), ("Ops, Inc:", "Sec;ret"))
+        self.assertEqual(card["title"], "Line\none\\two")
         self.assertEqual(server.search_contacts("dav per")["results"][0]["id"], "Team:dav-1")
 
     def test_unreadable_vcard_is_reported_with_cached_fields(self):
@@ -198,6 +255,41 @@ class ContactsTests(unittest.TestCase):
         self.assertIn("unsupported or damaged", books["Locked"]["reason"])
         self.assertTrue(books["pab"]["available"])
 
+    def test_null_and_non_text_columns_are_skipped_consistently(self):
+        write_book(self.profile / "history.sqlite", {
+            "h-1": {"PrimaryEmail": "legacy@example.test", "_vCard": None, "DisplayName": None, "SecondEmail": b"42"}},
+            lists=[("l-1", None, 7, b"blob"), ("l-2", "Club", None, None)])
+        card = server.get_contact("history:h-1")
+        self.assertEqual((card["emails"], card["display_name"], card["stored_as"]), (["legacy@example.test"], "", "properties"))
+        self.assertNotIn("problem", card)
+        self.assertEqual(server.search_contacts("none", address_book="history")["total"], 0)
+        self.assertEqual(server.search_contacts("42", address_book="history")["total"], 0)
+        self.assertEqual(server.search_contacts("club", address_book="history")["results"][0]["nickname"], "")
+        self.assertEqual((server.get_contact("history:l-1")["display_name"],
+                          server.get_contact("history:l-1")["description"]), ("", ""))
+
+    def test_out_of_range_last_modified_is_null(self):
+        for value in ("999999999999999", "9" * 5000, "\u00b2"):
+            write_book(self.profile / "history.sqlite", {"h-1": {"PrimaryEmail": "c@example.test",
+                                                                 "LastModifiedDate": value}})
+            card = server.get_contact("history:h-1")
+            self.assertEqual((card["emails"], card["last_modified"]), (["c@example.test"], None))
+
+    @unittest.skipIf(not hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_non_regular_files_are_refused_without_blocking(self):
+        wal = self.profile / "abook-2.sqlite-wal"
+        wal.unlink()
+        os.mkfifo(wal)
+        books = {item["id"]: item for item in server.list_address_books()["address_books"]}
+        self.assertIn("not a regular file", books["Locked"]["reason"])
+        self.assertTrue(books["pab"]["available"])
+
+    def test_store_growing_after_the_size_check_is_bounded(self):
+        with patch.object(contacts, "MAX_STORE_BYTES", 4096), \
+                patch.object(contacts, "_signature", return_value=((10, 1), (10, 1))):
+            books = {item["id"]: item for item in server.list_address_books()["address_books"]}
+        self.assertIn("64 MiB read limit", books["pab"]["reason"])
+
     def test_account_restrictions_refuse_profile_wide_books(self):
         for accounts in ({"account1"}, {"account1", "account2"}):
             with policy.context(policy.Policy(accounts=accounts)):
@@ -205,7 +297,6 @@ class ContactsTests(unittest.TestCase):
                              lambda: server.get_contact("pab:vc-1")):
                     with self.assertRaisesRegex(policy.PolicyError, "shared by every account"):
                         call()
-        from thunderbird_mcp import contacts
         with policy.context(policy.Policy(accounts={"account1"})), self.assertRaises(policy.PolicyError):
             contacts.list_address_books()
 
