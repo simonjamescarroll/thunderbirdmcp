@@ -381,6 +381,8 @@ def _freshness(fresh: dict) -> str:
         line = "Index: up to date with Thunderbird's local mail"
     if fresh.get("refreshed"):
         line += f" · refreshed {fresh['refreshed']} folder(s) now"
+    if fresh.get("pending_full_refresh"):
+        line += f" · {fresh['pending_full_refresh']} folder(s) await a full refresh for in-place changes"
     line += f" · last indexed {_safe(fresh.get('last_indexed') or 'never')}"
     for key in ("error", "note", "hint"):
         if fresh.get(key):

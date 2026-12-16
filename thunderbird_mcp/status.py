@@ -52,7 +52,7 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
                     prior = indexed.get(folder.name)
                     if (prior is None or prior["size"] != folder.size
                             or abs((prior["mtime"] or 0) - folder.mtime) >= 0.001
-                            or prior["schema_version"] != index.SCHEMA_VERSION):
+                            or prior["schema_version"] != index.FOLDER_SCHEMA_VERSION):
                         changed.append(folder.name)
                 missing = sorted(set(indexed) - {f.name for f in folders})
             result["index"].update({

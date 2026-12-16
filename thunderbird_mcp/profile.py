@@ -190,8 +190,10 @@ def _folder_name(profile: Path, mbox: Path, stores: list[tuple[Path, str]] | Non
     return urllib.parse.unquote(mbox.name)
 
 
-def discover_folders(profile: Path) -> list[Folder]:
+def discover_folders(profile: Path, *, files: bool = True) -> list[Folder]:
     """Return Thunderbird mbox and Maildir folders of the profile's mail stores.
+
+    files=False does not list Maildir message files (see maildir.discover).
 
     A file is treated as an mbox folder iff a sibling ``<name>.msf`` summary
     file exists — that is exactly how Thunderbird marks a real mail folder, and
@@ -221,6 +223,6 @@ def discover_folders(profile: Path) -> list[Folder]:
                 )
             )
     from .maildir import discover
-    folders.extend(discover(profile, stores))
+    folders.extend(discover(profile, stores, files=files))
     folders.sort(key=lambda f: f.name.lower())
     return folders

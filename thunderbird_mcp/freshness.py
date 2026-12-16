@@ -65,19 +65,20 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
         pass  # The search itself reports the malformed query.
     prefix = account_prefix.rstrip("/") + "/" if account_prefix else ""
     try:
-        on_disk = [f for f in index.discover_folders(index.find_profile())
+        # Stats only: mbox files and Maildir cur/new directories, no message files.
+        on_disk = [f for f in index.discover_folders(index.find_profile(), files=False)
                    if f.name.startswith(prefix) and (not folder or folder.casefold() in f.name.casefold())]
     except (OSError, ValueError):
         return {"error": "Thunderbird's local mail store is unavailable; set TB_PROFILE."}
 
-    def changed() -> list:
+    def changed() -> tuple[list, list]:
         conn = index.connect(read_only=True)
         try:
-            return index.changed_folders(conn, on_disk)
+            return index.folder_changes(conn, on_disk)
         finally:
             conn.close()
 
-    stale, result, reason = changed(), {}, None
+    (stale, reconcile), result, reason = changed(), {}, None
     before = len(stale)
     if stale:
         try:
@@ -97,7 +98,7 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
                           if stats.unrefreshed or len(attempt) < len(stale) else "changed_during_read")
             except Exception as exc:
                 reason, result["error"] = "error", _error(exc)
-            stale = changed()
+            stale, reconcile = changed()
         else:
             reason = "time_budget"
     conn = index.connect(read_only=True)
@@ -116,6 +117,9 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
     if stale:
         stale.sort(key=lambda f: -f.mtime)
         result["stale"] = {"count": len(stale), "folders": [f.name for f in stale[:EXAMPLES]], "reason": reason}
+    if reconcile:
+        # In-place changes (read flags, deletions) only; no mail is missing.
+        result["pending_full_refresh"] = len(reconcile)
     if newest_store and time.time() - newest_store > QUIET_STORE_SECONDS:
         hours = int((time.time() - newest_store) // 3600)
         result["hint"] = (f"Thunderbird's local mail last changed {hours} h ago; "

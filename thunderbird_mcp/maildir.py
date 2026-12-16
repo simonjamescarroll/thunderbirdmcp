@@ -37,6 +37,13 @@ class Entry:
 class MaildirFolder(Folder):
     entries: tuple[Entry, ...] = ()
     fingerprint: str = ""
+    # Latest cur/new directory change: a file-free signal that mail arrived,
+    # moved or was renamed (Maildir flags live in file names).
+    dir_mtime: float | None = None
+
+
+def directory_mtime(path: Path) -> float:
+    return max((path / name).stat().st_mtime for name in ("cur", "new") if (path / name).is_dir())
 
 
 def is_maildir(path: Path) -> bool:
@@ -51,6 +58,8 @@ def _signature(state) -> str:
 
 def snapshot(path: Path, name: str = "") -> MaildirFolder:
     path = Path(path)
+    # Read before listing, so a change made during the listing is seen next time.
+    stamp = directory_mtime(path)
     entries = []
     for subdir in ("cur", "new"):
         directory = path / subdir
@@ -72,11 +81,16 @@ def snapshot(path: Path, name: str = "") -> MaildirFolder:
     fingerprint = hashlib.sha256(json.dumps([(e.relative, e.signature) for e in entries], separators=(",", ":")).encode()).hexdigest()
     return MaildirFolder(name=name, path=path, size=sum(e.size for e in entries),
                          mtime=max((e.mtime_ns for e in entries), default=0) / 1_000_000_000,
-                         entries=tuple(entries), fingerprint=fingerprint)
+                         entries=tuple(entries), fingerprint=fingerprint, dir_mtime=stamp)
 
 
-def discover(profile: Path, stores: list[tuple[Path, str]] | None = None) -> list[MaildirFolder]:
-    """Discover only stores beneath Thunderbird's mail roots, including empty ones."""
+def discover(profile: Path, stores: list[tuple[Path, str]] | None = None, *,
+             files: bool = True) -> list[MaildirFolder]:
+    """Discover only stores beneath Thunderbird's mail roots, including empty ones.
+
+    files=False stats only each folder's cur/new directories, not its messages;
+    such folders carry dir_mtime but no entries, size or fingerprint.
+    """
     folders = []
     stores = mail_stores(profile) if stores is None else stores
     for root, _ in stores:
@@ -87,7 +101,12 @@ def discover(profile: Path, stores: list[tuple[Path, str]] | None = None) -> lis
             children[:] = [child for child in children if child not in {"cur", "new", "tmp"}
                            and not (path / child).is_symlink()]
             if is_maildir(path):
-                folders.append(snapshot(path, _folder_name(profile, path, stores)))
+                name = _folder_name(profile, path, stores)
+                if files:
+                    folders.append(snapshot(path, name))
+                else:
+                    stamp = directory_mtime(path)
+                    folders.append(MaildirFolder(name=name, path=path, size=0, mtime=stamp, dir_mtime=stamp))
     return sorted(folders, key=lambda folder: folder.name.casefold())
 
 
