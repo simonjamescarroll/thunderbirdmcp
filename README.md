@@ -50,9 +50,9 @@ tools, set `TB_MCP_TOOLSETS` (see [profiles and toolsets](#profiles-and-toolsets
 | Reference and export | Reusable message references; original-message and attachment export; reviewed batch plans, checksums and recovery. |
 | Automate and inspect | Explicitly approved scheduled drafts, durable new-mail events, operation history/cancellation, authentication evidence and follow-up candidates. |
 | Accounts and access | Multiple accounts, BYO OAuth enrollment, enforced tool profiles/allowlists and optional authenticated Streamable HTTP. |
-| Calendars and invitations | Read-only calendar listing, recurrence-expanded events and event details from Thunderbird's local stores; parse mailed invitations and draft accept/decline/tentative replies to the organizer; create single events with attendees on Thunderbird's CalDAV calendars after a preview. |
+| Calendars and invitations | Read-only calendar listing, recurrence-expanded events, event details and tasks from Thunderbird's local stores; parse mailed invitations and draft accept/decline/tentative replies to the organizer; create single events with attendees, edit non-recurring events and delete events or whole series on Thunderbird's CalDAV calendars after a preview. |
 | Contacts and filters | Read-only address book search and contact details (all emails in preference order, phones, organization, mailing lists) and each account's message filters, straight from the profile files. |
-| Thunderbird desktop | Event edits and deletions, tasks, contact and filter changes, and settings through the separate [pinned native companion](docs/native-integration.md). |
+| Thunderbird desktop | Task changes, contact and filter changes, and settings through the separate [pinned native companion](docs/native-integration.md). |
 
 Local indexing and document extraction run on your machine; content returned to a
 hosted AI client goes to that client's model provider. The demo shows one workflow:
@@ -308,7 +308,7 @@ for complete examples and limits.
 | Native providers | `oauth_setup_guide`, `provider_search`, `provider_labels`, `provider_update_labels`, `save_draft_to_provider`, `send_draft_via_provider` |
 | Operations and evidence | `get_operation`, `list_operations`, `cancel_operation`, `authentication_evidence`, `follow_up_candidates` |
 | Scheduled sending and events | `schedule_draft`, `get_schedule`, `list_schedules`, `cancel_schedule`, `run_scheduled`, `watch_mail`, `list_mail_events` |
-| Calendars and invitations | `list_calendars`, `list_events`, `get_event`, `get_invitation`, `draft_invitation_reply`, `create_event` |
+| Calendars and invitations | `list_calendars`, `list_events`, `get_event`, `list_tasks`, `get_invitation`, `draft_invitation_reply`, `create_event`, `update_event`, `delete_event` |
 | Contacts and filters | `list_address_books`, `search_contacts`, `get_contact`, `list_filters` |
 
 Resources: `thunderbird://status`, `thunderbird://message/{key}`, and
@@ -332,7 +332,7 @@ send, move or export. Set these in the client's MCP environment to change that.
 | `TB_MCP_PROFILE=draft-only` | Default. Adds drafting and saving drafts to Thunderbird. |
 | `TB_MCP_PROFILE=full` | Adds sending, mailbox changes and file exports. |
 | `TB_MCP_TOOLSETS=core` | Default. Search, read, attachments, drafts and, with `full`, send/move/flags. |
-| `TB_MCP_TOOLSETS=core,organize,export` | Adds folder management, triage and `list_filters`, or exports. Others: `automation` (scheduled send, events, operations, `send_email`), `provider` (Gmail/Graph), `calendar` (calendars, invitations, `create_event`), `contacts` (address books), `admin` (identities, OAuth/OCR diagnostics). |
+| `TB_MCP_TOOLSETS=core,organize,export` | Adds folder management, triage and `list_filters`, or exports. Others: `automation` (scheduled send, events, operations, `send_email`), `provider` (Gmail/Graph), `calendar` (calendars, tasks, invitations, `create_event`, `update_event`, `delete_event`), `contacts` (address books), `admin` (identities, OAuth/OCR diagnostics). |
 | `TB_MCP_TOOLSETS=all` | Every tool. |
 | `TB_MCP_TOOLS=a,b` | Explicit allowlist; overrides toolsets. |
 
@@ -343,14 +343,15 @@ delivery. Live references use `organize_emails`; the older `move_emails` path
 continues to accept indexed IDs. Agents see the calendar tools only with the
 `calendar` toolset (`TB_MCP_TOOLSETS=core,calendar`). Calendar read tools only read Thunderbird's local
 calendar stores, so cached network calendars are as current as Thunderbird's
-last sync. `create_event` (capability `calendar-write`, only in `full`) writes
-one event directly to a CalDAV calendar from Thunderbird's registry. With
-attendees it may make the server email them, so it also requires `send_draft` to be permitted;
-otherwise it writes only events without attendees. Contact and filter reads
+last sync. `create_event`, `update_event` and `delete_event` (capability
+`calendar-write`, only in `full`) write directly to a CalDAV calendar from
+Thunderbird's registry, each after a preview. With attendees they may make the
+server email them, so they also require `send_draft` to be permitted;
+otherwise they handle only events without other people. Contact and filter reads
 (`contacts` toolset and `list_filters`) read the profile's address book and
 `msgFilterRules.dat` files; contacts tools refuse while `TB_MCP_ACCOUNTS` is set,
-because address books belong to no single account. Event edits and deletions,
-tasks, contact and filter changes, and settings are supplied by
+because address books belong to no single account. Task changes, contact and
+filter changes, and settings are supplied by
 the [optional native companion](docs/native-integration.md), which has its own
 profile and policy. See [implementation status](docs/implementation-status.md)
 for delivered capabilities and remaining validation requirements.

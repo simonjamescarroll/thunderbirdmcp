@@ -65,8 +65,24 @@ engines using `TB_RUN_OCR_SMOKE=1` and the OCR test module.
 **R20 change in 0.6.0.** The owner chose to bring calendar reads,
 mailed-invitation replies and single-event creation into this server, partly
 reversing the original companion-only decision. Event edits and deletions,
-tasks, contacts, filters and settings remain with the companion. Usage and
+tasks, contacts, filters and settings remained with the companion. Usage and
 limits are in the [workflow guide](workflows.md#calendars-and-invitations).
+
+**R20 change after 0.6.0 (unreleased).** Task reads (`list_tasks`) and CalDAV
+event edits and deletions (`update_event`, `delete_event`) are native; task
+changes, contacts, filters and settings remain with the companion. The task
+layout was checked against comm-central's storage provider: `cal_todos` columns
+and `getTodoFromRow`, the shared item flags (all-day when the entry or due date
+is a date), and `CalTodo.isCompleted`. PERCENT-COMPLETE is not a promoted
+property, so it lives in `cal_properties`; `#prepareTodo` fills `todo_complete`
+from a misspelt `PERCENT-COMPLETED` property, so that column is read only as a
+fallback. Item location was checked against `CalDavCalendar`: cached calendars
+store `etag\x1Apath\x1AisInbox` per item in `cal_metadata`, updated only at
+sync, and Thunderbird itself modifies and deletes with `If-Match` on that ETag.
+We use the cached path but take the ETag from a fresh GET. SOGo's source
+returns 412 for a mismatched `If-Match` on PUT but does not evaluate it on
+DELETE. Tests use synthetic stores and the loopback fake CalDAV server only; no
+edit or deletion has touched a real server.
 
 Storage semantics for the read tools (item flags, offline-deletion journal,
 floating times, exception rows, recurrence-ID and EXDATE matching, rule limits)

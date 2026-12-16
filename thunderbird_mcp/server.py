@@ -36,14 +36,15 @@ send_draft only when the user has instructed you to send that message; when it
 is not offered, save the draft to Thunderbird for the user to send. Do not
 send test mail or retry an ambiguous delivery. Reading mail never marks it read.
 Use mail_status to diagnose account/index health and reindex for local updates.
-list_calendars, list_events and get_event read Thunderbird's local calendar
-stores; network calendars are only as current as Thunderbird's last sync.
+list_calendars, list_events, get_event and list_tasks read Thunderbird's local
+calendar stores; network calendars are only as current as Thunderbird's last sync.
 get_invitation reads an emailed invitation; draft_invitation_reply prepares a
 reply to its organizer and does not change the user's own calendar.
-create_event writes one event to a CalDAV calendar: call it first without
-confirm, show the user the preview, and confirm only with their approval. With
-attendees it is outward-facing: the calendar server may email them at once.
-Never claim an invitation was sent unless the result reports it.
+create_event, update_event and delete_event change a CalDAV calendar: call them
+first without confirm, show the user the preview, and confirm only with their
+approval. With other people on the event they are outward-facing: the calendar
+server may email them at once. Never claim an invitation, update or
+cancellation was sent unless the result reports it.
 """
 
 mcp = _policy.PolicyFastMCP("thunderbird", instructions=INSTRUCTIONS, log_level="WARNING")
@@ -55,6 +56,8 @@ WRITE_LOCAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                               idempotentHint=False, openWorldHint=False)
 WRITE_REMOTE = ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                idempotentHint=False, openWorldHint=True)
+DELETE_REMOTE = ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                idempotentHint=False, openWorldHint=True)
 
 
 @mcp.tool(annotations=READ_REMOTE)
@@ -862,6 +865,22 @@ def get_event(calendar_id: str, event_id: str, recurrence_id: str | None = None,
                                max_description_chars=max_description_chars, account=account)
 
 
+@mcp.tool(annotations=READ_LOCAL)
+def list_tasks(calendars: list[str] | None = None, state: str = "open", due_start: str | None = None,
+               due_end: str | None = None, limit: int = 100, timezone: str | None = None,
+               account: str | None = None) -> dict:
+    """List tasks (to-dos): title, start, due, completion, percent and priority.
+
+    Reads Thunderbird's local stores, not the server. state is open (default),
+    completed or all. due_start/due_end take ISO dates or date-times; a
+    date-only due_end includes that day, and a due filter skips tasks without
+    a due date. A recurring task is listed once. Disabled calendars are skipped.
+    """
+    from . import calendars as store
+    return store.list_tasks(calendars=calendars, state=state, due_start=due_start, due_end=due_end, limit=limit,
+                            timezone=timezone, account=account)
+
+
 @mcp.tool(annotations=READ_REMOTE)
 def get_invitation(reference: str, max_description_chars: int = 4000) -> dict:
     """Parse the iCalendar invitation in a mail: method, UID, times, people, your PARTSTAT.
@@ -921,6 +940,50 @@ def create_event(calendar_id: str, title: str, start: str, end: str, timezone: s
     return caldav.create_event(calendar_id, title, start, end, timezone=timezone, location=location,
                                description=description, attendees=attendees, invite_by_mail=invite_by_mail,
                                uid=uid, confirm=confirm, account=account)
+
+
+@mcp.tool(annotations=WRITE_REMOTE)
+def update_event(calendar_id: str, event_id: str, title: str | None = None, start: str | None = None,
+                 end: str | None = None, timezone: str | None = None, location: str | None = None,
+                 description: str | None = None, attendees: list[str] | None = None,
+                 recurrence_id: str | None = None, digest: str | None = None, confirm: bool = False,
+                 account: str | None = None) -> dict:
+    """Change the title, time, location or description of one non-recurring event on a CalDAV calendar.
+
+    Two steps: without confirm nothing is written; the result shows the change,
+    the exact new iCalendar text and a digest. Only after the user approves,
+    call again with the same arguments, that digest and confirm=true within
+    15 minutes. Omitted
+    fields stay as they are; "" clears location or description. Give start
+    and end together, as in create_event. Everything else on the server's copy
+    is kept. The write is conditional: if the event changed meanwhile, the
+    result is a conflict and nothing is overwritten. Recurring events,
+    occurrences, attendee changes and invitations organized by someone else
+    are refused. With other people on the
+    event the server may email them, so send_draft must also be permitted.
+    """
+    from . import caldav
+    return caldav.update_event(calendar_id, event_id, title=title, start=start, end=end, timezone=timezone,
+                               location=location, description=description, attendees=attendees,
+                               recurrence_id=recurrence_id, digest=digest, confirm=confirm, account=account)
+
+
+@mcp.tool(annotations=DELETE_REMOTE)
+def delete_event(calendar_id: str, event_id: str, recurrence_id: str | None = None, digest: str | None = None,
+                 confirm: bool = False, account: str | None = None) -> dict:
+    """Delete one event, or a whole recurring series, from a CalDAV calendar.
+
+    Two steps: without confirm nothing is deleted; the result shows the event
+    and a digest. Only after the user approves, call again with that digest
+    and confirm=true within 15 minutes. The deletion carries If-Match; whether
+    a change made meanwhile is caught depends on the server honouring it.
+    Deleting a single occurrence is refused. With other people on the event
+    the server may email them a cancellation (or the organizer a decline), so
+    send_draft must also be permitted.
+    """
+    from . import caldav
+    return caldav.delete_event(calendar_id, event_id, recurrence_id=recurrence_id, digest=digest,
+                               confirm=confirm, account=account)
 
 
 @mcp.tool(annotations=READ_LOCAL)

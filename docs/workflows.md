@@ -19,7 +19,7 @@ Set these variables in the MCP server or service environment:
 | --- | --- |
 | `TB_MCP_PROFILE=read-only` | Search, read, references, evidence, events, calendars, invitations, contacts, filters, status and local index refresh. No draft, mailbox, calendar, export or delivery effects. |
 | `TB_MCP_PROFILE=draft-only` | Read plus local drafting/editing and unsent server-draft handoff. No delivery, calendar writes or ordinary mailbox changes. The MCP server's default. |
-| `TB_MCP_PROFILE=full` | All capabilities, including `calendar-write` (`create_event`); the default for `tbmail` and the HTTP server. |
+| `TB_MCP_PROFILE=full` | All capabilities, including `calendar-write` (`create_event`, `update_event`, `delete_event`); the default for `tbmail` and the HTTP server. |
 | `TB_MCP_TOOLSETS=core` | The MCP server's default visible tools. Add `organize`, `export`, `automation`, `provider`, `calendar`, `contacts` or `admin`, or use `all`. |
 | `TB_MCP_TOOLS=search_email,get_email,get_email_reference` | Optional comma-separated tool allowlist; an empty value allows no tools. |
 | `TB_MCP_ACCOUNTS=account1` | Optional explicit account boundary. Single-account tools resolve that account; mixed-account access fails closed. |
@@ -241,6 +241,7 @@ MCP clients see these tools only with the `calendar` toolset
 tbmail call list_calendars
 tbmail call list_events --args '{"start":"2026-03-16","end":"2026-03-22","timezone":"Europe/Berlin"}'
 tbmail call get_event --args '{"calendar_id":"ID","event_id":"UID","recurrence_id":"2026-03-16T08:00:00+00:00"}'
+tbmail call list_tasks --args '{"state":"open","due_end":"2026-03-31"}'
 tbmail call get_invitation --args '{"reference":"thunderbird://message/..."}'
 tbmail call draft_invitation_reply --args '{"reference":"thunderbird://message/...","response":"accept"}'
 ```
@@ -274,7 +275,16 @@ frequency produces no recurrences in Thunderbird and is reported under
 `incomplete`. Long series without COUNT are expanded from shortly before the
 range. Expansion stops at 10,000 occurrences or 2 seconds per rule and 10
 seconds per call; a series cut short or not expanded is listed under
-`incomplete`. `get_event` returns raw RRULE text. Tasks are not exposed.
+`incomplete`. `get_event` returns raw RRULE text.
+
+`list_tasks` lists to-dos from the same stores: title, start, due, completion
+time, `percent_complete`, priority and status. `state` is `open` (default),
+`completed` or `all`; a task counts as completed, as in Thunderbird, when it has
+a completion time, is 100 % complete or has status COMPLETED. `due_start` and
+`due_end` filter by due time (a date-only `due_end` includes that day) and then
+leave out tasks without a due date. A recurring task is listed once, by its
+first due date, not per occurrence. Results are capped at 500. Task changes
+still need the [native companion](native-integration.md).
 
 With `TB_MCP_ACCOUNTS`, a calendar is visible only when its explicit
 `calendar.registry.<id>.imip.identity.key` names an identity that belongs to
@@ -335,8 +345,8 @@ tbmail call create_event --args '{"calendar_id":"CALENDAR_ID","account":"account
 ```
 
 `create_event` (capability `calendar-write`, only in the `full` profile) creates
-one non-recurring event. Updates, deletions, recurrence, alarms and tasks are
-not supported. Without `confirm` it makes no network request and returns the
+one non-recurring event; it cannot add recurrence or alarms. Edits and
+deletions use `update_event` and `delete_event` (below). Without `confirm` it makes no network request and returns the
 exact iCalendar text, the target calendar (ID, name, host), organizer,
 attendees and a `uid`. The `uid` is the DTSTAMP plus a SHA-256 digest of the
 calendar and its URL, the times, resolved timezone, text, attendees, organizer
@@ -413,6 +423,72 @@ appears in Thunderbird, and in `list_events`, only after Thunderbird's next
 sync. Real-server use so far is one accepted write to a SOGo calendar; whether
 a real server emails invitations is unconfirmed.
 
+### Edit or delete an event on a CalDAV calendar
+
+```sh
+tbmail call update_event --args '{"calendar_id":"CALENDAR_ID","event_id":"UID","title":"Planning (moved)","start":"2026-12-02T10:00","end":"2026-12-02T11:00"}'
+tbmail call update_event --args '{...same arguments...,"digest":"DIGEST_FROM_PREVIEW","confirm":true}'
+tbmail call delete_event --args '{"calendar_id":"CALENDAR_ID","event_id":"UID"}'
+tbmail call delete_event --args '{"calendar_id":"CALENDAR_ID","event_id":"UID","digest":"DIGEST_FROM_PREVIEW","confirm":true}'
+```
+
+`update_event` changes the title, start and end (given together, as in
+`create_event`, with `timezone` for times without an offset), location or
+description of one non-recurring event; an empty location or description
+removes it. `delete_event` deletes an event, or a recurring series with all its
+modified occurrences. Both use the `create_event` calendar checks, credential,
+timeouts and capability, and the same two steps, with one difference: the
+preview reads the event from the server, so it needs the stored password and
+makes GET (and possibly REPORT) requests, but never writes. It returns the
+current values, the change (for an edit, the exact new iCalendar text) and a
+`digest`: the DTSTAMP plus a SHA-256 digest of the calendar, the resource path,
+its ETag and the new text. A confirm rereads the event and is refused unless
+the digest matches, so it fails if the arguments differ or the event changed
+on the server since the preview. These digests expire 15 minutes after the
+preview (a `create_event` uid lives 24 hours) and are not consumed, so the
+short life is what limits a replayed confirm. The event is matched by its
+unescaped UID, exactly as Thunderbird stores it and `list_events` returns it.
+
+The event is found by the path Thunderbird recorded in its offline cache
+(`cal_metadata` in `cache.sqlite`, written by Thunderbird's CalDAV provider at
+each sync), checked by a GET; if there is none, or it no longer holds the
+event, by a `calendar-query` REPORT for the UID. Only paths inside the
+calendar's collection on the registry's origin are ever requested. The cached
+ETag is not used for writing, since it is only as fresh as the last sync; the
+result's `thunderbird_copy_current` says whether it still matches the server.
+The write is a PUT or DELETE with `If-Match` set to the ETag just read, so a
+change made in between is answered with `412` and reported as `conflict`;
+nothing is overwritten. A server that sends no ETag is refused.
+
+An edit replaces only the changed properties and sets a new DTSTAMP and
+LAST-MODIFIED and SEQUENCE + 1. Everything else is kept as the server has it:
+unknown and `X-` properties, parameters, alarms, attendees and VTIMEZONEs.
+Changed times are written in UTC, as `create_event` writes them, so the edited
+event no longer names its original timezone. Editing a recurring series or an
+occurrence, deleting one occurrence (`recurrence_id`) and changing attendees
+are refused, as is editing an event whose ORGANIZER is someone else: only the
+organizer may revise an event and its SEQUENCE (RFC 5546). The description
+limit counts escaping, so it matches what the parser reads back: whatever
+`create_event` writes can be edited and deleted.
+
+The user is the address `create_event` would organize with: the calendar's
+own identity, or the selected account's identity for a calendar without one.
+Every other ORGANIZER or ATTENDEE address, including the user's other
+addresses, counts as another person. Editing or deleting an event with other
+people may make the server email them an update or cancellation, and deleting
+an invitation can send its organizer a decline, so both tools then also need
+`send_draft` to be permitted, as `create_event` does for attendees. Delivery
+is reported as unknown unless the server stores a `SCHEDULE-STATUS`.
+
+SOGo's source (checked, not exercised) answers a PUT whose `If-Match` does not
+match its current ETag with `412`, although its save does not re-check the
+version atomically; its DELETE does not evaluate `If-Match` at all, so on SOGo
+only the GET just before the delete guards against a concurrent change. The
+client cannot tell whether a server honoured `If-Match`, so `delete_event`'s
+results say that this protection depends on the server. The REPORT answer is
+parsed with `defusedxml`, which refuses entity declarations. No edit or
+deletion has been made against a real server.
+
 ## Contacts and message filters
 
 MCP clients see the contacts tools only with the `contacts` toolset
@@ -466,7 +542,7 @@ tools. Filter text is untrusted data.
 
 ## Native desktop integration
 
-Event edits and deletions, tasks, contact and filter changes, and settings use the
+Task changes, contact and filter changes, and settings use the
 separately pinned [native integration](native-integration.md), with its own
 environment and permissions. That companion's tool catalogue is distinct from
 our mail tools.
