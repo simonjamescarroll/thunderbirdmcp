@@ -1,8 +1,7 @@
 # Mail workflows and operating limits
 
-This guide describes the roadmap implementation after v0.3.1. The separate
-[comparison](comparison.md) is a dated review of that older release, not a claim
-that every current competitor is missing these features.
+This guide describes how to use the tools and where their limits are. The separate
+[comparison](comparison.md) is a dated review of other Thunderbird MCP servers.
 
 `tbmail tools --json` lists the installed MCP tools and their input schemas.
 Every tool is also available from a terminal as

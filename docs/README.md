@@ -12,7 +12,7 @@ Codex, Claude Code, OpenCode and Terminalman.
 | Draft/edit/send, organize, export, schedule, use providers and calendars | [Workflows and limits](workflows.md) |
 | Check privacy, read-only access, ChatGPT scope and common questions | [FAQ](faq.md) |
 | Edit or delete events; add tasks, contacts, filters and settings | [Optional native integration](native-integration.md) |
-| Compare mail MCP approaches and issue-backed feature requests | [Dated comparison](comparison.md) |
+| Choose between Thunderbird MCP servers | [Dated comparison](comparison.md) |
 | Check implemented roadmap work and remaining verification | [Implementation record](implementation-status.md) |
 | See changes by version | [Changelog](../CHANGELOG.md) |
 | Run checks or contribute | [Contributing](../CONTRIBUTING.md) |

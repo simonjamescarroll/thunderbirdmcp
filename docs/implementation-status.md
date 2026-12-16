@@ -1,7 +1,8 @@
 # Roadmap implementation record
 
 This record tracks the work requested on 2 November 2026. The comparison in
-`docs/comparison.md` remains a historical review of v0.3.1. “Implemented” here
+`docs/comparison.md` was rewritten on 16 December 2026; its v0.3.1 issue evidence
+is now an appendix there. “Implemented” here
 requires a usable code path and meaningful synthetic regression coverage;
 desktop/provider verification is recorded separately and is never inferred from
 the presence of a tool.

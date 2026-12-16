@@ -1,6 +1,6 @@
 # Thunderbird MCP: search and draft your Thunderbird mail from an AI agent
 
-**No add-on required. Searches and reads your mail with Thunderbird closed. Finds text inside PDF and Office attachments.**
+**Finds text inside PDF and Office attachments and searches by meaning. No add-on required; searches and reads your mail with Thunderbird closed.**
 
 <!-- mcp-name: io.github.simonjamescarroll/thunderbirdmcp -->
 
@@ -15,7 +15,9 @@ An open-source (MIT) MCP server and `tbmail` CLI for Claude Desktop, Claude Code
 Codex, OpenCode and Gemini.
 
 - **Nothing to install inside Thunderbird.** It reads the mail Thunderbird has
-  already downloaded, so Thunderbird updates and add-on restrictions cannot break it.
+  already downloaded, so there is no add-on for a Thunderbird update to disable. It
+  does depend on Thunderbird's file formats (mail stores, preferences, calendar and
+  address book databases), which an update could change.
   Mail that arrived since Thunderbird last synced is not in the local search: each
   search refreshes changed folders first and reports how current it is, and live
   IMAP search covers the rest when credentials are set up.
@@ -55,7 +57,7 @@ tools, set `TB_MCP_TOOLSETS` (see [profiles and toolsets](#profiles-and-toolsets
 | Accounts and access | Multiple accounts, BYO OAuth enrollment, enforced tool profiles/allowlists and optional authenticated Streamable HTTP. |
 | Calendars and invitations | Read-only calendar listing, recurrence-expanded events, event details and tasks from Thunderbird's local stores; parse mailed invitations and draft accept/decline/tentative replies to the organizer; create single events with attendees, edit non-recurring events and delete events or whole series on Thunderbird's CalDAV calendars after a preview. |
 | Contacts and filters | Read-only address book search and contact details (all emails in preference order, phones, organization, mailing lists) and each account's message filters, straight from the profile files. |
-| Thunderbird desktop | Task changes, contact and filter changes, and settings through the separate [pinned native companion](docs/native-integration.md). |
+| Thunderbird desktop | Task changes, contact and filter changes, and settings only through a separate third-party [native companion](docs/native-integration.md), pinned one release behind upstream and not exercised by this project against a real Thunderbird. |
 
 Local indexing and document extraction run on your machine; content returned to a
 hosted AI client goes to that client's model provider. The demo shows one workflow:
@@ -614,9 +616,9 @@ These checks do not establish real desktop/keyring/provider integration on every
 platform. See [current workflow limits](docs/workflows.md) and the
 [native companion verification record](docs/native-integration.md#verify-the-desktop-connection).
 
-For v0.3.0, all 162 tests, the keyword benchmark, and package builds passed on
-the full matrix in [GitHub Actions](https://github.com/simonjamescarroll/thunderbirdmcp/actions/runs/41479433495).
-Local verification on 2026-11-02 also covered Codex, Claude Code, and OpenCode
+Current test counts and what has and has not been run against real mail are in the
+[implementation record](docs/implementation-status.md). Local verification on
+2026-11-02 also covered Codex, Claude Code, and OpenCode
 with GLM calling the tools against synthetic mail, session reconnects, read-only
 live IMAP access with unchanged read flags, and attachment text retrieval.
 These checks did not send mail.

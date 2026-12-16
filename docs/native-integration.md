@@ -6,6 +6,12 @@ Our mail server remains `thunderbird`; the companion is registered as
 `thunderbird-native`. This implements that part of roadmap R20 through an
 integration, not through new IMAP methods or an add-on maintained by this project.
 
+**Status:** this is a third-party add-on that this project has never exercised
+against a real Thunderbird. The pin below is one release behind upstream (1.5.0),
+and upstream's calendar listing tool is reported broken in
+[issue #19](https://github.com/U-C4N/Thunderbird-MCP/issues/19). See the
+[comparison](comparison.md) for alternatives.
+
 Reading calendars and tasks and replying to emailed invitations no longer need
 the companion: our server reads Thunderbird's local calendar stores and
 prepares iMIP replies as ordinary drafts. Creating, editing and deleting events

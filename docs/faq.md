@@ -141,9 +141,10 @@ desktop behavior has a different verification scope from our mail tools.
 
 Its main combination is local mail and document retrieval, reusable references,
 reviewable outgoing mail, multiple transports and a terminal interface.
-The [comparison](comparison.md) reviews five projects and links their source and
-issue evidence; its baseline is explicitly v0.3.1. The
-[implementation record](implementation-status.md) tracks subsequent work. No
+The [comparison](comparison.md) reviews the Thunderbird MCP servers at their
+releases of 16 December 2026, with pinned source links, and says where each one
+is the better choice. The [implementation record](implementation-status.md)
+tracks what this project has verified. No
 shared competitor benchmark establishes this project as the most accurate,
 fastest or “best” MCP. The included synthetic benchmark is a regression test.
 
