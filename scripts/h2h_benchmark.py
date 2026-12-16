@@ -41,11 +41,13 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import h2h_corpus as corpus  # noqa: E402
+sys.path.insert(0, str(ROOT))
+import h2h_corpus as corpus  # noqa: E402  (next to this script, which is how it is run)
 
 ADDON_ID = "thunderbird-mcp@tkasperczyk.dev"
 WARM_UP_QUERY = "status update"
+# Categories the add-on documents a feature for; the other three it cannot express.
+SHARED = ("header", "phrase", "keywords", "state", "attachment_name")
 # Words a keyword-literate agent leaves out of an all-words-must-match engine.
 STOP_WORDS = set("""a an and are as at be by do for from has have i in into is it me my of on or our the their they
 to was we what when which who with you your el la los las un una de del que en por para con se su me va es al lo
@@ -269,6 +271,7 @@ def summarise(cases: list[dict], results: dict, k: int = corpus.K) -> dict:
     """Per-category and overall metrics for one system. results: case id -> {'ids', 'latency_ms'}."""
     table = {}
     groups = {category: [case for case in cases if case["category"] == category] for category in corpus.CATEGORIES}
+    groups["shared"] = [case for case in cases if case["category"] in SHARED]
     groups["all"] = cases
     for name, group in groups.items():
         scores = [score_case(case, results[case["id"]]["ids"], k) for case in group]
@@ -297,6 +300,7 @@ def paired_difference(cases: list[dict], first: dict, second: dict, metric: str 
     out = {}
     groups = {category: [case for case in cases if case["category"] == category and case["expected"]]
               for category in corpus.CATEGORIES}
+    groups["shared"] = [case for case in cases if case["expected"] and case["category"] in SHARED]
     groups["all"] = [case for case in cases if case["expected"]]
     rng = random.Random(corpus.SEED)
     for name, group in groups.items():
@@ -454,8 +458,8 @@ def _network_isolated() -> bool:
     try:
         socket.create_connection(("192.0.2.1", 443), timeout=2).close()
         return False
-    except OSError as exc:
-        return isinstance(exc, OSError) and not isinstance(exc, socket.timeout)
+    except OSError as exc:  # unreachable at once means no route; a timeout means there is one
+        return not isinstance(exc, TimeoutError)
 
 
 def run_competitor_inner(args) -> dict:
@@ -670,12 +674,13 @@ def markdown_tables(data: dict) -> str:
     """The per-category table of the results page, generated so the numbers are verbatim."""
     lines = ["| Category | System | Cases | Recall@10 | Precision | MRR | Top-1 | Median ms | p95 ms |",
              "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
-    for category in [*corpus.CATEGORIES, "all"]:
+    titles = {"shared": "first five categories", "all": "all positive cases"}
+    for category in [*corpus.CATEGORIES, "shared", "all"]:
         for name, label in LABELS.items():
             row = data["metrics"][name][category]
             if "recall_at_k" not in row:
                 continue
-            title = "all positive cases" if category == "all" else category
+            title = titles.get(category, category)
             lines.append(f"| {title} | {label} | {row['positive_cases']} | {row['recall_at_k']:.2f} | {row['precision']:.2f} | "
                          f"{row['mrr']:.2f} | {row['top1']:.2f} | {row['latency_median_ms']:.0f} | {row['latency_p95_ms']:.0f} |")
     lines += ["", "| Negative queries | System | Cases | Cases with any result | Results returned | Median ms | p95 ms |",
@@ -686,12 +691,12 @@ def markdown_tables(data: dict) -> str:
                      f"{row['false_positive_results']} | {row['latency_median_ms']:.0f} | {row['latency_p95_ms']:.0f} |")
     lines += ["", "| Category | Recall@10 difference: keyword − add-on (95% interval) | default − add-on (95% interval) |",
               "|---|---:|---:|"]
-    for category in [*[c for c in corpus.CATEGORIES if c != "negative"], "all"]:
+    for category in [*[c for c in corpus.CATEGORIES if c != "negative"], "shared", "all"]:
         cells = []
         for name in ("ours_keyword", "ours_default"):
             d = data["paired_differences"][f"{name}_minus_addon"]["recall"][category]
             cells.append(f"{d['difference']:+.2f} ({d['low']:+.2f} to {d['high']:+.2f})")
-        lines.append(f"| {'all positive cases' if category == 'all' else category} | {cells[0]} | {cells[1]} |")
+        lines.append(f"| {titles.get(category, category)} | {cells[0]} | {cells[1]} |")
     return "\n".join(lines) + "\n"
 
 

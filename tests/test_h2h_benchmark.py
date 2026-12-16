@@ -7,7 +7,6 @@ import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
-sys.path.insert(0, str(SCRIPTS))
 
 
 def _load(name):
@@ -18,7 +17,7 @@ def _load(name):
     return module
 
 
-corpus = _load("h2h_corpus")
+corpus = _load("h2h_corpus")  # first: the harness imports it by name
 benchmark = _load("h2h_benchmark")
 MAILS = corpus.corpus()
 CASES = corpus.cases(MAILS)
