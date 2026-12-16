@@ -252,10 +252,11 @@ project needs an OAuth application you register, or imported tokens.
 - **This project** is described at the state of its `integration/wave1` branch on
   16 December 2026: v0.6.0 plus the unreleased work named above. Its test count
   comes from running its suite that day.
-- **Not done.** We ran no competitor code and installed no competitor add-on.
-  We did not measure or rank search quality, speed or reliability, and nothing
-  here claims one. A separate head-to-head benchmark is
-  [in preparation](benchmark.md); this page makes no claim about its results.
+- **Not done here.** For this page we ran no competitor code and installed no
+  competitor add-on, and nothing on it ranks search quality, speed or
+  reliability. A separate [search benchmark](benchmark.md) did run the
+  TKasperczyk add-on against this project on synthetic mail; its results,
+  including the categories where the add-on was ahead, are reported there.
 - **Bias.** We maintain one of the projects compared. Where a competitor is the
   better choice for a need, the summary says so.
 - **Report an error.** Open an issue at
