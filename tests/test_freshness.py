@@ -1,11 +1,13 @@
 """Refresh-on-search, freshness reporting and the opt-in live INBOX top-up, on synthetic mail."""
 
 import contextlib
+import mailbox
 import os
+import sqlite3
 import time
 from unittest.mock import patch
 
-from thunderbird_mcp import cli, freshness, index, live, outgoing, server
+from thunderbird_mcp import cli, freshness, index, live, maildir, outgoing, server
 from test_accounts import account_prefs
 from test_index import MailFixture, mail
 from test_live import FakeIMAP
@@ -23,18 +25,42 @@ class FreshnessTests(MailFixture):
             context.start()
             self.addCleanup(context.stop)
         self.account = self.profile / "ImapMail" / "imap.example.test-1"
-        self.inbox = self.folder("INBOX", [mail("old", subject="Quarterly report", body="Wombat budget")])
+        self.inbox = self.folder("INBOX", [mail("old", subject="Quarterly report", body="Wombat budget",
+                                                **{"X-Mozilla-Status": "0000"})])
         self.folder("Archive", [mail("archived", subject="Archived", body="Wombat history")])
         self.refresh()
         self.arrive()
 
+    def touch(self, path, seconds=5):
+        later = time.time() + seconds
+        os.utime(path, (later, later))
+
+    def append(self, *messages, raw=b""):
+        """Append the way Thunderbird does: at the end, never rewriting the prefix."""
+        box = mailbox.mbox(self.inbox)
+        for message in messages:
+            box.add(message)
+        box.flush()
+        box.close()
+        with open(self.inbox, "ab") as stream:
+            stream.write(raw)
+        self.touch(self.inbox)
+
     def arrive(self):
         """Thunderbird downloads a new message into INBOX after the last refresh."""
-        self.folder("INBOX", [mail("old", subject="Quarterly report", body="Wombat budget"),
-                              mail("new", subject="Platypus invoice", body="Platypus payment due",
-                                   Date="Tue, 15 Dec 2026 10:00:00 +0000")])
-        later = time.time() + 5
-        os.utime(self.inbox, (later, later))
+        self.append(mail("new", subject="Platypus invoice", body="Platypus payment due",
+                         Date="Tue, 15 Dec 2026 10:00:00 +0000"))
+
+    def ids(self):
+        conn = index.connect(self.db, read_only=True)
+        try:
+            return {row["message_id"] or row["subject"]: row["id"] for row in conn.execute(
+                "SELECT id,message_id,subject FROM emails WHERE folder LIKE '%/INBOX'")}
+        finally:
+            conn.close()
+
+    def inbox_rows(self):
+        return [row for row in self.rows() if row["folder"].endswith("/INBOX")]
 
     def search(self, **kwargs):
         return server.search_email("platypus", semantic=False, **kwargs)
@@ -60,8 +86,8 @@ class FreshnessTests(MailFixture):
         self.assertIn("thunderbird-mcp-embed", result["freshness"]["note"])
 
     def test_exhausted_budget_is_reported_and_not_retried_for_the_same_folder_state(self):
-        def slow(path):
-            for message in original(path):
+        def slow(path, *tail):
+            for message in original(path, *tail):
                 time.sleep(0.2)
                 yield message
         original = index._iter_messages
@@ -167,3 +193,118 @@ class FreshnessTests(MailFixture):
         searches = [call for call in connection.calls if call[0] == "SEARCH"]
         self.assertIn("SENTSINCE", searches[0])
         self.assertEqual(result["count"], 0)  # Not merged into the ranked local results.
+
+    def test_appended_mail_is_indexed_from_the_tail_and_a_full_refresh_keeps_its_ids(self):
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            result = self.search()
+        self.assertEqual(len(parsed.call_args_list), 1)
+        self.assertEqual(len(parsed.call_args.args), 3)  # From the last indexed message, not the start.
+        self.assertEqual(result["count"], 1)
+        self.assertTrue(result["freshness"]["current"])
+        self.assertEqual(result["freshness"]["pending_full_refresh"], 1)
+        tail_ids, reference = self.ids(), result["results"][0]["reference"]
+
+        stats = self.refresh()  # The timer's unbounded refresh still reconciles INBOX.
+        self.assertEqual((stats.folders_indexed, stats.folders_skipped), (1, 1))
+        self.assertEqual(self.ids(), tail_ids)
+        rows = self.inbox_rows()
+        self.assertEqual(len(rows), len({row["stable_key"] for row in rows}))
+        self.assertEqual(len(rows), 2)
+        after = self.search()
+        self.assertEqual(after["results"][0]["reference"], reference)
+        self.assertNotIn("pending_full_refresh", after["freshness"])
+
+    def test_status_flag_rewritten_in_place_is_not_reported_stale(self):
+        self.refresh()
+        data = self.inbox.read_bytes()
+        self.assertEqual(data.count(b"X-Mozilla-Status: 0000"), 1)
+        self.inbox.write_bytes(data.replace(b"X-Mozilla-Status: 0000", b"X-Mozilla-Status: 0001"))
+        self.touch(self.inbox, 10)
+        with patch.object(index, "_iter_messages") as parsed:
+            result = self.search()
+        parsed.assert_not_called()
+        self.assertTrue(result["freshness"]["current"])
+        self.assertNotIn("stale", result["freshness"])
+        self.assertEqual(result["freshness"]["pending_full_refresh"], 1)
+        args = cli.parser().parse_args(["search", "platypus", "--keyword"])
+        self.assertIn("await a full refresh", cli.render(cli.dispatch(args), args))
+
+    def test_expunged_mail_is_removed_by_the_next_full_refresh_after_a_tail_refresh(self):
+        self.search()
+        data = self.inbox.read_bytes()
+        self.inbox.write_bytes(data.replace(b"X-Mozilla-Status: 0000", b"X-Mozilla-Status: 0008"))
+        self.touch(self.inbox, 10)
+        self.assertEqual(server.search_email("quarterly", semantic=False)["count"], 1)
+        self.refresh()
+        self.assertNotIn("<old@example.test>", self.ids())
+        self.assertIn("<new@example.test>", self.ids())
+
+    def test_message_indexed_mid_write_is_completed_with_the_same_id(self):
+        self.refresh()
+        message = mail(None, subject="Echidna notes", body="Echidna first half. Final word numbat.")
+        whole = b"From MAILER-DAEMON Wed Dec 16 08:00:00 2026\n" + message.as_bytes() + b"\n"
+        cut = whole.index(b"Final word")
+        self.append(raw=whole[:cut])
+        partial = server.search_email("echidna", semantic=False)
+        self.assertEqual(partial["count"], 1)
+        self.assertEqual(server.search_email("numbat", semantic=False)["count"], 0)
+        truncated_id = partial["results"][0]["id"]
+
+        self.append(raw=whole[cut:])
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            completed = server.search_email("numbat", semantic=False)
+        self.assertGreater(parsed.call_args.args[1], 0)  # A tail pass from the truncated message.
+        self.assertEqual(completed["count"], 1)
+        self.assertEqual(completed["results"][0]["id"], truncated_id)
+        self.assertEqual(len([row for row in self.inbox_rows() if row["subject"] == "Echidna notes"]), 1)
+        self.refresh()
+        self.assertEqual(server.search_email("numbat", semantic=False)["results"][0]["id"], truncated_id)
+
+    def test_rewritten_prefix_falls_back_to_a_full_parse(self):
+        before = self.ids()["<old@example.test>"]
+        # Compaction-like rewrite that also grew the file: the prefix moved.
+        self.folder("INBOX", [mail("inserted", subject="Inserted", body="Kangaroo " * 50),
+                              mail("old", subject="Quarterly report", body="Wombat budget"),
+                              mail("new", subject="Platypus invoice", body="Platypus payment due")])
+        self.touch(self.inbox)
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            result = self.search()
+        self.assertEqual(parsed.call_args.args, (self.inbox,))  # Whole file, not a tail.
+        self.assertEqual(result["count"], 1)
+        self.assertTrue(result["freshness"]["current"])
+        self.assertNotIn("pending_full_refresh", result["freshness"])
+        self.assertEqual(self.ids()["<old@example.test>"], before)
+
+    def test_index_from_before_the_tail_columns_keeps_working_without_a_rebuild(self):
+        conn = sqlite3.connect(self.db)
+        conn.executescript("ALTER TABLE folders DROP COLUMN tail_size; ALTER TABLE folders DROP COLUMN dir_mtime;"
+                           "PRAGMA user_version=3;")
+        conn.close()
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            first = server.search_page("platypus")
+        self.assertEqual(first["count"], 1)
+        self.assertEqual([call.args[0] for call in parsed.call_args_list], [self.inbox])
+        self.assertEqual(len(parsed.call_args.args), 3)
+        conn = index.connect(self.db, read_only=True)
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], index.SCHEMA_VERSION)
+        finally:
+            conn.close()
+
+    def test_maildir_freshness_check_does_not_list_message_files(self):
+        folder = self.account / "Notes"
+        for name in ("cur", "new", "tmp"):
+            (folder / name).mkdir(parents=True)
+        (folder / "cur" / "1").write_bytes(mail("note", subject="Note", body="Wallaby").as_bytes())
+        self.refresh()
+        with patch.object(maildir, "snapshot", wraps=maildir.snapshot) as snapshot:
+            unchanged = server.search_email("wallaby", semantic=False)
+        snapshot.assert_not_called()
+        self.assertEqual(unchanged["count"], 1)
+        (folder / "cur" / "2").write_bytes(mail("note2", subject="Note two", body="Wallaby quokka").as_bytes())
+        self.touch(folder / "cur")
+        with patch.object(maildir, "snapshot", wraps=maildir.snapshot) as snapshot:
+            changed = server.search_email("quokka", semantic=False)
+        snapshot.assert_called()
+        self.assertEqual(changed["count"], 1)
+        self.assertTrue(changed["freshness"]["current"])
