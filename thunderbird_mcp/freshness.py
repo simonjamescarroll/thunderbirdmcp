@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import sqlite3
+import threading
 import time
+from pathlib import Path
 
 from . import index, live, outgoing, policy
 
@@ -17,9 +20,22 @@ EXAMPLES = 3
 LIVE_LIMIT = 10
 LIVE_SECONDS = 20
 
-# Folder name -> (size, mtime) that last ran out of budget. Retrying the same
-# unchanged large folder would spend the whole budget on every search.
-_interrupted: dict[str, tuple[int, float]] = {}
+# (index, budget, folder) -> (size, mtime) of a folder that had a whole budget
+# to itself and still did not finish. Retrying it unchanged would spend that
+# budget on every search. Shared by the HTTP server's threads; kept small.
+_interrupted: dict[tuple[str, float, str], tuple[int, float]] = {}
+_interrupted_lock = threading.Lock()
+MAX_INTERRUPTED = 256
+# Without TB_PROFILE, choosing among several profiles sizes every mail file;
+# do that once per process, not on every search.
+_profiles: dict[str | None, Path] = {}
+
+
+def _profile() -> Path:
+    key = os.environ.get("TB_PROFILE")
+    if key not in _profiles:
+        _profiles[key] = index.find_profile()
+    return _profiles[key]
 
 
 def _iso(timestamp: float | None) -> str | None:
@@ -64,12 +80,11 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
     except ValueError:
         pass  # The search itself reports the malformed query.
     prefix = account_prefix.rstrip("/") + "/" if account_prefix else ""
-    try:
+
+    def discover() -> list:
         # Stats only: mbox files and Maildir cur/new directories, no message files.
-        on_disk = [f for f in index.discover_folders(index.find_profile(), files=False)
-                   if f.name.startswith(prefix) and (not folder or folder.casefold() in f.name.casefold())]
-    except (OSError, ValueError):
-        return {"error": "Thunderbird's local mail store is unavailable; set TB_PROFILE."}
+        return [f for f in index.discover_folders(profile, files=False)
+                if f.name.startswith(prefix) and (not folder or folder.casefold() in f.name.casefold())]
 
     def changed() -> tuple[list, list]:
         conn = index.connect(read_only=True)
@@ -78,26 +93,53 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
         finally:
             conn.close()
 
+    try:
+        profile = _profile()
+        on_disk = discover()
+    except (OSError, ValueError):
+        return {"error": "Thunderbird's local mail store is unavailable; set TB_PROFILE."}
     (stale, reconcile), result, reason = changed(), {}, None
-    before = len(stale)
+    stale_before = {f.name for f in stale}
     if stale:
         try:
             seconds = budget_seconds()
         except ValueError as exc:
             seconds, result["error"] = 0, str(exc)
-        attempt = [f for f in stale if _interrupted.get(f.name) != (f.size, f.mtime)]
+        database = str(index.default_db_path())
+        with _interrupted_lock:
+            attempt = [f for f in stale if _interrupted.get((database, seconds, f.name)) != (f.size, f.mtime)]
         if blocked or not seconds:
             reason = blocked or ("error" if result else "disabled")
         elif attempt:
             try:
-                stats = index.reindex(only={f.name for f in attempt}, deadline=time.monotonic() + seconds)
+                stats = index.reindex(profile=profile, only={f.name for f in attempt},
+                                      deadline=time.monotonic() + seconds)
                 if stats.interrupted:
-                    folder_state = next(f for f in attempt if f.name == stats.interrupted)
-                    _interrupted[folder_state.name] = (folder_state.size, folder_state.mtime)
-                reason = ("index_busy" if stats.index_busy else "time_budget"
-                          if stats.unrefreshed or len(attempt) < len(stale) else "changed_during_read")
+                    state = next(f for f in attempt if f.name == stats.interrupted)
+                    with _interrupted_lock:
+                        _interrupted[(database, seconds, state.name)] = (state.size, state.mtime)
+                        while len(_interrupted) > MAX_INTERRUPTED:
+                            del _interrupted[next(iter(_interrupted))]
+                reason = ("index_busy" if stats.index_busy else "needs_background_refresh" if stats.too_large
+                          else "time_budget" if stats.unrefreshed or len(attempt) < len(stale)
+                          else "changed_during_read")
+                if stats.attachments_deferred:
+                    result["attachments_pending"] = (
+                        f"Attachment text and names of {stats.attachments_deferred} just-indexed message(s) "
+                        "are added by the next full refresh.")
+            except sqlite3.OperationalError as exc:
+                # Typically another process holds the index while migrating or indexing.
+                reason = "index_busy" if index.is_busy(exc) else "error"
+                if reason == "error":
+                    result["error"] = _error(exc)
             except Exception as exc:
                 reason, result["error"] = "error", _error(exc)
+            # Stat again: Thunderbird may have appended since the first look,
+            # and the refresh indexed the file as it was then.
+            try:
+                on_disk = discover()
+            except (OSError, ValueError):
+                pass
             stale, reconcile = changed()
         else:
             reason = "time_budget"
@@ -109,8 +151,9 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
     indexed = max((indexed_at.get(f.name) or 0 for f in on_disk), default=0)
     newest_store = max((f.mtime for f in on_disk), default=0)
     result = {"current": not stale, "last_indexed": _iso(indexed), "store_modified": _iso(newest_store), **result}
-    if before > len(stale):
-        result["refreshed"] = before - len(stale)
+    refreshed = len(stale_before - {f.name for f in stale})
+    if refreshed:
+        result["refreshed"] = refreshed
         if semantic:
             result["note"] = ("Just-indexed mail matches keywords; semantic matching includes it "
                               "after thunderbird-mcp-embed runs.")
@@ -155,10 +198,9 @@ def live_inbox(query: str = "", *, account: str | None = None, sender: str | Non
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Live INBOX time limit reached")
                 prefix = outgoing.account_config(account_id)["account_prefix"]
-                newest = conn.execute("SELECT max(date_ts) FROM emails WHERE substr(folder,1,?)=?",
-                                      (len(prefix), prefix)).fetchone()[0] or 0
                 # A future-dated message must not hide everything that follows.
-                newest = min(newest, time.time())
+                newest = conn.execute("SELECT max(date_ts) FROM emails WHERE substr(folder,1,?)=? AND date_ts<=?",
+                                      (len(prefix), prefix, int(time.time()))).fetchone()[0] or 0
                 lower = max([newest, *lower_bounds])
                 page = live.search_email(
                     query, limit=min(limit, LIVE_LIMIT), folder="INBOX", account=account_id,
@@ -168,7 +210,8 @@ def live_inbox(query: str = "", *, account: str | None = None, sender: str | Non
                 found = [row for row in page["results"]
                          if (not row["date"] or dt.datetime.fromisoformat(row["date"]).timestamp() > newest)
                          and not (row["message_id"] and conn.execute(
-                             "SELECT 1 FROM emails WHERE message_id=? LIMIT 1", (row["message_id"],)).fetchone())]
+                             "SELECT 1 FROM emails WHERE message_id=? AND substr(folder,1,?)=? LIMIT 1",
+                             (row["message_id"], len(prefix), prefix)).fetchone())]
                 results.extend(found)
                 entry.update(count=len(found), newer_than=_iso(newest))
             except Exception as exc:  # One account's failure never hides another's mail.

@@ -138,9 +138,16 @@ def search_email(
                 "results": [], "count": 0}
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
-    # tbmail calls tools directly, without main()'s MCP-startup migration.
-    # The fast user_version check avoids reparsing mail during ordinary search.
-    _index.connect().close()
+    # tbmail calls tools directly, without main()'s MCP-startup migration. Only
+    # an index too old to search is migrated here; newer migrations happen in
+    # the refresh, within its budget, and never when refresh is off.
+    conn = _index.connect(read_only=True)
+    try:
+        searchable = conn.execute("PRAGMA user_version").fetchone()[0] >= _index.SEARCHABLE_SCHEMA_VERSION
+    finally:
+        conn.close()
+    if not searchable:
+        _index.connect().close()
     account_prefix = _outgoing.account_config(account)["account_prefix"] if account else None
     fresh = _refresh_before_search(query, folder, account_prefix, semantic)
     results = _search.search(

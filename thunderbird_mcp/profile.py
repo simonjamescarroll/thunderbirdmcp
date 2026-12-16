@@ -6,6 +6,7 @@ import configparser
 import json
 import os
 import re
+import stat
 import sys
 import urllib.parse
 from dataclasses import dataclass
@@ -72,6 +73,8 @@ def find_profile() -> Path:
         # Prefer a profile that actually has mail stores on disk.
         with_mail = [p for p in profiles if (p / "ImapMail").is_dir() or (p / "Mail").is_dir()]
         candidates = with_mail or profiles
+        if len(candidates) == 1:
+            return candidates[0]
         if candidates:
             # Largest mail footprint wins (handles default vs default-release).
             return max(candidates, key=_mail_footprint)
@@ -199,30 +202,31 @@ def discover_folders(profile: Path, *, files: bool = True) -> list[Folder]:
     file exists — that is exactly how Thunderbird marks a real mail folder, and
     it cleanly skips .msf/.dat/.sbd and other metadata.
     """
+    from .maildir import discover, is_maildir
     folders: list[Folder] = []
     stores = mail_stores(profile)
     for root, _ in stores:
         if not root.is_dir():
             continue
-        for msf in root.rglob("*.msf"):
-            mbox = msf.with_suffix("")  # strip ".msf"
-            if not mbox.is_file():
-                continue
-            try:
-                st = mbox.stat()
-            except OSError:
-                continue
-            if st.st_size == 0:
-                continue
-            folders.append(
-                Folder(
-                    name=_folder_name(profile, mbox, stores),
-                    path=mbox,
-                    size=st.st_size,
-                    mtime=st.st_mtime,
-                )
-            )
-    from .maildir import discover
+        for current, children, names in os.walk(root):
+            # Never descend into Maildir message directories: they can hold
+            # many thousands of files and no .msf summaries.
+            if "cur" in children and is_maildir(Path(current)):
+                children[:] = [child for child in children if child not in {"cur", "new", "tmp"}]
+            for name in names:
+                if not name.endswith(".msf"):
+                    continue
+                mbox = Path(current) / name[:-4]  # strip ".msf"
+                try:
+                    st = mbox.stat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if st.st_size == 0:
+                    continue
+                folders.append(Folder(name=_folder_name(profile, mbox, stores), path=mbox,
+                                      size=st.st_size, mtime=st.st_mtime))
     folders.extend(discover(profile, stores, files=files))
     folders.sort(key=lambda f: f.name.lower())
     return folders

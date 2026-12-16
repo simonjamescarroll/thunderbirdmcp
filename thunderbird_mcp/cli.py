@@ -384,7 +384,7 @@ def _freshness(fresh: dict) -> str:
     if fresh.get("pending_full_refresh"):
         line += f" · {fresh['pending_full_refresh']} folder(s) await a full refresh for in-place changes"
     line += f" · last indexed {_safe(fresh.get('last_indexed') or 'never')}"
-    for key in ("error", "note", "hint"):
+    for key in ("error", "note", "attachments_pending", "hint"):
         if fresh.get(key):
             line += " · " + _safe(fresh[key])
     return line
