@@ -7,6 +7,18 @@
 - **Folder-scoped reindex.** `tbmail reindex --folder NAME` and the `reindex` tool's
   `folder` argument refresh one folder; no other folder is parsed. Proposed and
   implemented by D Povesma (@povesma, #6).
+- **Optional Thunderbird add-on bridge (experimental).** A small add-on in
+  `addon/` (official MailExtension APIs, Manifest V3, no Experiment APIs)
+  connects a running Thunderbird to the server through native messaging, so
+  `bridge_status`, `bridge_search`, `bridge_get_message` and `bridge_compose`
+  work through Thunderbird's own sessions without stored credentials.
+  `bridge_compose` opens a compose window for review or saves a draft; nothing
+  in the bridge can send. The tools are in a new opt-in `bridge` toolset and
+  obey profiles, `TB_MCP_TOOLS` and `TB_MCP_ACCOUNTS`.
+  `thunderbird-mcp-setup --bridge` registers the native-messaging host on Linux
+  and `--remove-bridge` removes it. The server is unchanged when the add-on is
+  absent. Verified end to end on Linux with Thunderbird 140 ESR only; existing
+  tools do not use the bridge yet. See [docs/bridge.md](docs/bridge.md).
 
 ## 0.6.0 — 2026-12-14
 
