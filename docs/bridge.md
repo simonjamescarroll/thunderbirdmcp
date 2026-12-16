@@ -35,6 +35,10 @@ reports that it cannot. Account IDs are Thunderbird's account keys
 
 When the add-on is not connected, each tool returns
 `"error": "bridge_not_connected"` with the steps below instead of failing.
+`reason` says why (for example `no_endpoint` when no session is advertised,
+`no_runtime_dir` when there is no usable runtime directory, `untrusted_endpoint`
+when whatever answers cannot prove it belongs to the session), and `searched`
+lists the directories that were looked in, as paths only.
 
 ## Install (Linux)
 
@@ -86,16 +90,31 @@ MCP server --Unix socket, mutual proof--> native host --native messaging--> add-
   program for it and stops it when Thunderbird exits, so there is no daemon,
   no network port and nothing running while Thunderbird is closed.
 - The host listens on a Unix socket, never on a network address. The socket
-  and `endpoint.json` live in `$XDG_RUNTIME_DIR/thunderbird-mcp/bridge/`
-  (`/run/user/<uid>/...` when the variable is missing), which is private and
-  cleared at logout, or in `~/.local/state/thunderbird-mcp/bridge/` when there
-  is no private runtime directory. `TB_MCP_BRIDGE_DIR` overrides the location
-  and must then be set for both Thunderbird and the MCP server.
-- The directory must be the user's own with mode 0700, and nobody else may be
-  able to rename or replace any directory on the path to it; otherwise the host
-  does not start and the client reports the bridge as not connected. Both open
-  the directory once and reach the endpoint file and the socket through that
-  open directory, so a path swapped afterwards changes nothing.
+  and `endpoint.json` live in `<runtime>/thunderbird-mcp/bridge/`, where
+  `<runtime>` is the user's private runtime directory, which systemd-logind
+  creates at login and clears at logout. The candidates are
+  `$XDG_RUNTIME_DIR` if set, then `/run/user/<uid>`; one qualifies if it
+  exists, belongs to the user and is closed to group and others. The host
+  publishes in the first that qualifies; the client looks in each, in the same
+  order. The host inherits Thunderbird's environment and the MCP server its
+  client's, so both must end up in the same directory: with the usual session
+  setup both are `/run/user/<uid>`. If no candidate qualifies (for example in
+  a container or a session without logind), the bridge is unavailable: the
+  host does not start and the tools report `reason: no_runtime_dir`. There is
+  no fallback under the home directory.
+- `TB_MCP_BRIDGE_DIR` replaces the location; it must then be set to the same
+  absolute path, without `..`, for both Thunderbird and the MCP server.
+- The bridge directory must be the user's own with mode 0700, and every
+  directory on the path to it must belong to root or the user and must not be
+  writable by group or others, unless it is a sticky directory owned by root
+  such as `/tmp`. A directory writable by the user's own group is refused too,
+  since group bits do not show who can write when ACLs are in use. Otherwise
+  the host does not start and the client reports the bridge as not connected.
+  The host checks the existing part of the path before it creates anything,
+  then creates each missing directory (mode 0700) through its parent's open
+  descriptor. Both sides open the directory once and reach the endpoint file
+  and the socket through that open directory, so a path swapped afterwards
+  changes nothing.
 - `endpoint.json` (mode 0600) holds a random token for that session. The token
   is never sent. The host first proves it knows the token and then the client
   does, each with an HMAC over fresh random values from both sides, and each
@@ -107,7 +126,9 @@ MCP server --Unix socket, mutual proof--> native host --native messaging--> add-
   of the answer (30 seconds by default, 120 at most), and the handshake has its
   own of 5 seconds, however slowly a peer sends.
 - If Thunderbird stops reading from the host, waiting requests fail at their
-  deadline and the host ends the session; the add-on reconnects.
+  deadline, the host withdraws its endpoint and exits at once, without waiting
+  for the blocked pipe; the add-on reconnects. It also exits this way on
+  SIGTERM.
 - The add-on returns account names, identities, folders, message headers and
   text. Thunderbird's MailExtension APIs do not expose passwords or OAuth
   tokens, and the add-on makes no network connections.
@@ -171,7 +192,10 @@ Thunderbird's account and folder path and, when it can be established, the
 matching local index folder (`index_folder`), which is what `reindex(folder=...)`
 takes. Every account has its own stream and counter: under `TB_MCP_ACCOUNTS`
 the events, the cursor and the `reset` flag depend only on the permitted
-accounts.
+accounts. `reset` is true when the Thunderbird session changed (every
+account's position starts over) or when events an account's cursor had not
+seen were dropped (only that account's remaining events are returned; the
+other accounts' positions are kept).
 
 That mapping is not always derivable. The index names folders after their
 files (`<store directory>/<file path>`), while the add-on reports the folder's

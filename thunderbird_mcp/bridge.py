@@ -28,7 +28,6 @@ imports these helpers at Thunderbird startup.
 from __future__ import annotations
 
 import datetime as dt
-import functools
 import hmac
 import json
 import os
@@ -56,6 +55,10 @@ HANDSHAKE_TIMEOUT = 5.0
 ENDPOINT_FILE = "endpoint.json"
 ENDPOINT_BYTES = 4096
 SOCKET_NAME = re.compile(r"s-[0-9a-f]{8,64}\.sock")
+# Tokens, nonces and proofs are lowercase hex; anything else from a peer is
+# refused before it reaches an encoder or a comparison.
+HEX_SECRET = re.compile(r"[0-9a-f]{32,128}")
+HEX_PROOF = re.compile(r"[0-9a-f]{64}")
 REFERENCE_PREFIX = "thunderbird://bridge/"
 
 DEFAULT_TIMEOUT = 30.0
@@ -79,6 +82,7 @@ class BridgeError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.searched: list[str] | None = None  # directories looked in, for NotConnected
 
 
 class NotConnected(BridgeError):
@@ -127,7 +131,7 @@ def read_frame(read, *, byteorder: str = "big", limit: int = MAX_FRAME) -> dict 
         raise ProtocolError("truncated_frame")
     try:
         message = json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise ProtocolError("invalid_json") from None
     if not isinstance(message, dict):
         raise ProtocolError("invalid_message")
@@ -177,7 +181,13 @@ def proof(token: str, role: str, client_nonce: str, host_nonce: str) -> str:
 
 
 def valid_nonce(value) -> bool:
-    return isinstance(value, str) and 32 <= len(value) <= 128
+    return isinstance(value, str) and HEX_SECRET.fullmatch(value) is not None
+
+
+def proof_matches(value, expected: str) -> bool:
+    """Compare a peer's proof in constant time; any other shape is a mismatch."""
+    return (isinstance(value, str) and HEX_PROOF.fullmatch(value) is not None
+            and hmac.compare_digest(value.encode("ascii"), expected.encode("ascii")))
 
 
 def peer_uid(connection: socket.socket) -> int | None:
@@ -195,6 +205,13 @@ def supported() -> bool:
     return sys.platform.startswith("linux")
 
 
+RUNTIME_REQUIREMENT = (
+    "The add-on bridge needs a private per-user runtime directory, as systemd-logind provides: "
+    "$XDG_RUNTIME_DIR or /run/user/<uid>, owned by this user and closed to group and others. "
+    "TB_MCP_BRIDGE_DIR can name another directory; it must then be set for Thunderbird and the "
+    "MCP server alike.")
+
+
 def _private_base(path: Path) -> bool:
     try:
         state = path.lstat()
@@ -204,56 +221,51 @@ def _private_base(path: Path) -> bool:
             and not state.st_mode & 0o077)
 
 
+def runtime_bases() -> list[Path]:
+    """The runtime directories considered, in order: $XDG_RUNTIME_DIR, then /run/user/<uid>.
+
+    Both are tried because the native host inherits Thunderbird's environment
+    and the MCP server its client's, which may lack or differ in the variable.
+    """
+    bases = [Path(os.environ["XDG_RUNTIME_DIR"])] if os.environ.get("XDG_RUNTIME_DIR") else []
+    bases.append(Path(f"/run/user/{os.getuid()}"))
+    return list(dict.fromkeys(bases))
+
+
 def runtime_dirs() -> list[Path]:
     """Directories that may hold the current session's endpoint, best first.
 
-    The user's runtime directory is preferred: it is private, short-lived (a
-    stale endpoint does not survive logout) and has a short path. It is
-    XDG_RUNTIME_DIR, or /run/user/<uid> when a client filtered that variable
-    from the environment: the native host inherits Thunderbird's environment
-    and the MCP server its client's, and both must end up in the same place.
-    It is used only if it is this user's and closed to others. The state
-    directory under the home directory is the fallback. The host publishes in
-    the first usable directory and the client looks in all of them.
-    TB_MCP_BRIDGE_DIR replaces the list for both.
+    ``<runtime>/thunderbird-mcp/bridge`` for each runtime base that exists, is
+    this user's and is closed to group and others. The host publishes in the
+    first and the client looks in each. An empty list means the bridge is
+    unavailable (see RUNTIME_REQUIREMENT). TB_MCP_BRIDGE_DIR replaces the list
+    for both.
     """
     override = os.environ.get("TB_MCP_BRIDGE_DIR")
     if override:
         return [Path(override).expanduser()]
-    candidates = []
-    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
-    if _private_base(runtime):
-        candidates.append(runtime / "thunderbird-mcp/bridge")
-    candidates.append(Path.home() / ".local/state/thunderbird-mcp/bridge")
-    return candidates
+    return [base / "thunderbird-mcp/bridge" for base in runtime_bases() if _private_base(base)]
 
 
-@functools.lru_cache(maxsize=None)
-def _private_group(gid: int) -> bool:
-    """Whether a group has no member but this user (a "user private group")."""
-    import grp
-    import pwd
-    uid = os.getuid()
-    try:
-        me = pwd.getpwuid(uid)
-        members = grp.getgrgid(gid).gr_mem
-    except KeyError:
-        return False
-    if gid != me.pw_gid or any(member != me.pw_name for member in members):
-        return False
-    return not any(entry.pw_gid == gid and entry.pw_uid != uid for entry in pwd.getpwall())
+def plain_path(path: Path) -> bool:
+    """Absolute and free of ``..``, so the path checked is the path the kernel opens."""
+    path = Path(path)
+    return path.is_absolute() and ".." not in path.parts
 
 
 def path_is_trusted(path: Path) -> bool:
     """Whether only this user or root can change what a directory path names.
 
     Every directory on the way must belong to root or this user and must not
-    be writable by anyone else, except a sticky directory (such as /tmp) whose
-    entry on the path belongs to root or this user. Symbolic links on the way
-    are followed and their targets held to the same rule.
+    be writable by group or others, except a sticky directory owned by root
+    (such as /tmp) whose entry on the path belongs to root or this user.
+    Symbolic links on the way are followed and their targets held to the same
+    rule. A relative path, or one with ``..`` in it, is not trusted.
     """
+    if not plain_path(path):
+        return False
     uid = os.getuid()
-    parts = list(Path(os.path.abspath(path)).parts)
+    parts = list(Path(path).parts)
     current = parts.pop(0)
     try:
         state = os.lstat(current)
@@ -263,15 +275,14 @@ def path_is_trusted(path: Path) -> bool:
             if not parts:
                 return True
             name = parts.pop(0)
-            if name == "..":
+            if name == "..":  # only from a link target; current is already resolved
                 current = os.path.dirname(current) or "/"
                 state = os.lstat(current)
                 continue
             child = os.path.join(current, name)
             child_state = os.lstat(child)
-            open_to_others = bool(state.st_mode & 0o002
-                                  or (state.st_mode & 0o020 and not _private_group(state.st_gid)))
-            if open_to_others and not (state.st_mode & stat.S_ISVTX and child_state.st_uid in (0, uid)):
+            if state.st_mode & 0o022 and not (state.st_mode & stat.S_ISVTX and state.st_uid == 0
+                                              and child_state.st_uid in (0, uid)):
                 return False
             if stat.S_ISLNK(child_state.st_mode):
                 target = Path(os.readlink(child))
@@ -297,6 +308,9 @@ def open_private_dir(path: Path) -> int:
     replaced meanwhile. Raises FileNotFoundError when there is no such
     directory and PermissionError when it cannot be trusted.
     """
+    path = Path(path)
+    if not plain_path(path):
+        raise PermissionError(f"The bridge directory {path} must be an absolute path without '..'")
     if not os.path.lexists(path):
         raise FileNotFoundError(str(path))
     if not path_is_trusted(path):
@@ -331,7 +345,7 @@ def read_endpoint_at(directory: int) -> dict | None:
     finally:
         os.close(descriptor)
     if (not isinstance(endpoint, dict) or endpoint.get("protocol") != PROTOCOL
-            or not isinstance(endpoint.get("token"), str) or len(endpoint["token"]) < 32
+            or not isinstance(endpoint.get("token"), str) or not HEX_SECRET.fullmatch(endpoint["token"])
             or not isinstance(endpoint.get("socket"), str) or not SOCKET_NAME.fullmatch(endpoint["socket"])):
         return None
     return endpoint
@@ -388,9 +402,8 @@ def _open_session(directory: Path, deadline: float) -> tuple[Channel, dict]:
             # The host must prove it holds the token before anything else is
             # said to it; the token itself is never sent.
             if (challenge is None or challenge.get("type") != "challenge" or not valid_nonce(challenge.get("nonce"))
-                    or not isinstance(challenge.get("proof"), str)
-                    or not hmac.compare_digest(challenge["proof"], proof(endpoint["token"], "host", client_nonce,
-                                                                         challenge["nonce"]))):
+                    or not proof_matches(challenge.get("proof"), proof(endpoint["token"], "host", client_nonce,
+                                                                       challenge["nonce"]))):
                 raise untrusted
             channel.send({"type": "auth", "proof": proof(endpoint["token"], "client", client_nonce,
                                                          challenge["nonce"])})
@@ -423,8 +436,13 @@ def call(op: str, params: dict | None = None, *, timeout: float = DEFAULT_TIMEOU
     deadline = time.monotonic() + timeout
     if not supported():
         raise NotConnected("unsupported_platform", "The add-on bridge is implemented for Linux only.")
+    candidates = [Path(directory)] if directory is not None else runtime_dirs()
+    if not candidates:
+        failure = NotConnected("no_runtime_dir", RUNTIME_REQUIREMENT)
+        failure.searched = [str(base) for base in runtime_bases()]
+        raise failure
     failure = None
-    for candidate in ([Path(directory)] if directory is not None else runtime_dirs()):
+    for candidate in candidates:
         try:
             channel, hello = _open_session(candidate, deadline)
             break
@@ -432,7 +450,9 @@ def call(op: str, params: dict | None = None, *, timeout: float = DEFAULT_TIMEOU
             if failure is None or failure.code == "no_endpoint":
                 failure = error
     else:
-        raise failure or NotConnected("no_endpoint", "No bridge session is advertised.")
+        failure = failure or NotConnected("no_endpoint", "No bridge session is advertised.")
+        failure.searched = [str(candidate) for candidate in candidates]
+        raise failure
     try:
         request_id = uuid.uuid4().hex
         # The host waits a little less than this client does, so that its
@@ -475,10 +495,15 @@ NOT_CONNECTED_STEPS = [
 
 
 def _not_connected(error: NotConnected) -> dict:
-    return {"connected": False, "error": "bridge_not_connected", "reason": error.code,
-            "message": "The Thunderbird add-on bridge is not connected. It is optional: it needs the "
-                       "project's add-on installed and Thunderbird running.",
-            "next_steps": NOT_CONNECTED_STEPS}
+    result = {"connected": False, "error": "bridge_not_connected", "reason": error.code,
+              "message": "The Thunderbird add-on bridge is not connected. It is optional: it needs the "
+                         "project's add-on installed and Thunderbird running.",
+              "next_steps": NOT_CONNECTED_STEPS}
+    if error.code == "no_runtime_dir":
+        result["detail"] = error.message
+    if error.searched is not None:
+        result["searched"] = error.searched  # paths only, never their contents
+    return result
 
 
 def _failure(error: BridgeError) -> dict:

@@ -5,6 +5,7 @@ the other end of two pipes, and every endpoint lives in a temporary directory.
 """
 
 import asyncio
+import contextlib
 import fcntl
 import json
 import os
@@ -205,6 +206,11 @@ class BridgeCase(unittest.TestCase):
         self.addCleanup(host.close)
         return host
 
+    def private_dir(self, prefix: str) -> Path:
+        path = Path(tempfile.mkdtemp(prefix=prefix))
+        self.addCleanup(shutil.rmtree, path, ignore_errors=True)
+        return path
+
     def endpoint(self) -> dict:
         return json.loads((self.directory / bridge.ENDPOINT_FILE).read_text())
 
@@ -308,23 +314,54 @@ class TransportTests(BridgeCase):
                 self.assertEqual(caught.exception.code, "no_endpoint")
         self.assertEqual(addon.requests, [])
 
-    def test_runtime_directory_is_preferred_when_private(self):
-        runtime = Path(tempfile.mkdtemp(prefix="tbb-run-"))
-        home = Path(tempfile.mkdtemp(prefix="tbb-home-"))
-        self.addCleanup(shutil.rmtree, runtime, ignore_errors=True)
-        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
-        state = home / ".local/state/thunderbird-mcp/bridge"
-        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime), "HOME": str(home)}):
-            del os.environ["TB_MCP_BRIDGE_DIR"]
-            self.assertEqual(bridge.runtime_dirs()[0], runtime / "thunderbird-mcp/bridge")
-            self.assertEqual(bridge.runtime_dirs()[-1], state)
-            os.chmod(runtime, 0o755)  # not private: skipped, never trusted
-            self.assertNotIn(runtime / "thunderbird-mcp/bridge", bridge.runtime_dirs())
-            os.chmod(runtime, 0o700)
-            os.environ["XDG_RUNTIME_DIR"] = "relative/path"
-            self.assertFalse([path for path in bridge.runtime_dirs() if not path.is_absolute()])
-            os.environ["TB_MCP_BRIDGE_DIR"] = str(self.directory)
-            self.assertEqual(bridge.runtime_dirs(), [self.directory])
+    def test_runtime_directory_candidates_and_requirement(self):
+        uid_dir = Path(f"/run/user/{os.getuid()}")
+        os.environ.pop("TB_MCP_BRIDGE_DIR")
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": "/somewhere/else"}):
+            self.assertEqual(bridge.runtime_bases(), [Path("/somewhere/else"), uid_dir])
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(uid_dir) + "/"}):
+            self.assertEqual(bridge.runtime_bases(), [uid_dir])
+        os.environ.pop("XDG_RUNTIME_DIR", None)
+        self.assertEqual(bridge.runtime_bases(), [uid_dir])
+
+        xdg, run = self.private_dir("tbb-xdg-"), self.private_dir("tbb-run-")
+        with patch.object(bridge, "runtime_bases", return_value=[xdg, run]):
+            self.assertEqual(bridge.runtime_dirs(), [xdg / "thunderbird-mcp/bridge", run / "thunderbird-mcp/bridge"])
+            os.chmod(xdg, 0o750)  # not private: skipped, never trusted
+            self.assertEqual(bridge.runtime_dirs(), [run / "thunderbird-mcp/bridge"])
+            os.chmod(run, 0o701)
+            self.assertEqual(bridge.runtime_dirs(), [])  # no state-directory fallback any more
+            with self.assertRaises(bridge.NotConnected) as caught:
+                bridge.call("ping")
+            self.assertEqual(caught.exception.code, "no_runtime_dir")
+            self.assertIn("private per-user runtime directory", caught.exception.message)
+            status = bridge.status()
+            self.assertEqual((status["reason"], status["searched"]), ("no_runtime_dir", [str(xdg), str(run)]))
+            self.assertIn("XDG_RUNTIME_DIR", status["detail"])
+            with self.assertRaisesRegex(RuntimeError, "private per-user runtime directory"):
+                bridge_host.Host(Mock(), Mock(), bridge.runtime_dirs()).start()
+            self.assertEqual(sorted(path.name for path in (*xdg.iterdir(), *run.iterdir())), [])
+        with patch.object(bridge, "runtime_bases", return_value=[Path("relative/path")]):
+            self.assertEqual(bridge.runtime_dirs(), [])
+        os.environ["TB_MCP_BRIDGE_DIR"] = str(self.directory)
+        self.assertEqual(bridge.runtime_dirs(), [self.directory])
+
+    def test_client_looks_in_each_runtime_directory_the_host_may_have_used(self):
+        """Thunderbird and the MCP client may see different XDG_RUNTIME_DIR values."""
+        xdg, run = self.private_dir("tbb-xdg-"), self.private_dir("tbb-run-")
+        os.environ.pop("TB_MCP_BRIDGE_DIR")
+        # The host saw no XDG_RUNTIME_DIR, so only /run/user/<uid> qualified for it.
+        with patch.object(bridge, "runtime_bases", return_value=[run]):
+            self.addon(directory=bridge.runtime_dirs()[0])
+        with patch.object(bridge, "runtime_bases", return_value=[xdg, run]):
+            self.assertEqual(bridge.call("ping", {"n": 1})[0], {"echo": {"n": 1}})
+            (xdg / "thunderbird-mcp/bridge").mkdir(parents=True, mode=0o700)  # an empty first candidate
+            os.chmod(xdg / "thunderbird-mcp", 0o700)
+            self.assertEqual(bridge.call("ping", {"n": 2})[0], {"echo": {"n": 2}})
+        with patch.object(bridge, "runtime_bases", return_value=[xdg]):
+            status = bridge.status()
+        self.assertEqual((status["reason"], status["searched"]), ("no_endpoint", [str(xdg / "thunderbird-mcp/bridge")]))
+        self.assertNotIn("detail", status)
 
     def test_host_program_publishes_in_the_runtime_directory_and_cleans_up(self):
         """The entry point as Thunderbird starts it: manifest path and add-on ID."""
@@ -376,7 +413,7 @@ class TransportTests(BridgeCase):
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE(published.parent.stat().st_mode), 0o700)
             self.assertTrue((published / bridge.ENDPOINT_FILE).is_file())
-            self.assertFalse((home / ".local").exists())  # the fallback was not needed
+            self.assertFalse((home / ".local").exists())  # there is no fallback under the home directory
             process.stdin.close()  # Thunderbird closing the port
             self.assertEqual(process.wait(10), 0)
             self.assertEqual([path.name for path in published.iterdir()], [bridge_host.LOCK_FILE])
@@ -433,13 +470,21 @@ class TransportTests(BridgeCase):
             bridge_host.Host(Mock(), Mock(), target).start()
         self.assertEqual(len(addon.requests), 1)
 
-        os.chmod(parent, 0o1777)  # sticky, like /tmp: our own entry cannot be replaced
-        self.assertTrue(bridge.path_is_trusted(target))
-        os.chmod(parent, 0o770)  # group-writable: only acceptable for a group of one
-        with patch.object(bridge, "_private_group", return_value=False):
+        self.assertTrue(bridge.path_is_trusted(self.directory))  # under /tmp: sticky and root's
+        os.chmod(parent, 0o1777)  # sticky but not root's: its owner is not root
+        self.assertFalse(bridge.path_is_trusted(target))
+        os.chmod(parent, 0o770)  # group-writable, even if the group looks like the user's own
+        self.assertFalse(bridge.path_is_trusted(target))
+        os.chmod(parent, 0o700)
+        if shutil.which("setfacl") and subprocess.run(
+                ["setfacl", "-m", "u:65534:rwx", str(parent)], capture_output=True).returncode == 0:
+            # With an ACL the group bits hold the mask: another user can write here.
+            self.assertTrue(parent.stat().st_mode & 0o020)
             self.assertFalse(bridge.path_is_trusted(target))
-        with patch.object(bridge, "_private_group", return_value=True):
-            self.assertTrue(bridge.path_is_trusted(target))
+            with self.assertRaises(bridge.NotConnected) as caught:
+                bridge.call("ping", directory=target)
+            self.assertEqual(caught.exception.code, "untrusted_directory")
+            subprocess.run(["setfacl", "-b", str(parent)], check=True)
 
         os.chmod(parent, 0o700)
         loose = Path(tempfile.mkdtemp(prefix="tbb-loose-"))
@@ -946,6 +991,221 @@ class HostTests(BridgeCase):
             with patch.object(bridge_host.sys, "stdin", Mock(isatty=lambda: True)):
                 self.assertEqual(bridge_host.main(["/manifest.json", bridge.ADDON_ID]), 2)
         self.assertFalse((self.directory / bridge.ENDPOINT_FILE).exists())
+
+
+@unittest.skipUnless(LINUX, "The bridge is implemented for Linux")
+class RecheckTests(BridgeCase):
+    """Regressions from the second security review of the bridge."""
+
+    def test_malformed_handshake_fields_end_as_not_connected_on_the_client(self):
+        def challenge_with(**fields):
+            def behave(host, connection):
+                hello = host.read(connection)
+                nonce = secrets.token_hex(32)
+                message = {"type": "challenge", "nonce": nonce,
+                           "proof": bridge.proof(host.token, "host", hello["nonce"], nonce)}
+                message.update(fields)
+                connection.sendall(bridge.encode_frame(message))
+                host.read(connection)
+            return behave
+
+        good = bridge.proof("0" * 64, "host", "a" * 64, "b" * 64)
+        variants = [{"proof": "\u00e9"}, {"proof": "\u00e9" * 64}, {"proof": "\ud800" * 64}, {"proof": 7},
+                    {"proof": None}, {"proof": ["x"]}, {"proof": good.upper()}, {"proof": good[:-1]},
+                    {"nonce": "\u00e9" * 64}, {"nonce": "\ud800" * 64}, {"nonce": 5}, {"nonce": "Z" * 64},
+                    {"type": ["challenge"]}, {"type": None}]
+        other = self.private_dir("tbb-second-")
+        self.addon(directory=other)
+        for fields in variants:
+            with self.subTest(fields=fields):
+                host = self.fake_host(challenge_with(**fields))
+                with self.assertRaises(bridge.NotConnected) as caught:
+                    bridge.call("ping")
+                self.assertEqual(caught.exception.code, "untrusted_endpoint")
+                status = server.bridge_status()
+                self.assertEqual((status["connected"], status["reason"]), (False, "untrusted_endpoint"))
+                # A bad endpoint in the first directory does not stop the search.
+                with patch.object(bridge, "runtime_dirs", return_value=[self.directory, other]):
+                    self.assertEqual(bridge.call("ping", {"n": 1})[0], {"echo": {"n": 1}})
+                host.close()
+        for token in ("\u00e9" * 64, "\ud800" * 64, "A" * 64):
+            with self.subTest(token=token):
+                (self.directory / bridge.ENDPOINT_FILE).write_text(json.dumps(
+                    {"protocol": bridge.PROTOCOL, "socket": "s-00000000.sock", "token": token}))
+                self.assertIsNone(bridge.read_endpoint(self.directory))
+
+    def test_malformed_handshake_fields_end_as_unauthorized_on_the_host(self):
+        addon = self.addon()
+        failures = []
+        self.addCleanup(setattr, threading, "excepthook", threading.excepthook)
+        threading.excepthook = failures.append
+        unauthorized = {"type": "hello", "ok": False, "error": "unauthorized"}
+        nonce = secrets.token_hex(32)
+        for hello in ({"type": "hello", "protocol": bridge.PROTOCOL, "nonce": "\u00e9" * 64},
+                      {"type": "hello", "protocol": bridge.PROTOCOL, "nonce": "\ud800" * 64},
+                      {"type": "hello", "protocol": bridge.PROTOCOL, "nonce": ["a" * 64]},
+                      {"type": "hello", "protocol": [2], "nonce": nonce},
+                      {"type": {"hello": 1}, "protocol": bridge.PROTOCOL, "nonce": nonce}):
+            with self.subTest(hello=hello):
+                channel = self.connect()
+                channel.send(hello)
+                self.assertEqual(channel.receive(), unauthorized)
+        for proof in ("\u00e9", "\u00e9" * 64, "\ud800" * 64, 12, None, {"p": 1}, "F" * 64, "0" * 63):
+            with self.subTest(proof=proof):
+                channel = self.connect()
+                channel.send({"type": "hello", "protocol": bridge.PROTOCOL, "nonce": nonce})
+                channel.receive()
+                channel.send({"type": "auth", "proof": proof})
+                self.assertEqual(channel.receive(), unauthorized)
+        channel = self.connect()
+        nested = b"[" * 400 + b"]" * 400
+        channel.connection.sendall(len(nested).to_bytes(4, "big") + nested)
+        self.assertEqual(channel.receive(), {"type": "error", "error": "invalid_message"})
+        self.assertEqual(failures, [])
+        self.assertEqual(addon.requests, [])
+        self.assertEqual(bridge.call("ping")[0], {"echo": {}})
+
+    def test_deeply_nested_json_is_a_protocol_error(self):
+        import io
+        nested = b"[" * 100_000 + b"]" * 100_000
+        with self.assertRaisesRegex(bridge.ProtocolError, "invalid_json"):
+            bridge.read_frame(io.BytesIO(len(nested).to_bytes(4, "big") + nested).read)
+
+    def test_nothing_is_created_below_a_directory_others_can_write(self):
+        parent = self.private_dir("tbb-parent-")
+        loose = self.private_dir("tbb-loose-")
+        os.chmod(loose, 0o777)  # like a directory another user controls
+        (parent / "link").symlink_to(loose)
+        for target in (parent / "link" / "sub" / "bridge", loose / "sub" / "bridge"):
+            with self.subTest(target=target), self.assertRaisesRegex(RuntimeError, "redirect"):
+                bridge_host.Host(Mock(), Mock(), target).start()
+            self.assertEqual(list(loose.iterdir()), [])
+        os.chmod(loose, 0o1777)  # sticky but not root's
+        with self.assertRaisesRegex(RuntimeError, "redirect"):
+            bridge_host.Host(Mock(), Mock(), loose / "sub").start()
+        self.assertEqual(list(loose.iterdir()), [])
+        # A missing component that appears meanwhile as a link is not followed.
+        elsewhere = self.private_dir("tbb-elsewhere-")
+        real_mkdir = os.mkdir
+
+        def planted(name, mode=0o777, *, dir_fd=None):
+            os.symlink(elsewhere, name, dir_fd=dir_fd)
+            real_mkdir(name, mode, dir_fd=dir_fd)
+
+        with patch.object(bridge_host.os, "mkdir", planted), self.assertRaises(RuntimeError):
+            bridge_host.Host(Mock(), Mock(), parent / "new" / "bridge").start()
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        # Created one level at a time, each private, through a trusted link.
+        self.addon(directory=parent / "a" / "b" / "bridge")
+        for path in (parent / "a", parent / "a" / "b", parent / "a" / "b" / "bridge"):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+        ok = self.private_dir("tbb-ok-")
+        (parent / "ok").symlink_to(ok)
+        self.addon(directory=parent / "ok" / "bridge")
+        self.assertEqual(bridge.call("ping", directory=parent / "ok" / "bridge")[0], {"echo": {}})
+        self.assertTrue((ok / "bridge" / bridge.ENDPOINT_FILE).is_file())
+
+    def test_paths_with_dot_dot_or_relative_paths_are_refused(self):
+        home = self.private_dir("tbb-home-")
+        mallory = self.private_dir("tbb-mallory-")
+        os.chmod(mallory, 0o777)
+        (mallory / "sub").mkdir(mode=0o700)
+        (home / "link").symlink_to(mallory / "sub")
+        (home / "bridge").mkdir(mode=0o700)
+        lexical = Path(str(home / "link") + "/../bridge")  # names mallory/bridge for the kernel
+        self.assertIn("..", lexical.parts)
+        for path in (lexical, Path("relative/bridge"), Path(str(home) + "/../" + home.name + "/bridge")):
+            with self.subTest(path=path):
+                self.assertFalse(bridge.path_is_trusted(path))
+                with self.assertRaisesRegex(PermissionError, r"absolute path without '\.\.'"):
+                    bridge.open_private_dir(path)
+                with self.assertRaisesRegex(RuntimeError, r"absolute path without '\.\.'"):
+                    bridge_host.Host(Mock(), Mock(), path).start()
+                with self.assertRaises(bridge.NotConnected) as caught:
+                    bridge.call("ping", directory=path)
+                self.assertEqual(caught.exception.code, "untrusted_directory")
+        self.assertEqual(sorted(path.name for path in mallory.iterdir()), ["sub"])
+        self.assertEqual(list((home / "bridge").iterdir()), [])
+        # Links whose targets use .. are still resolved the way the kernel does.
+        (home / "up").symlink_to("../" + home.name + "/bridge")
+        self.assertTrue(bridge.path_is_trusted(home / "up"))
+
+    def start_host(self, directory: Path) -> subprocess.Popen:
+        environment = {**os.environ, "TB_MCP_BRIDGE_DIR": str(directory)}
+        process = subprocess.Popen(
+            [sys.executable, "-m", "thunderbird_mcp.bridge_host", "/manifest.json", bridge.ADDON_ID],
+            cwd=PROJECT, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE)
+
+        def stop():
+            if process.poll() is None:
+                process.kill()
+            process.wait(10)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                with contextlib.suppress(OSError, ValueError):
+                    stream.close()
+
+        self.addCleanup(stop)
+        process.stdin.write(bridge.encode_frame({"type": "hello", **ADDON_INFO}, byteorder=sys.byteorder))
+        process.stdin.flush()
+        self.assertTrue(_wait(lambda: (directory / bridge.ENDPOINT_FILE).exists(), 20))
+        return process
+
+    def test_host_exits_promptly_when_thunderbird_stops_reading(self):
+        # Standard output is a pipe nobody reads; the request fills it.
+        process = self.start_host(self.directory)
+        with self.assertRaises(bridge.BridgeError) as caught:
+            bridge.call("search", {"blob": "x" * 400_000}, timeout=2)
+        self.assertEqual(caught.exception.code, "addon_stalled")
+        started = time.monotonic()
+        self.assertEqual(process.wait(5), 0)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertNotIn(b"Fatal Python error", process.stderr.read())
+        self.assertFalse((self.directory / bridge.ENDPOINT_FILE).exists())
+
+    def test_host_exits_on_sigterm_while_its_pipe_is_full(self):
+        process = self.start_host(self.directory)
+        outcome = []
+
+        def ask():
+            try:
+                bridge.call("search", {"blob": "x" * 400_000}, timeout=30)
+            except bridge.BridgeError as error:
+                outcome.append(error.code)
+
+        caller = threading.Thread(target=ask, daemon=True)
+        caller.start()
+        time.sleep(1.0)  # the writer is now blocked on the full pipe
+        process.terminate()
+        self.assertEqual(process.wait(5), 0)
+        self.assertFalse((self.directory / bridge.ENDPOINT_FILE).exists())
+        caller.join(5)
+        self.assertEqual(len(outcome), 1)  # failed when the host left, not after 30 seconds
+
+    def test_one_accounts_overflow_does_not_rewind_another(self):
+        with patch.object(bridge_host, "MAX_EVENTS_PER_ACCOUNT", 3):
+            addon = self.addon()
+            for number in range(2):
+                addon.event("quiet", count=number)
+            for number in range(6):
+                addon.event("busy", count=number)
+            self.assertTrue(_wait(lambda: addon.host._order == 8))
+        first, _ = bridge.call("host.events", {"accounts": ["quiet"]})
+        self.assertEqual((first["cursor"], first["reset"]), ({"quiet": 2}, False))
+        for order in (["busy", "quiet"], ["quiet", "busy"]):
+            with self.subTest(order=order):
+                both, _ = bridge.call("host.events", {"accounts": order, "cursor": {"quiet": 2, "busy": 0},
+                                                      "session": first["session"]})
+                self.assertTrue(both["reset"])  # busy dropped events its cursor never saw
+                self.assertEqual([(event["account"], event["data"]["count"]) for event in both["events"]],
+                                 [("busy", 3), ("busy", 4), ("busy", 5)])
+                self.assertEqual(both["cursor"], {"quiet": 2, "busy": 6})
+        changed, _ = bridge.call("host.events", {"accounts": ["busy", "quiet"], "cursor": {"quiet": 2, "busy": 6},
+                                                 "session": "an-earlier-session"})
+        self.assertTrue(changed["reset"])
+        self.assertEqual(len(changed["events"]), 5)  # a new session rewinds every account
+        odd, _ = bridge.call("host.events", {"accounts": ["quiet"], "cursor": {"quiet": 1e400}, "limit": 1e400})
+        self.assertEqual(len(odd["events"]), 2)
 
 
 class PlatformTests(unittest.TestCase):

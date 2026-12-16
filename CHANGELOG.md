@@ -61,8 +61,12 @@
   obey profiles, `TB_MCP_TOOLS` and `TB_MCP_ACCOUNTS`.
   `thunderbird-mcp-setup --bridge` registers the native-messaging host on Linux
   and `--remove-bridge` removes it; either touches only those two files. The
-  host listens on a Unix socket in a private directory and client and host
-  authenticate each other without sending the session token. The server is
+  host listens on a Unix socket in `<runtime>/thunderbird-mcp/bridge`, where
+  the runtime directory is `$XDG_RUNTIME_DIR` or else `/run/user/<uid>` and
+  must be private to the user (as systemd-logind provides); without one the
+  bridge is unavailable and reports `no_runtime_dir`, with no fallback under
+  the home directory. `TB_MCP_BRIDGE_DIR` overrides the location. Client and
+  host authenticate each other without sending the session token. The server is
   unchanged when the add-on is absent. Verified end to end on Linux with Thunderbird 140 ESR only; existing
   tools do not use the bridge yet. See [docs/bridge.md](docs/bridge.md).
 
