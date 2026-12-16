@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import hmac
 import json
 import os
 import queue
@@ -28,6 +27,7 @@ import stat
 import sys
 import threading
 import time
+import traceback
 from collections import deque
 from pathlib import Path
 
@@ -41,6 +41,7 @@ MAX_EVENT_BYTES = 2048
 HELLO_TIMEOUT = bridge.HANDSHAKE_TIMEOUT  # for the whole handshake, not per read
 IDLE_TIMEOUT = 60.0
 SEND_TIMEOUT = 10.0
+CLOSE_GRACE = 1.0  # for answers in flight, such as "addon_stalled", to reach their clients
 LOCK_FILE = "endpoint.lock"
 
 
@@ -63,6 +64,7 @@ class Host:
         self._streams: dict[str, deque] = {}
         self._stream_seq: dict[str, int] = {}
         self._order = 0
+        self._answering = 0
         self._addon: dict | None = None
         self._clients = threading.BoundedSemaphore(MAX_CLIENTS)
         self._closing = threading.Event()
@@ -79,6 +81,9 @@ class Host:
         if not bridge.supported():
             raise RuntimeError("The add-on bridge is implemented for Linux only")
         problems = []
+        if not self._candidates:
+            raise RuntimeError(bridge.RUNTIME_REQUIREMENT + " Looked in: "
+                               + ", ".join(str(base) for base in bridge.runtime_bases()))
         for candidate in self._candidates:
             try:
                 self._dirfd = self._prepare(candidate)
@@ -110,21 +115,37 @@ class Host:
 
     @staticmethod
     def _prepare(directory: Path) -> int:
-        """Create the bridge directory if needed and open it once."""
+        """Open the bridge directory, creating missing parts only below a trusted one.
+
+        The existing part of the path is checked first. Each missing directory
+        is then created and opened relative to its parent's open descriptor,
+        never through a link, so nothing is created outside what was checked.
+        """
+        directory = Path(directory)
+        if not bridge.plain_path(directory):
+            raise PermissionError("the bridge directory must be an absolute path without '..'")
         missing = []
-        probe = Path(os.path.abspath(directory))
-        while not os.path.lexists(probe):
-            missing.append(probe)
-            probe = probe.parent
-        for path in reversed(missing):
-            try:
-                os.mkdir(path, 0o700)
-            except FileExistsError:
-                pass
-        if not bridge.path_is_trusted(directory):
+        existing = directory
+        while not os.path.lexists(existing):
+            missing.append(existing.name)
+            existing = existing.parent
+        if not bridge.path_is_trusted(existing):
             raise PermissionError("another user could redirect this path")
-        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+        # A link among the checked ancestors is fine; the bridge directory itself is never one.
+        descriptor = os.open(existing, flags | (0 if missing else os.O_NOFOLLOW))
         try:
+            for name in reversed(missing):
+                parent = os.fstat(descriptor)
+                if parent.st_mode & 0o022 and not (parent.st_mode & stat.S_ISVTX and parent.st_uid == 0):
+                    raise PermissionError("another user could redirect this path")
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, 0o700, dir_fd=descriptor)
+                child = os.open(name, flags | os.O_NOFOLLOW, dir_fd=descriptor)
+                os.close(descriptor)
+                descriptor = child
+                if os.fstat(descriptor).st_uid != os.getuid():
+                    raise PermissionError("not owned by this user")
             if os.fstat(descriptor).st_uid != os.getuid():
                 raise PermissionError("not owned by this user")
             os.fchmod(descriptor, 0o700)
@@ -140,6 +161,9 @@ class Host:
             self._closed.wait()
         finally:
             self.close()
+            deadline = time.monotonic() + CLOSE_GRACE
+            while self._answering and time.monotonic() < deadline:
+                time.sleep(0.01)
 
     def run(self) -> int:
         self.start()
@@ -317,8 +341,8 @@ class Host:
                       "proof": bridge.proof(self.token, "host", hello["nonce"], host_nonce)})
         answer = channel.receive(bridge.HANDSHAKE_FRAME)
         expected = bridge.proof(self.token, "client", hello["nonce"], host_nonce)
-        return (answer is not None and answer.get("type") == "auth" and isinstance(answer.get("proof"), str)
-                and hmac.compare_digest(answer["proof"], expected))
+        return (answer is not None and answer.get("type") == "auth"
+                and bridge.proof_matches(answer.get("proof"), expected))
 
     def _serve_client(self, connection: socket.socket) -> None:
         # One deadline covers the whole handshake, however slowly bytes arrive.
@@ -336,13 +360,19 @@ class Host:
                 request = channel.receive()
                 if request is None:
                     return
-                response = self._handle(request)
-                channel.deadline = time.monotonic() + SEND_TIMEOUT
+                with self._lock:
+                    self._answering += 1
                 try:
-                    channel.send(response)
-                except bridge.ProtocolError:  # raised before any byte is sent
-                    channel.send(_error(response.get("id"), "response_too_large",
-                                        "The answer exceeds the bridge's 1 MiB message limit."))
+                    response = self._handle(request)
+                    channel.deadline = time.monotonic() + SEND_TIMEOUT
+                    try:
+                        channel.send(response)
+                    except bridge.ProtocolError:  # raised before any byte is sent
+                        channel.send(_error(response.get("id"), "response_too_large",
+                                            "The answer exceeds the bridge's 1 MiB message limit."))
+                finally:
+                    with self._lock:
+                        self._answering -= 1
         except bridge.ProtocolError as error:
             with contextlib.suppress(OSError, bridge.ProtocolError):
                 channel.deadline = time.monotonic() + 1.0
@@ -417,11 +447,13 @@ class Host:
         """
         try:
             limit = max(1, min(int(params.get("limit") or 100), 500))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             limit = 100
         cursor = params.get("cursor") if isinstance(params.get("cursor"), dict) else {}
         accounts = params.get("accounts")
-        reset = params.get("session") not in (None, self.session)
+        # A changed session rewinds every account; dropped events only flag reset.
+        session_changed = params.get("session") not in (None, self.session)
+        reset = session_changed
         found = []
         positions: dict[str, int] = {}
         with self._lock:
@@ -431,8 +463,8 @@ class Host:
             for name in names:
                 stream = self._streams.get(name, ())
                 try:
-                    after = 0 if reset else max(0, int(cursor.get(name, 0)))
-                except (TypeError, ValueError):
+                    after = 0 if session_changed else max(0, int(cursor.get(name, 0)))
+                except (TypeError, ValueError, OverflowError):
                     after = 0
                 positions[name] = after
                 oldest = stream[0]["seq"] if stream else self._stream_seq.get(name, 0) + 1
@@ -474,5 +506,26 @@ def main(argv: list[str] | None = None) -> int:
             host.close()
 
 
+def run() -> None:
+    """Run the host and leave without flushing Thunderbird's pipe.
+
+    When Thunderbird stopped reading, the writer thread is blocked in a write
+    to standard output holding that stream's lock, and the interpreter's own
+    shutdown would wait for it. The endpoint is withdrawn by then (also after
+    SIGTERM), so nothing is left to clean up and the process exits at once.
+    """
+    code = 1
+    try:
+        code = main()
+    except SystemExit as stop:  # SIGTERM
+        code = stop.code if isinstance(stop.code, int) else 0
+    except Exception:
+        traceback.print_exc()
+    finally:
+        with contextlib.suppress(Exception):
+            sys.stderr.flush()
+        os._exit(code)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run()
