@@ -6,9 +6,11 @@ commands and operating limits in the [workflow guide](docs/workflows.md).
 The tables retain the original requirements and issue evidence; their “missing”
 descriptions are the historical starting point, not a current inventory.
 
-Reviewed **2 November 2026**, against published **v0.3.1**. The
-[comparison and issue evidence](docs/comparison.md) covers five competing MCPs
-and their issue trackers. These priorities are our judgment about completing
+Reviewed **2 November 2026**, against published **v0.3.1**. The issue evidence
+from five competing MCPs that informed these items is kept in the
+[comparison's historical appendix](docs/comparison.md#appendix-v031-issue-evidence-2-november-2026);
+the [current comparison](docs/comparison.md) is a separate review of Thunderbird
+MCP servers dated 16 December 2026. These priorities are our judgment about completing
 ordinary mail workflows and making installation dependable; they are not release
 commitments or measured demand from our own users.
 
