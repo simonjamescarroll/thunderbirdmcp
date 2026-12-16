@@ -1,10 +1,14 @@
 """Refresh-on-search, freshness reporting and the opt-in live INBOX top-up, on synthetic mail."""
 
 import contextlib
+import datetime as dt
 import mailbox
 import os
+import shutil
 import sqlite3
 import time
+from email.utils import format_datetime
+from pathlib import Path
 from unittest.mock import patch
 
 from thunderbird_mcp import cli, freshness, index, live, maildir, outgoing, server
@@ -86,8 +90,8 @@ class FreshnessTests(MailFixture):
         self.assertIn("thunderbird-mcp-embed", result["freshness"]["note"])
 
     def test_exhausted_budget_is_reported_and_not_retried_for_the_same_folder_state(self):
-        def slow(path, *tail):
-            for message in original(path, *tail):
+        def slow(path, *tail, **options):
+            for message in original(path, *tail, **options):
                 time.sleep(0.2)
                 yield message
         original = index._iter_messages
@@ -272,34 +276,104 @@ class FreshnessTests(MailFixture):
         self.assertEqual(parsed.call_args.args, (self.inbox,))  # Whole file, not a tail.
         self.assertEqual(result["count"], 1)
         self.assertTrue(result["freshness"]["current"])
-        self.assertNotIn("pending_full_refresh", result["freshness"])
+        self.assertEqual(result["freshness"]["pending_full_refresh"], 1)  # Attachments, flags: timer.
         self.assertEqual(self.ids()["<old@example.test>"], before)
 
     def test_index_from_before_the_tail_columns_keeps_working_without_a_rebuild(self):
-        conn = sqlite3.connect(self.db)
-        conn.executescript("ALTER TABLE folders DROP COLUMN tail_size; ALTER TABLE folders DROP COLUMN dir_mtime;"
-                           "PRAGMA user_version=3;")
-        conn.close()
+        self.downgrade_to_version_3()
         with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
             first = server.search_page("platypus")
         self.assertEqual(first["count"], 1)
-        self.assertEqual([call.args[0] for call in parsed.call_args_list], [self.inbox])
-        self.assertEqual(len(parsed.call_args.args), 3)
+        # Only the changed folder is parsed, in full: old rows carry no anchor yet.
+        self.assertEqual([call.args for call in parsed.call_args_list], [(self.inbox,)])
         conn = index.connect(self.db, read_only=True)
         try:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], index.SCHEMA_VERSION)
         finally:
             conn.close()
+        self.append(mail("next", subject="Next", body="Bandicoot"))
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            self.assertEqual(server.search_email("bandicoot", semantic=False)["count"], 1)
+        self.assertEqual(len(parsed.call_args.args), 3)
+
+    def simulate_old_writer(self, folder):
+        """A version-3 process re-parsed the folder: only size and mtime change."""
+        state = folder.stat()
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE folders SET size=?, mtime=? WHERE path=?", (state.st_size, state.st_mtime, str(folder)))
+        conn.commit()
+        conn.close()
+
+    def test_old_writer_leaves_no_permanent_false_staleness(self):
+        self.search()  # Tail pass: tail state ahead of the row's baseline.
+        self.simulate_old_writer(self.inbox)
+        self.assertTrue(self.search()["freshness"]["current"])
+        self.refresh()  # Skips INBOX as unchanged and repairs its tail state.
+        self.append(mail("next", subject="Next", body="Bandicoot"))
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            self.assertEqual(server.search_email("bandicoot", semantic=False)["count"], 1)
+        self.assertEqual(len(parsed.call_args.args), 3)
+
+    def test_old_writer_after_compaction_does_not_hide_regrown_mail(self):
+        self.search()
+        tail_size = self.inbox.stat().st_size
+        # Compaction dropped "new", and the old version re-indexed the smaller file.
+        self.folder("INBOX", [mail("old", subject="Quarterly report", body="Wombat budget",
+                                   **{"X-Mozilla-Status": "0000"})])
+        self.simulate_old_writer(self.inbox)
+        # New mail grows the file back to exactly the size the tail pass indexed.
+        regrown = mail("newx", subject="Platypus invoicx", body="Numbat payments due",
+                       Date="Tue, 15 Dec 2026 10:00:00 +0000")
+        self.append(regrown)
+        self.assertEqual(self.inbox.stat().st_size, tail_size)
+        result = server.search_email("numbat", semantic=False)
+        self.assertEqual(result["count"], 1)
+        self.assertTrue(result["freshness"]["current"])
+
+    @contextlib.contextmanager
+    def recorded_file_access(self):
+        touched = []
+        real = {name: getattr(os, name) for name in ("scandir", "listdir", "stat", "lstat")}
+
+        def recorder(name):
+            def call(path=".", *args, **kwargs):
+                touched.append((name, Path(os.fsdecode(path))))
+                return real[name](path, *args, **kwargs)
+            return call
+
+        with contextlib.ExitStack() as stack:
+            for name in real:
+                stack.enter_context(patch.object(os, name, recorder(name)))
+            yield touched
+
+    def make_maildir(self, name="Notes", count=40):
+        folder = self.account / name
+        for subdir in ("cur", "new", "tmp"):
+            (folder / subdir).mkdir(parents=True)
+        for number in range(count):
+            (folder / "cur" / str(number)).write_bytes(mail(f"{name}{number}", body="Wallaby").as_bytes())
+        return folder
+
+    def message_file_access(self, touched):
+        """Listings of Maildir message directories, and stats of files inside them."""
+        def inside(path):
+            return path.is_relative_to(self.profile) and {"cur", "new", "tmp"} & set(path.relative_to(self.profile).parts)
+        listed = [path for name, path in touched if name in ("scandir", "listdir") and inside(path)]
+        statted = [path for name, path in touched if name in ("stat", "lstat") and inside(path.parent)]
+        return listed, statted
 
     def test_maildir_freshness_check_does_not_list_message_files(self):
         folder = self.account / "Notes"
         for name in ("cur", "new", "tmp"):
             (folder / name).mkdir(parents=True)
         (folder / "cur" / "1").write_bytes(mail("note", subject="Note", body="Wallaby").as_bytes())
+        for number in range(2, 40):
+            (folder / "cur" / str(number)).write_bytes(mail(f"n{number}", body="Filler").as_bytes())
         self.refresh()
-        with patch.object(maildir, "snapshot", wraps=maildir.snapshot) as snapshot:
+        with self.recorded_file_access() as touched:
             unchanged = server.search_email("wallaby", semantic=False)
-        snapshot.assert_not_called()
+        self.assertTrue(touched)  # The recorder saw the discovery.
+        self.assertEqual(self.message_file_access(touched), ([], []))
         self.assertEqual(unchanged["count"], 1)
         (folder / "cur" / "2").write_bytes(mail("note2", subject="Note two", body="Wallaby quokka").as_bytes())
         self.touch(folder / "cur")
@@ -308,3 +382,244 @@ class FreshnessTests(MailFixture):
         snapshot.assert_called()
         self.assertEqual(changed["count"], 1)
         self.assertTrue(changed["freshness"]["current"])
+
+    def test_different_message_with_same_headers_at_the_anchor_falls_back_to_a_full_parse(self):
+        def automated(body):
+            return mail(None, subject="Nightly job", body=body, Date="Tue, 15 Dec 2026 02:00:00 +0000")
+        self.folder("INBOX", [mail("old", subject="Quarterly report", body="Wombat budget"), automated("Run one ok.")])
+        self.refresh()
+        self.folder("INBOX", [mail("old", subject="Quarterly report", body="Wombat budget"), automated("Run two ok."),
+                              mail("later", subject="Platypus invoice", body="Platypus payment due")])
+        self.touch(self.inbox)
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            self.search()
+        self.assertEqual(parsed.call_args.args, (self.inbox,))  # Not a tail pass.
+        bodies = [row["body"].strip() for row in self.inbox_rows() if row["subject"] == "Nightly job"]
+        self.assertEqual(bodies, ["Run two ok."])
+
+    def test_read_flag_toggled_on_the_newest_message_keeps_the_tail_path(self):
+        self.append(mail("flagged", subject="Flagged", body="Numbat", **{"X-Mozilla-Status": "0000"}))
+        self.refresh()
+        data = self.inbox.read_bytes()
+        self.inbox.write_bytes(data[:data.rindex(b"X-Mozilla-Status: 0000")] + b"X-Mozilla-Status: 0001"
+                               + data[data.rindex(b"X-Mozilla-Status: 0000") + 22:])
+        self.append(mail("after", subject="After", body="Bilby arrived"))
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            result = server.search_email("bilby", semantic=False)
+        self.assertEqual(len(parsed.call_args.args), 3)
+        self.assertEqual(result["count"], 1)
+
+    def test_same_size_rewrite_that_replaced_a_message_is_stale(self):
+        self.refresh()
+        size = self.inbox.stat().st_size
+        # Compaction dropped "old"; an appended message has the same serialized length.
+        self.folder("INBOX", [mail("new", subject="Platypus invoice", body="Platypus payment due",
+                                   Date="Tue, 15 Dec 2026 10:00:00 +0000"),
+                              mail("olx", subject="Quarterly report", body="Numbat budget",
+                                   **{"X-Mozilla-Status": "0000"})])
+        self.assertEqual(self.inbox.stat().st_size, size)
+        self.touch(self.inbox, 20)
+        result = server.search_email("numbat", semantic=False)
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["freshness"]["refreshed"], 1)
+
+    def test_search_time_refresh_never_drops_another_accounts_rows(self):
+        self.account = self.profile / "ImapMail" / "imap.example.test-2"
+        self.folder("Other", [mail("elsewhere", subject="Elsewhere", body="Cassowary")])
+        self.refresh()
+        self.append(mail("more", subject="More", body="Dingo"))
+        before = {row["id"] for row in self.rows() if "test-2" in row["folder"]}
+        shutil.move(self.account, self.root / "unmounted")  # The other store is unavailable.
+        self.assertEqual(server.search_email("dingo", semantic=False, account="account1")["count"], 1)
+        self.append(mail("again", subject="Again", body="Quoll"))
+        self.assertEqual(server.search_email("quoll", semantic=False)["count"], 1)
+        self.assertEqual({row["id"] for row in self.rows() if "test-2" in row["folder"]}, before)
+
+    def downgrade_to_version_3(self):
+        conn = sqlite3.connect(self.db)
+        for column in ("tail_size", "dir_mtime", "anchor_id", "anchor_offset", "anchor_length", "anchor_digest",
+                       "tail_base_size", "tail_base_mtime"):
+            conn.execute(f"ALTER TABLE folders DROP COLUMN {column}")
+        conn.execute("PRAGMA user_version=3")
+        conn.commit()
+        conn.close()
+
+    def test_unmigrated_index_held_by_another_writer_is_searched_without_waiting(self):
+        self.downgrade_to_version_3()
+        writer = sqlite3.connect(self.db)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            started = time.monotonic()
+            with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.5"}):
+                result = server.search_email("wombat", semantic=False)
+                page = server.search_page("wombat")
+            elapsed = time.monotonic() - started
+        finally:
+            writer.rollback()
+            writer.close()
+        self.assertEqual((result["count"], page["count"]), (2, 2))
+        self.assertEqual(result["freshness"]["stale"]["reason"], "index_busy")
+        self.assertEqual(page["freshness"]["stale"]["reason"], "index_busy")
+        self.assertLess(elapsed, 3)  # Each wait is bounded by the 0.5 s budget.
+        self.assertEqual(self.search()["count"], 1)  # Migrates and refreshes once free.
+
+    def test_full_parse_that_cannot_finish_is_left_for_a_full_refresh(self):
+        self.folder("INBOX", [mail("inserted", subject="Inserted", body="Kangaroo"),
+                              mail("old", subject="Quarterly report", body="Wombat budget"),
+                              mail("new", subject="Platypus invoice", body="Platypus payment due")])
+        self.touch(self.inbox)
+        with patch.object(index, "SEARCH_PARSE_BYTES_PER_SECOND", 1), \
+                patch.object(index, "_iter_messages") as parsed:
+            result = self.search()
+        parsed.assert_not_called()
+        self.assertEqual(result["freshness"]["stale"]["reason"], "needs_background_refresh")
+
+    def test_tail_scan_stops_at_the_deadline(self):
+        with open(self.inbox, "rb") as source, self.assertRaises(index._DeadlineReached):
+            index._toc_from(source, 0, 0, time.monotonic() - 1)
+
+    def test_attachment_text_of_mail_indexed_at_search_time_waits_for_a_full_refresh(self):
+        report = mail("report", subject="Report", body="See the attached report")
+        report.add_attachment("Zephyrlattice findings", subtype="plain", filename="findings.txt")
+        self.append(report)
+        result = server.search_email("report", semantic=False)
+        self.assertIn("attachments_pending", result["freshness"])
+        self.assertEqual(server.search_email("zephyrlattice", semantic=False)["count"], 0)
+        self.refresh()
+        self.assertEqual(server.search_email("zephyrlattice", semantic=False)["count"], 1)
+        # A later search-time full parse keeps the text already extracted.
+        data = self.inbox.read_bytes()
+        self.inbox.write_bytes(b"From MAILER-DAEMON Wed Dec 16 08:00:00 2026\n"
+                               + mail("first", body="Prepended").as_bytes() + b"\n" + data)
+        self.touch(self.inbox, 30)
+        found = server.search_email("zephyrlattice", semantic=False)
+        self.assertEqual(found["freshness"]["refreshed"], 1)
+        self.assertEqual(found["count"], 1)
+
+    def live_topup(self, connection, **kwargs):
+        def session(*, config):
+            self.sessions.append(config)
+            if config["account_id"] == "account2":
+                raise OSError("synthetic network failure")
+            return contextlib.nullcontext(connection)
+        self.sessions = []
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0"}), \
+                patch.object(live.imap, "session", side_effect=session):
+            return self.search(live_inbox=True, **kwargs)["live_inbox"]
+
+    def test_future_dated_mail_does_not_hide_todays_live_mail(self):
+        self.append(mail("future", subject="Future", body="Dated ahead", Date="Fri, 01 Jan 2100 00:00:00 +0000"))
+        self.refresh()
+        earlier = format_datetime(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=30))
+        inbox = self.live_topup(FakeIMAP({5: mail("today", subject="Platypus today", Date=earlier)}),
+                                account="account1")
+        self.assertEqual([row["subject"] for row in inbox["results"]], ["Platypus today"])
+
+    def test_live_deduplication_stays_within_the_account(self):
+        self.account = self.profile / "ImapMail" / "imap.example.test-2"
+        self.folder("Other", [mail("shared", subject="Shared", body="Copy")])
+        self.refresh()
+        inbox = self.live_topup(FakeIMAP({5: mail("shared", subject="Platypus shared",
+                                                  Date="Wed, 16 Dec 2026 08:00:00 +0000")}), account="account1")
+        self.assertEqual([row["subject"] for row in inbox["results"]], ["Platypus shared"])
+
+    def test_live_top_up_bounds_every_network_wait_by_its_budget(self):
+        class Socket:
+            def __init__(self):
+                self.timeouts = []
+
+            def settimeout(self, value):
+                self.timeouts.append(value)
+        connection = FakeIMAP({5: mail("late", subject="Platypus late", Date="Wed, 16 Dec 2026 08:00:00 +0000")})
+        connection.sock = Socket()
+        with patch.object(freshness, "LIVE_SECONDS", 2):
+            inbox = self.live_topup(connection)
+        self.assertEqual(inbox["accounts"][0]["count"], 1)
+        self.assertTrue(all(0 < config["timeout"] <= 2 for config in self.sessions))
+        self.assertTrue(connection.sock.timeouts)
+        self.assertTrue(all(0 < value <= 2 for value in connection.sock.timeouts))
+
+    def test_search_time_refresh_does_not_list_unrelated_maildir_messages(self):
+        self.make_maildir()
+        self.refresh()
+        self.append(mail("more", subject="More", body="Dingo"))
+        with self.recorded_file_access() as touched:
+            result = server.search_email("dingo", semantic=False)
+        self.assertEqual(result["freshness"]["refreshed"], 1)
+        self.assertEqual(self.message_file_access(touched), ([], []))
+
+    def test_cheap_tail_pass_runs_before_an_expensive_full_parse(self):
+        self.append(mail("big", subject="Big", body="Filler " * 4000))
+        self.refresh()
+        self.folder("Archive", [mail("inserted", subject="Inserted", body="Kangaroo"),
+                                mail("archived", subject="Archived", body="Wombat history")])
+        self.touch(self.account / "Archive")
+        self.append(mail("more", subject="More", body="Dingo"))
+        self.assertGreater(self.inbox.stat().st_size, (self.account / "Archive").stat().st_size)
+        original = index._iter_messages
+
+        def slow_full_parse(path, *tail, **options):
+            for message in original(path, *tail, **options):
+                if not tail:
+                    time.sleep(0.4)
+                yield message
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.3"}), \
+                patch.object(index, "_iter_messages", side_effect=slow_full_parse):
+            result = server.search_email("dingo", semantic=False)
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["freshness"]["stale"]["folders"], ["imap.example.test-1/Archive"])
+        self.assertEqual(freshness._interrupted, {})  # Archive never had the whole budget.
+
+    def test_interruption_memory_is_per_budget(self):
+        original = index._iter_messages
+
+        def slow(path, *tail, **options):
+            for message in original(path, *tail, **options):
+                time.sleep(0.2)
+                yield message
+        with patch.object(index, "_iter_messages", side_effect=slow) as parsed:
+            with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}):
+                self.search()
+                self.search()
+            self.assertEqual(parsed.call_count, 1)
+            with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.15"}):
+                self.search()
+            self.assertEqual(parsed.call_count, 2)
+        self.assertEqual({key[1] for key in freshness._interrupted}, {0.1, 0.15})
+
+    def test_no_schema_write_when_refresh_is_off_or_not_permitted(self):
+        self.downgrade_to_version_3()
+        for environment in ({"TB_SEARCH_REFRESH_SECONDS": "0"}, {"TB_MCP_TOOLS": "search_email"}):
+            with self.subTest(environment=environment), patch.dict(os.environ, environment):
+                self.assertEqual(self.search()["count"], 0)
+                conn = sqlite3.connect(self.db)
+                try:
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+                finally:
+                    conn.close()
+
+    def test_busy_index_during_maildir_stamp_update_is_reported_busy(self):
+        folder = self.make_maildir(count=3)
+        self.refresh()
+        self.touch(folder / "cur")  # Directory time changes, files do not.
+        writer = index.connect(self.db)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.2"}):
+                result = server.search_email("wallaby", semantic=False)
+        finally:
+            writer.rollback()
+            writer.close()
+        self.assertEqual(result["freshness"]["stale"]["reason"], "index_busy")
+
+    def test_mail_appended_while_refreshing_is_not_reported_stale(self):
+        real = index.reindex
+
+        def thunderbird_appends_first(*args, **kwargs):
+            self.append(mail("during", subject="During", body="Platypus again"))
+            return real(*args, **kwargs)
+        with patch.object(index, "reindex", side_effect=thunderbird_appends_first):
+            result = self.search()
+        self.assertEqual(result["count"], 2)
+        self.assertTrue(result["freshness"]["current"])
+        self.assertEqual(result["freshness"]["refreshed"], 1)
