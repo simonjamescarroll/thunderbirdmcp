@@ -48,9 +48,9 @@ TOOL_CAPABILITIES = {
     "provider_search": "read", "provider_labels": "read", "provider_update_labels": "mail-write",
     "save_draft_to_provider": "draft", "send_draft_via_provider": "send",
     "oauth_setup_guide": "read", "ocr_status": "read",
-    **dict.fromkeys(("list_calendars", "list_events", "get_event", "get_invitation"), "read"),
+    **dict.fromkeys(("list_calendars", "list_events", "get_event", "list_tasks", "get_invitation"), "read"),
     "draft_invitation_reply": "draft",
-    "create_event": "calendar-write",
+    **dict.fromkeys(("create_event", "update_event", "delete_event"), "calendar-write"),
 }
 
 
@@ -82,8 +82,8 @@ TOOLSETS = {
         "save_draft_to_provider", "send_draft_via_provider",
     }),
     "calendar": frozenset({
-        "list_calendars", "list_events", "get_event",
-        "get_invitation", "draft_invitation_reply", "create_event",
+        "list_calendars", "list_events", "get_event", "list_tasks",
+        "get_invitation", "draft_invitation_reply", "create_event", "update_event", "delete_event",
     }),
     "admin": frozenset({
         "list_identities", "authentication_evidence",

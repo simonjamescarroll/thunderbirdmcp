@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import email
 import email.policy
+import hashlib
 import http.server
 import io
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -25,13 +27,18 @@ PASSWORD = "s3cret-Pa55"
 COLLECTION = "/dav/user/Calendar/personal/"
 
 
+def etag_of(body: bytes) -> str:
+    return '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+
+
 class FakeCalDAV(http.server.ThreadingHTTPServer):
-    """Stores PUT bodies by path; tests override statuses, delays and readback text."""
+    """Stores PUT bodies by path and honours If-Match like RFC 9110; tests override statuses,
+    delays and readback text, and before(method) runs ahead of each request."""
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
         self.requests, self.resources, self.status, self.delay, self.readback = [], {}, {}, 0, None
-        self.location = None
+        self.location = self.before = self.report_hrefs = None
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def handle_error(self, request, client_address):
@@ -46,10 +53,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def _answer(self, status: int, body: bytes = b""):
+    def _answer(self, status: int, body: bytes = b"", etag: str | None = None):
         self.send_response(status)
         if self.server.location and 300 <= status < 400:
             self.send_header("Location", self.server.location)
+        if etag:
+            self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -61,18 +70,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                      "body": body})
         if self.server.delay:
             time.sleep(self.server.delay)
+        if self.server.before:
+            self.server.before(self.command)
         status = self.server.status.get(self.command)
         if status is not None:
             return self._answer(status, b"server detail " + PASSWORD.encode())
+        stored = self.server.resources.get(self.path)
+        match = self.headers.get("If-Match")
+        if match is not None and (stored is None or match != etag_of(stored)):
+            return self._answer(412)
+        if self.command == "REPORT":
+            uid = re.search(rb"<C:text-match[^>]*>([^<]*)<", body)[1].decode()
+            hrefs = self.server.report_hrefs if self.server.report_hrefs is not None else [
+                path for path, item in self.server.resources.items()
+                if path.startswith(self.path) and uid in item.decode()]
+            answer = "".join(f"<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:getetag>x</D:getetag>"
+                             "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                             for href in hrefs)
+            return self._answer(207, f'<D:multistatus xmlns:D="DAV:">{answer}</D:multistatus>'.encode())
+        if self.command == "DELETE":
+            return self._answer(204 if self.server.resources.pop(self.path, None) is not None else 404)
         if self.command == "PUT":
-            existed = self.path in self.server.resources
             self.server.resources[self.path] = body
-            return self._answer(204 if existed else 201)
-        if self.path in self.server.resources:
-            return self._answer(200, self.server.readback or self.server.resources[self.path])
+            return self._answer(201 if stored is None else 204, etag=etag_of(body))
+        if stored is not None:
+            return self._answer(200, self.server.readback or stored, etag_of(stored))
         return self._answer(404)
 
-    do_GET = do_PUT = _handle
+    do_GET = do_PUT = do_DELETE = do_REPORT = _handle
 
 
 def caldav_prefs(origin: str) -> dict:
@@ -108,7 +133,7 @@ EVENT = {"calendar_id": "cal-dav", "title": "Planning", "start": "2026-12-01T10:
          "attendees": ["Ann Example <ann@example.test>", "bob@example.test"]}
 
 
-class CalDAVTests(unittest.TestCase):
+class FakeServerCase(unittest.TestCase):
     def setUp(self):
         self.server = FakeCalDAV()
         self.addCleanup(self.server.server_close)
@@ -116,7 +141,10 @@ class CalDAVTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        # An empty synthetic profile: the write tools look for Thunderbird's cached item paths there.
+        (self.root / "profile").mkdir()
         environment = patch.dict(os.environ, {"TB_OUTBOX_DB": str(self.root / "outbox.sqlite"),
+                                              "TB_PROFILE": str(self.root / "profile"),
                                               "TB_ACCOUNT_ACCOUNT1_NETWORK_TIMEOUT": "2"}, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
@@ -135,6 +163,8 @@ class CalDAVTests(unittest.TestCase):
         self.addCleanup(smtp.stop)
         caldav.store_password("cal-dav", PASSWORD)
 
+
+class CalDAVTests(FakeServerCase):
     def confirm(self, preview, **changes):
         return server.create_event(**{**EVENT, **changes, "uid": preview["uid"], "confirm": True})
 
@@ -613,6 +643,241 @@ class CalDAVTests(unittest.TestCase):
                      ["password-set", "--protocol", "caldav", "--calendar", "cal-ro"]):
             with self.subTest(argv=argv), patch.object(sys, "stdin", io.StringIO("x\n")), self.assertRaises(ValueError):
                 cli.dispatch(cli.parser().parse_args([*argv, "--stdin"]))
+
+
+UID1 = "ev-1@example.test"
+EVENT_PATH = COLLECTION + "server-name.ics"
+BERLIN_ZONE = ("BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nX-LIC-LOCATION:Europe/Berlin\r\n"
+               "BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nTZNAME:CEST\r\n"
+               "DTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n"
+               "BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\n"
+               "DTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n"
+               "END:VTIMEZONE\r\n")
+ALARM = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n"
+STORED = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//Server//EN\r\n" + BERLIN_ZONE +
+          "BEGIN:VEVENT\r\nUID:" + UID1 + "\r\nDTSTAMP:20261101T080000Z\r\nSEQUENCE:2\r\n"
+          "DTSTART;TZID=Europe/Berlin:20261201T100000\r\nDTEND;TZID=Europe/Berlin:20261201T110000\r\n"
+          "SUMMARY:Planning\r\nLOCATION:Room 1\r\nX-VENDOR-FLAG;X-PARAM=keep:some value\r\n" + ALARM +
+          "END:VEVENT\r\nEND:VCALENDAR\r\n")
+PEOPLE = STORED.replace("SUMMARY:Planning\r\n", "SUMMARY:Planning\r\nORGANIZER:mailto:work@example.test\r\n"
+                        "ATTENDEE;PARTSTAT=ACCEPTED:mailto:work@example.test\r\n"
+                        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:ann@example.test\r\n")
+SERIES = STORED.replace("SUMMARY:Planning\r\n", "RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Planning\r\n").replace(
+    "END:VCALENDAR", "BEGIN:VEVENT\r\nUID:" + UID1 + "\r\nRECURRENCE-ID;TZID=Europe/Berlin:20261208T100000\r\n"
+    "DTSTAMP:20261101T080000Z\r\nDTSTART;TZID=Europe/Berlin:20261208T120000\r\n"
+    "DTEND;TZID=Europe/Berlin:20261208T130000\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR")
+
+
+class EventChangeTests(FakeServerCase):
+    """update_event and delete_event against the loopback fake; nothing reaches a real server."""
+
+    def setUp(self):
+        super().setUp()
+        self.server.resources[EVENT_PATH] = STORED.encode()
+
+    def update(self, **arguments):
+        return server.update_event(**{"calendar_id": "cal-dav", "event_id": UID1, **arguments})
+
+    def delete(self, **arguments):
+        return server.delete_event(**{"calendar_id": "cal-dav", "event_id": UID1, **arguments})
+
+    def methods(self):
+        return [request["method"] for request in self.server.requests]
+
+    def writes(self):
+        return [request for request in self.server.requests if request["method"] in ("PUT", "DELETE")]
+
+    def cache_metadata(self, value):
+        from test_calendars import write_store
+        (self.root / "profile" / "calendar-data").mkdir(exist_ok=True)
+        write_store(self.root / "profile" / "calendar-data" / "cache.sqlite", metadata=[("cal-dav", UID1, value)])
+
+    def test_previews_read_but_never_write(self):
+        preview = self.update(title="Review")
+        self.assertEqual((preview["status"], preview["written"]), ("preview", False))
+        self.assertRegex(preview["digest"], r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}$")
+        self.assertEqual(preview["current"]["title"], "Planning")
+        self.assertEqual(preview["href"], EVENT_PATH)
+        removal = self.delete()
+        self.assertEqual((removal["status"], removal["event"]["title"]), ("preview", "Planning"))
+        self.assertEqual(self.methods(), ["REPORT", "GET", "REPORT", "GET"])
+        self.assertEqual(self.server.resources, {EVENT_PATH: STORED.encode()})
+        self.assertClean(json.dumps([preview, removal]))
+
+    def assertClean(self, text):
+        self.assertNotIn(PASSWORD, text)
+
+    def test_edit_changes_only_the_requested_properties(self):
+        arguments = {"title": "Review; v2", "start": "2026-12-02T09:00", "end": "2026-12-02T10:30", "location": ""}
+        preview = self.update(**arguments)
+        self.server.requests.clear()
+        result = self.update(**arguments, digest=preview["digest"], confirm=True)
+        self.assertEqual((result["status"], result["written"]), ("updated", True))
+        [put] = self.writes()
+        self.assertEqual((put["method"], put["path"]), ("PUT", EVENT_PATH))
+        self.assertEqual(put["headers"]["If-Match"], etag_of(STORED.encode()))
+        self.assertEqual(put["body"], preview["icalendar"].encode())
+        self.assertTrue(all(len(line.encode()) <= 75 for line in preview["icalendar"].split("\r\n")))
+        text, stamp = unfold(put["body"].decode()), preview["digest"][:16]
+        for kept in ("PRODID:-//Example//Server//EN\r\n", BERLIN_ZONE, ALARM, f"UID:{UID1}\r\n",
+                     "X-VENDOR-FLAG;X-PARAM=keep:some value\r\n"):
+            self.assertIn(kept, text)
+        for changed in ("SUMMARY:Review\\; v2\r\n", "DTSTART:20261202T080000Z\r\n", "DTEND:20261202T093000Z\r\n",
+                        "SEQUENCE:3\r\n", f"DTSTAMP:{stamp}\r\n", f"LAST-MODIFIED:{stamp}\r\n"):
+            self.assertIn(changed, text)
+        for gone in ("\r\nLOCATION", "SEQUENCE:2", "20261101T080000Z", "TZID=Europe/Berlin:2026"):
+            self.assertNotIn(gone, text)
+        self.assertEqual(self.server.resources[EVENT_PATH], put["body"])
+        self.assertTrue(result["notification_delivery"].startswith("No other people"))
+
+    def test_digest_must_match_the_previewed_arguments(self):
+        preview = self.update(title="Review")
+        forged = preview["digest"][:17] + "0" * 32
+        for arguments in ({"title": "Other"}, {"title": "Review", "location": "Room 2"},
+                          {"title": "Review", "digest": forged}, {"title": "Review", "digest": None}):
+            with self.subTest(arguments=arguments), self.assertRaisesRegex(ValueError, "digest"):
+                self.update(**{"digest": preview["digest"], **arguments, "confirm": True})
+        with self.assertRaisesRegex(ValueError, "digest"):
+            self.delete(digest=preview["digest"], confirm=True)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.server.resources[EVENT_PATH], STORED.encode())
+
+    def test_change_on_the_server_after_the_preview_is_refused(self):
+        preview = self.update(title="Review")
+        changed = STORED.replace("Room 1", "Room 9").encode()
+        self.server.resources[EVENT_PATH] = changed
+        with self.assertRaisesRegex(ValueError, "changed on the server"):
+            self.update(title="Review", digest=preview["digest"], confirm=True)
+        self.assertEqual((self.writes(), self.server.resources[EVENT_PATH]), ([], changed))
+
+    def test_concurrent_change_is_a_412_conflict_and_nothing_is_overwritten(self):
+        concurrent = STORED.replace("Room 1", "Room 9").encode()
+
+        def race(method):
+            if method in ("PUT", "DELETE"):
+                self.server.resources[EVENT_PATH] = concurrent
+        for call in (lambda **extra: self.update(title="Review", **extra), self.delete):
+            with self.subTest(call=call):
+                self.server.resources[EVENT_PATH], self.server.before = STORED.encode(), None
+                preview = call()
+                self.server.before = race
+                result = call(digest=preview["digest"], confirm=True)
+                self.assertEqual((result["status"], result["written"]), ("conflict", False))
+                self.assertIn("nothing was overwritten", result["note"])
+                self.assertEqual(self.server.resources[EVENT_PATH], concurrent)
+                self.assertEqual(self.writes()[-1]["headers"]["If-Match"], etag_of(STORED.encode()))
+
+    def test_event_missing_on_the_server_is_reported(self):
+        self.server.resources.clear()
+        for call in (lambda: self.update(title="Review"), self.delete):
+            with self.subTest(call=call), self.assertRaisesRegex(LookupError, "not found on the calendar server"):
+                call()
+        self.assertEqual(self.methods(), ["REPORT", "REPORT"])
+        # Search results outside the collection or on another origin are never requested.
+        self.server.resources[EVENT_PATH] = STORED.encode()
+        self.server.report_hrefs = ["/dav/user/Calendar/other/x.ics", COLLECTION + "../../x.ics",
+                                    "http://evil.test" + EVENT_PATH]
+        self.server.requests.clear()
+        with self.assertRaises(LookupError):
+            self.delete()
+        self.assertEqual(self.methods(), ["REPORT"])
+
+    def test_thunderbird_cached_href_is_used_and_a_stale_one_falls_back_to_search(self):
+        self.cache_metadata(f'"old-etag"\x1a{EVENT_PATH}\x1afalse')
+        preview = self.update(title="Review")
+        self.assertEqual(self.methods(), ["GET"])
+        self.assertFalse(preview["thunderbird_copy_current"])
+        for path in (COLLECTION + "moved away.ics", "/dav/user/Calendar/other/x.ics"):
+            with self.subTest(path=path):
+                self.cache_metadata(f'{etag_of(STORED.encode())}\x1a{path}\x1afalse')
+                self.server.requests.clear()
+                self.assertEqual(self.delete()["href"], EVENT_PATH)
+                expected = ["GET", "REPORT", "GET"] if "moved" in path else ["REPORT", "GET"]
+                self.assertEqual(self.methods(), expected)
+        self.assertEqual(self.server.requests[0]["path"], COLLECTION)
+        self.cache_metadata(f'{etag_of(STORED.encode())}\x1a{COLLECTION}moved away.ics\x1afalse')
+        self.server.requests.clear()
+        self.delete()
+        self.assertEqual(self.server.requests[0]["path"], COLLECTION + "moved%20away.ics")
+
+    def test_recurring_events_can_only_be_deleted_as_a_whole_series(self):
+        self.server.resources[EVENT_PATH] = SERIES.encode()
+        with self.assertRaisesRegex(ValueError, "recurs"):
+            self.update(title="Review")
+        self.server.requests.clear()
+        for call in (lambda: self.update(title="Review", recurrence_id="2026-12-08T09:00:00+00:00"),
+                     lambda: self.delete(recurrence_id="2026-12-08T09:00:00+00:00")):
+            with self.subTest(call=call), self.assertRaisesRegex(ValueError, "single occurrence"):
+                call()
+        self.assertEqual(self.server.requests, [])
+        preview = self.delete()
+        self.assertIn("whole recurring series, including 1 modified", preview["series"])
+        self.assertTrue(preview["event"]["recurring"])
+        result = self.delete(digest=preview["digest"], confirm=True)
+        self.assertEqual((result["status"], result["written"]), ("deleted", True))
+        [removal] = self.writes()
+        self.assertEqual((removal["path"], removal["headers"]["If-Match"]), (EVENT_PATH, etag_of(SERIES.encode())))
+        self.assertEqual(self.server.resources, {})
+
+    def test_events_with_other_people_need_a_permitted_send_tool(self):
+        self.server.resources[EVENT_PATH] = PEOPLE.encode()
+        with patch.dict(os.environ, {"TB_MCP_TOOLS": "update_event,delete_event"}):
+            for call in (lambda: self.update(title="Review"), self.delete):
+                with self.subTest(call=call), self.assertRaisesRegex(policy.PolicyError, "send_draft"):
+                    call()
+        self.assertEqual(self.writes(), [])
+        with patch.dict(os.environ, {"TB_MCP_TOOLS": "update_event,delete_event,send_draft"}):
+            preview = self.update(title="Review")
+            self.assertIn("ann@example.test", preview["warning"])
+            self.assertNotIn("work@example.test", preview["warning"])
+            result = self.update(title="Review", digest=preview["digest"], confirm=True)
+        self.assertEqual(result["status"], "updated")
+        self.assertTrue(result["notification_delivery"].startswith("Unknown"))
+        self.assertIn("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:ann@example.test", unfold(self.writes()[0]["body"].decode()))
+        with self.assertRaisesRegex(ValueError, "attendee list"):
+            self.update(attendees=["eve@example.test"])
+
+    def test_profiles_without_calendar_write_cannot_change_events(self):
+        for environment, message in (({"TB_MCP_PROFILE": "read-only"}, "does not permit calendar-write"),
+                                     ({"TB_MCP_PROFILE": "draft-only"}, "does not permit calendar-write"),
+                                     ({"TB_MCP_TOOLS": "create_event,send_draft"}, "TB_MCP_TOOLS"),
+                                     ({"TB_MCP_ACCOUNTS": "account2"}, "permitted, resolved account")):
+            for call in (lambda: self.update(title="Review"), self.delete):
+                with self.subTest(environment=environment, call=call), patch.dict(os.environ, environment), \
+                        self.assertRaisesRegex(policy.PolicyError, message):
+                    call()
+        self.assertEqual(self.server.requests, [])
+
+    def test_write_tools_live_only_in_the_calendar_toolset(self):
+        import asyncio
+        for name in ("update_event", "delete_event"):
+            self.assertEqual(policy.TOOL_CAPABILITIES[name], "calendar-write")
+            self.assertIn(name, policy.TOOLSETS["calendar"])
+            self.assertNotIn(name, policy.TOOLSETS["core"])
+        with patch.dict(os.environ, {"TB_MCP_PROFILE": "full", "TB_MCP_TOOLSETS": "core,calendar"}):
+            tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
+        self.assertTrue(tools["delete_event"].annotations.destructiveHint)
+        self.assertNotIn("url", tools["update_event"].inputSchema["properties"])
+        with patch.dict(os.environ, {"TB_MCP_PROFILE": "full", "TB_MCP_TOOLSETS": "core"}):
+            self.assertFalse({"update_event", "delete_event", "list_tasks"}
+                             & {tool.name for tool in asyncio.run(server.mcp.list_tools())})
+
+    def test_failures_are_clean_and_need_the_stored_credential(self):
+        self.secrets.clear()
+        with self.assertRaisesRegex(RuntimeError, "tbmail password-set --protocol caldav --calendar cal-dav"):
+            self.update(title="Review")
+        self.assertEqual(self.server.requests, [])
+        caldav.store_password("cal-dav", PASSWORD)
+        preview = self.update(title="Review")
+        for method, status, expected in (("PUT", 500, "probably not made"), ("PUT", 403, "HTTP 403"),
+                                         ("GET", 401, "rejected the stored credentials")):
+            with self.subTest(method=method, status=status):
+                self.server.status = {method: status}
+                with self.assertRaises(caldav.CalDAVError) as raised:
+                    self.update(title="Review", digest=preview["digest"], confirm=True)
+                self.assertIn(expected, str(raised.exception))
+                self.assertClean(str(raised.exception))
+        self.assertEqual(self.server.resources[EVENT_PATH], STORED.encode())
 
 
 class CalDAVProtocolTests(unittest.IsolatedAsyncioTestCase):
