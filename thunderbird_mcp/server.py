@@ -952,12 +952,14 @@ def update_event(calendar_id: str, event_id: str, title: str | None = None, star
 
     Two steps: without confirm nothing is written; the result shows the change,
     the exact new iCalendar text and a digest. Only after the user approves,
-    call again with the same arguments, that digest and confirm=true. Omitted
+    call again with the same arguments, that digest and confirm=true within
+    15 minutes. Omitted
     fields stay as they are; "" clears location or description. Give start
     and end together, as in create_event. Everything else on the server's copy
     is kept. The write is conditional: if the event changed meanwhile, the
     result is a conflict and nothing is overwritten. Recurring events,
-    occurrences and attendee changes are refused. With other people on the
+    occurrences, attendee changes and invitations organized by someone else
+    are refused. With other people on the
     event the server may email them, so send_draft must also be permitted.
     """
     from . import caldav
@@ -973,10 +975,11 @@ def delete_event(calendar_id: str, event_id: str, recurrence_id: str | None = No
 
     Two steps: without confirm nothing is deleted; the result shows the event
     and a digest. Only after the user approves, call again with that digest
-    and confirm=true. The deletion is conditional: if the event changed
-    meanwhile, the result is a conflict and nothing is deleted. Deleting a
-    single occurrence is refused. With other people on the event the server
-    may email them a cancellation, so send_draft must also be permitted.
+    and confirm=true within 15 minutes. The deletion carries If-Match; whether
+    a change made meanwhile is caught depends on the server honouring it.
+    Deleting a single occurrence is refused. With other people on the event
+    the server may email them a cancellation (or the organizer a decline), so
+    send_draft must also be permitted.
     """
     from . import caldav
     return caldav.delete_event(calendar_id, event_id, recurrence_id=recurrence_id, digest=digest,

@@ -18,14 +18,22 @@
   Thunderbird's cached path or a UID search) and write with `If-Match`, so a
   concurrent change is reported as a conflict instead of overwritten. Edits keep
   every property, alarm and timezone they do not change. Events involving other
-  people also need `send_draft` to be permitted. Editing recurring events,
-  single occurrences and attendee lists is refused. Capability
-  `calendar-write`, `calendar` toolset.
+  people (any address other than the calendar's own identity) also need
+  `send_draft` to be permitted. Editing recurring events, single occurrences,
+  attendee lists and invitations organized by someone else is refused. Their
+  digests expire after 15 minutes. On servers that ignore `If-Match` on
+  DELETE, such as SOGo, a deletion is not protected against a concurrent
+  change, and the result says so. Capability `calendar-write`, `calendar`
+  toolset.
 
 ### Changed
 
 - Event edits and deletions and task reads no longer need the native companion;
   task changes still do.
+- `create_event` limits the description to what fits one iCalendar line after
+  escaping (16,372 characters, counting newlines, commas, semicolons and
+  backslashes twice) instead of 20,000, so every event it writes can be read
+  back, edited and deleted.
 
 ## 0.6.0 — 2026-12-14
 

@@ -6,6 +6,7 @@ import base64
 import email
 import email.policy
 import hashlib
+import html
 import http.server
 import io
 import json
@@ -20,7 +21,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import caldav, cli, outgoing, policy, server
+from thunderbird_mcp import caldav, cli, ics, outgoing, policy, server
 from test_accounts import account_prefs
 
 PASSWORD = "s3cret-Pa55"
@@ -38,7 +39,8 @@ class FakeCalDAV(http.server.ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
         self.requests, self.resources, self.status, self.delay, self.readback = [], {}, {}, 0, None
-        self.location = self.before = self.report_hrefs = None
+        self.location = self.before = self.report_hrefs = self.report_body = None
+        self.ignore_if_match = set()  # Methods for which If-Match is ignored, as SOGo does on DELETE.
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def handle_error(self, request, client_address):
@@ -77,13 +79,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._answer(status, b"server detail " + PASSWORD.encode())
         stored = self.server.resources.get(self.path)
         match = self.headers.get("If-Match")
-        if match is not None and (stored is None or match != etag_of(stored)):
+        if match is not None and self.command not in self.server.ignore_if_match \
+                and (stored is None or match != etag_of(stored)):
             return self._answer(412)
         if self.command == "REPORT":
-            uid = re.search(rb"<C:text-match[^>]*>([^<]*)<", body)[1].decode()
+            if self.server.report_body is not None:
+                return self._answer(207, self.server.report_body)
+            uid = html.unescape(re.search(rb"<C:text-match[^>]*>([^<]*)<", body)[1].decode())
             hrefs = self.server.report_hrefs if self.server.report_hrefs is not None else [
                 path for path, item in self.server.resources.items()
-                if path.startswith(self.path) and uid in item.decode()]
+                if path.startswith(self.path) and uid in ics.unescape_text(item.decode())]
             answer = "".join(f"<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:getetag>x</D:getetag>"
                              "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
                              for href in hrefs)
@@ -668,7 +673,7 @@ SERIES = STORED.replace("SUMMARY:Planning\r\n", "RRULE:FREQ=WEEKLY;COUNT=4\r\nSU
     "DTEND;TZID=Europe/Berlin:20261208T130000\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR")
 
 
-class EventChangeTests(FakeServerCase):
+class EventCase(FakeServerCase):
     """update_event and delete_event against the loopback fake; nothing reaches a real server."""
 
     def setUp(self):
@@ -692,6 +697,12 @@ class EventChangeTests(FakeServerCase):
         (self.root / "profile" / "calendar-data").mkdir(exist_ok=True)
         write_store(self.root / "profile" / "calendar-data" / "cache.sqlite", metadata=[("cal-dav", UID1, value)])
 
+    def assertClean(self, text):
+        self.assertNotIn(PASSWORD, text)
+
+
+class EventChangeTests(EventCase):
+
     def test_previews_read_but_never_write(self):
         preview = self.update(title="Review")
         self.assertEqual((preview["status"], preview["written"]), ("preview", False))
@@ -703,9 +714,6 @@ class EventChangeTests(FakeServerCase):
         self.assertEqual(self.methods(), ["REPORT", "GET", "REPORT", "GET"])
         self.assertEqual(self.server.resources, {EVENT_PATH: STORED.encode()})
         self.assertClean(json.dumps([preview, removal]))
-
-    def assertClean(self, text):
-        self.assertNotIn(PASSWORD, text)
 
     def test_edit_changes_only_the_requested_properties(self):
         arguments = {"title": "Review; v2", "start": "2026-12-02T09:00", "end": "2026-12-02T10:30", "location": ""}
@@ -878,6 +886,112 @@ class EventChangeTests(FakeServerCase):
                 self.assertIn(expected, str(raised.exception))
                 self.assertClean(str(raised.exception))
         self.assertEqual(self.server.resources[EVENT_PATH], STORED.encode())
+
+
+class ReviewRegressionTests(EventCase):
+    """Regressions for review findings on update_event and delete_event."""
+
+    def put_event(self, text, path=EVENT_PATH):
+        self.server.resources[path] = text.encode()
+        return text.encode()
+
+    def test_uids_are_compared_unescaped_and_exactly(self):
+        # Thunderbird's item ID is the UID's TEXT value (ical.js), which list_events returns.
+        wrong, right = COLLECTION + "a.ics", COLLECTION + "b.ics"
+        cases = ((r"a\,b", r"UID:a\,b", r"UID:a\\\,b"), ("a,b", r"UID:a\\\,b", r"UID:a\,b"),
+                 ("x;Y", r"UID:x\;y", r"UID:x\;Y"), (r"p\q", r"UID:p\q", r"UID:p\\q"))
+        for event_id, decoy, target in cases:
+            with self.subTest(event_id=event_id):
+                self.server.resources = {wrong: STORED.replace(f"UID:{UID1}", decoy).encode(),
+                                         right: STORED.replace(f"UID:{UID1}", target).encode()}
+                self.server.report_hrefs = [wrong, right]
+                self.assertEqual(self.delete(event_id=event_id)["href"], right)
+        self.server.report_hrefs = [wrong]
+        with self.assertRaisesRegex(LookupError, "not found"):
+            self.delete(event_id="x;y")
+
+    def test_another_of_the_users_addresses_counts_as_another_person(self):
+        self.put_event(STORED.replace("SUMMARY:Planning\r\n", "SUMMARY:Planning\r\nORGANIZER:mailto:work@example.test\r\n"
+                                      "ATTENDEE:mailto:personal@example.test\r\n"))
+        with patch.dict(os.environ, {"TB_MCP_TOOLS": "update_event,delete_event"}):
+            for call in (lambda: self.update(title="Review"), self.delete):
+                with self.subTest(call=call), self.assertRaisesRegex(policy.PolicyError, "send_draft"):
+                    call()
+        preview = self.update(title="Review")
+        self.assertIn("personal@example.test", preview["warning"])
+        self.assertNotIn("work@example.test", preview["warning"])
+
+    def test_invitations_organized_by_someone_else_cannot_be_edited(self):
+        invitation = self.put_event(STORED.replace("SUMMARY:Planning\r\n", "SUMMARY:Planning\r\n"
+                                                   "ORGANIZER:mailto:boss@example.test\r\n"
+                                                   "ATTENDEE;PARTSTAT=ACCEPTED:mailto:work@example.test\r\n"))
+        with self.assertRaisesRegex(ValueError, "organized by boss@example.test"):
+            self.update(title="Review")
+        preview = self.delete()
+        self.assertIn("decline", preview["warning"])
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.server.resources[EVENT_PATH], invitation)
+        with patch.dict(os.environ, {"TB_MCP_TOOLS": "delete_event"}), \
+                self.assertRaisesRegex(policy.PolicyError, "send_draft"):
+            self.delete()
+
+    def test_change_digests_expire_after_15_minutes(self):
+        for call in (lambda **extra: self.update(title="Review", **extra), self.delete):
+            with self.subTest(call=call):
+                preview = call()
+                self.assertEqual(preview["digest_expires_minutes"], 15)
+                issued = caldav.dt.datetime.strptime(preview["digest"][:16], "%Y%m%dT%H%M%SZ").replace(
+                    tzinfo=caldav.dt.timezone.utc)
+                with patch.object(caldav, "_now", return_value=issued + caldav.dt.timedelta(minutes=16)), \
+                        self.assertRaisesRegex(ValueError, "more than 15 minutes old"):
+                    call(digest=preview["digest"], confirm=True)
+                self.assertEqual(self.writes(), [])
+                with patch.object(caldav, "_now", return_value=issued + caldav.dt.timedelta(minutes=14)):
+                    self.assertTrue(call(digest=preview["digest"], confirm=True)["written"])
+                self.server.resources[EVENT_PATH] = STORED.encode()
+                self.server.requests.clear()
+
+    def test_entity_expanding_search_answers_are_refused(self):
+        self.server.resources.clear()
+        self.server.report_body = (b'<?xml version="1.0"?><!DOCTYPE m [<!ENTITY a "aaaaaaaaaa">'
+                                   b'<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+                                   b'<D:multistatus xmlns:D="DAV:"><D:response><D:href>&b;</D:href>'
+                                   b'</D:response></D:multistatus>')
+        with self.assertRaisesRegex(caldav.CalDAVError, "search answer could not be read; nothing was changed"):
+            self.delete()
+        self.assertEqual(self.methods(), ["REPORT"])
+
+    def test_the_longest_description_create_event_writes_can_be_edited_and_deleted(self):
+        longest, too_long = "," * (caldav.MAX_DESCRIPTION // 2), "," * (caldav.MAX_DESCRIPTION // 2 + 1)
+        request = {**EVENT, "attendees": None, "description": longest}
+        preview = server.create_event(**request)
+        self.assertEqual(server.create_event(**request, uid=preview["uid"], confirm=True)["status"], "created")
+        uid = preview["uid"]
+        for description in (longest, "edited"):
+            edit = self.update(event_id=uid, description=description)
+            self.assertEqual(self.update(event_id=uid, description=description, digest=edit["digest"],
+                                         confirm=True)["status"], "updated")
+        removal = self.delete(event_id=uid)
+        self.assertEqual(self.delete(event_id=uid, digest=removal["digest"], confirm=True)["status"], "deleted")
+        for call in (lambda: server.create_event(**{**request, "description": too_long}),
+                     lambda: self.update(description=too_long)):
+            with self.subTest(call=call), self.assertRaisesRegex(ValueError, "too long once escaped"):
+                call()
+        self.put_event(STORED.replace("Room 1", "R" * ics.MAX_LINE_CHARS))
+        with self.assertRaisesRegex(caldav.CalDAVError, r"cannot be parsed \(iCalendar line exceeds the length limit\)"):
+            self.delete()
+
+    def test_delete_result_does_not_claim_protection_the_server_may_not_give(self):
+        self.server.ignore_if_match = {"DELETE"}
+        preview = self.delete()
+        self.assertIn("depends on the server honouring If-Match", preview["note"])
+        self.server.before = lambda method: method == "DELETE" and self.server.resources.__setitem__(
+            EVENT_PATH, STORED.replace("Room 1", "Room 9").encode())
+        result = self.delete(digest=preview["digest"], confirm=True)
+        # The client cannot tell a server that ignored If-Match; the result must not claim otherwise.
+        self.assertEqual(result["status"], "deleted")
+        self.assertIn("depends on the server honouring If-Match", result["note"])
+        self.assertEqual(self.writes()[-1]["headers"]["If-Match"], etag_of(STORED.encode()))
 
 
 class CalDAVProtocolTests(unittest.IsolatedAsyncioTestCase):

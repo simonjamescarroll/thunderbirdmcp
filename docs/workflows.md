@@ -444,7 +444,10 @@ current values, the change (for an edit, the exact new iCalendar text) and a
 `digest`: the DTSTAMP plus a SHA-256 digest of the calendar, the resource path,
 its ETag and the new text. A confirm rereads the event and is refused unless
 the digest matches, so it fails if the arguments differ or the event changed
-on the server since the preview. Digests expire after 24 hours.
+on the server since the preview. These digests expire 15 minutes after the
+preview (a `create_event` uid lives 24 hours) and are not consumed, so the
+short life is what limits a replayed confirm. The event is matched by its
+unescaped UID, exactly as Thunderbird stores it and `list_events` returns it.
 
 The event is found by the path Thunderbird recorded in its offline cache
 (`cal_metadata` in `cache.sqlite`, written by Thunderbird's CalDAV provider at
@@ -463,19 +466,28 @@ unknown and `X-` properties, parameters, alarms, attendees and VTIMEZONEs.
 Changed times are written in UTC, as `create_event` writes them, so the edited
 event no longer names its original timezone. Editing a recurring series or an
 occurrence, deleting one occurrence (`recurrence_id`) and changing attendees
-are refused.
+are refused, as is editing an event whose ORGANIZER is someone else: only the
+organizer may revise an event and its SEQUENCE (RFC 5546). The description
+limit counts escaping, so it matches what the parser reads back: whatever
+`create_event` writes can be edited and deleted.
 
-When an event names people other than the user (any ORGANIZER or ATTENDEE not
-among the user's identities), editing or deleting it may make the server email
-them an update or cancellation, so both tools then also need `send_draft` to be
-permitted, as `create_event` does for attendees. Delivery is reported as unknown
-unless the server stores a `SCHEDULE-STATUS`.
+The user is the address `create_event` would organize with: the calendar's
+own identity, or the selected account's identity for a calendar without one.
+Every other ORGANIZER or ATTENDEE address, including the user's other
+addresses, counts as another person. Editing or deleting an event with other
+people may make the server email them an update or cancellation, and deleting
+an invitation can send its organizer a decline, so both tools then also need
+`send_draft` to be permitted, as `create_event` does for attendees. Delivery
+is reported as unknown unless the server stores a `SCHEDULE-STATUS`.
 
 SOGo's source (checked, not exercised) answers a PUT whose `If-Match` does not
 match its current ETag with `412`, although its save does not re-check the
 version atomically; its DELETE does not evaluate `If-Match` at all, so on SOGo
-only the GET just before the delete guards against a concurrent change. No edit
-or deletion has been made against a real server.
+only the GET just before the delete guards against a concurrent change. The
+client cannot tell whether a server honoured `If-Match`, so `delete_event`'s
+results say that this protection depends on the server. The REPORT answer is
+parsed with `defusedxml`, which refuses entity declarations. No edit or
+deletion has been made against a real server.
 
 ## Native desktop integration
 

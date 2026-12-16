@@ -53,13 +53,18 @@ KEYRING_SERVICE = "thunderbird-mcp"
 MAX_RESPONSE = 1024 * 1024
 MAX_ATTENDEES = 100
 MAX_TITLE = 500
-MAX_DESCRIPTION = 20_000
+# The escaped DESCRIPTION line must stay within the parser's line limit, so that
+# anything written here can be read back, edited and deleted.
+MAX_DESCRIPTION = ics.MAX_LINE_CHARS - len("DESCRIPTION:")
 _UID = re.compile(r"([0-9]{8}T[0-9]{6}Z)-([0-9a-f]{32})")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # Extended ISO 8601 only: no week dates, basic format or fractional seconds.
 _DATE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(Z|z|[+-][0-9]{2}:[0-9]{2})?")
 YEARS = (1900, 9998)
 UID_LIFETIME = dt.timedelta(hours=24)
+# Edit and delete digests are not consumed; a short life limits replays, e.g. of a
+# deletion after the same bytes were restored at the same path.
+CHANGE_LIFETIME = dt.timedelta(minutes=15)
 UID_CLOCK_SKEW = dt.timedelta(minutes=5)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 SYNC_NOTE = ("The event appears in Thunderbird, and therefore in list_events, only after Thunderbird's "
@@ -210,6 +215,9 @@ def _text(value, name: str, limit: int, *, multiline: bool = False) -> str | Non
         raise ValueError(f"{name} must be text of at most {limit} characters")
     if not multiline and _CONTROL.search(value):
         raise ValueError(f"{name} must be a single line without control characters")
+    if limit == MAX_DESCRIPTION and len(ics.escape_text(value)) > limit:
+        raise ValueError(f"{name} is too long once escaped for iCalendar (at most {limit} characters, counting "
+                         "each newline, comma, semicolon and backslash twice)")
     return value.strip() if not multiline else value
 
 
@@ -320,7 +328,7 @@ def _scheduling(data: bytes | None, uid: str) -> list[dict] | None:
     except ValueError:
         return None
     events = [event for root in roots if root.name == "VCALENDAR" for event in root.children("VEVENT")
-              if event.get("UID") and event.get("UID").value.strip() == uid]
+              if _uid(event) == uid]
     if not events:
         return None
     result = []
@@ -395,7 +403,7 @@ def _may_notify(tool: str, account: str | None, refusal: str) -> None:
         raise access.PolicyError(refusal)
 
 
-def _stamp(token, name: str, tool: str) -> str:
+def _stamp(token, name: str, tool: str, lifetime: dt.timedelta = UID_LIFETIME) -> str:
     """The DTSTAMP a preview token was issued at, if the token is well formed and current."""
     match = _UID.fullmatch(token) if isinstance(token, str) else None
     try:
@@ -405,8 +413,10 @@ def _stamp(token, name: str, tool: str) -> str:
     if issued is None:
         raise ValueError(f"{name} must be the value returned by the preview call")
     # An old confirm replayed later could undo or repeat changes made since.
-    if not -UID_CLOCK_SKEW <= _now() - issued <= UID_LIFETIME:
-        raise ValueError(f"This {name} is more than 24 hours old or from the future; call {tool} without "
+    if not -UID_CLOCK_SKEW <= _now() - issued <= lifetime:
+        label = f"{lifetime // dt.timedelta(hours=1)} hours" if lifetime >= dt.timedelta(hours=1) \
+            else f"{lifetime // dt.timedelta(minutes=1)} minutes"
+        raise ValueError(f"This {name} is more than {label} old or from the future; call {tool} without "
                          f"confirm and {name} to preview again")
     return match[1]
 
@@ -561,6 +571,8 @@ def create_event(calendar_id: str, title: str, start: str, end: str, timezone: s
 # RFC 3986 pchar characters that stay literal in a request path.
 _PATH_SAFE = "/:@!$&'()*+,;=-._~"
 _DAV = "{DAV:}"
+DELETE_NOTE = ("The deletion is sent with If-Match, but whether that guards against a change made after the "
+               "event was read depends on the server honouring If-Match on DELETE; SOGo, for one, does not. ")
 CHANGE_NOTE = ("Only the requested properties were changed; every other property, alarm and timezone of the "
                "server's copy is kept. Times are written in UTC, as create_event writes them. ")
 
@@ -601,8 +613,10 @@ def _cached_location(calendar: dict, uid: str) -> tuple[str, str | None] | None:
 
 def _search(target: dict, secret: str, timeout: float, uid: str) -> list[str]:
     """Resource paths a calendar-query REPORT finds for the UID (text-match is a substring match)."""
-    from xml.etree import ElementTree
+    from xml.etree.ElementTree import ParseError
     from xml.sax.saxutils import escape
+    from defusedxml import DefusedXmlException
+    from defusedxml.ElementTree import fromstring
     query = ('<?xml version="1.0" encoding="utf-8"?>'
              '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
              '<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR">'
@@ -614,8 +628,8 @@ def _search(target: dict, secret: str, timeout: float, uid: str) -> list[str]:
     if status != 207:
         raise _failure(status, "searching the calendar for the event", target["id"], "Nothing was changed.")
     try:
-        root = ElementTree.fromstring(data or b"")
-    except ElementTree.ParseError:
+        root = fromstring(data or b"")
+    except (ParseError, DefusedXmlException):
         raise CalDAVError("The calendar server's search answer could not be read; nothing was changed") from None
     paths = []
     for response in root.iter(_DAV + "response"):
@@ -634,18 +648,29 @@ def _search(target: dict, secret: str, timeout: float, uid: str) -> list[str]:
     return paths[:10]
 
 
+def _uid(component: ics.Component) -> str | None:
+    """The UID as Thunderbird stores it as the item ID: a TEXT value, unescaped."""
+    prop = component.get("UID")
+    return ics.unescape_text(prop.value.strip()) if prop else None
+
+
 def _object(data: bytes | None, uid: str) -> ics.Component | None:
     """The VCALENDAR if it holds this UID's events, None if it holds another UID."""
     if data is None:
         raise CalDAVError("The event on the server exceeds the 1 MiB read limit; nothing was changed")
     try:
-        roots = ics.parse(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        raise CalDAVError("The event on the server is not valid UTF-8 iCalendar; nothing was changed") from None
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise CalDAVError("The event on the server is not valid UTF-8; nothing was changed") from None
+    try:
+        roots = ics.parse(text)
+    except ValueError as exc:
+        # ics errors are fixed texts such as "iCalendar line exceeds the length limit".
+        raise CalDAVError(f"The event on the server cannot be parsed ({exc}); nothing was changed") from None
     if len(roots) != 1 or roots[0].name != "VCALENDAR":
         raise CalDAVError("The server's resource is not one iCalendar object; nothing was changed")
     items = [child for child in roots[0].components if child.name != "VTIMEZONE"]
-    uids = {(item.get("UID").value.strip() if item.get("UID") else None) for item in items}
+    uids = {_uid(item) for item in items}
     if uid not in uids:
         return None
     if uids != {uid} or any(item.name != "VEVENT" for item in items):
@@ -684,23 +709,33 @@ def _locate(target: dict, calendar: dict, secret: str, timeout: float, uid: str)
                       "since Thunderbird's last sync); nothing was changed")
 
 
-def _summary(root: ics.Component, prefs: dict) -> dict:
+def _own_address(calendar: dict, selected: str | None) -> str | None:
+    """The address create_event would organize with: the calendar's identity, else the selected account's."""
+    if selected is None:
+        return None
+    return outgoing.account_config(selected, identity=calendar["identity_key"]
+                                   if calendar["account_id"] is not None else None)["from_email"] or None
+
+
+def _summary(root: ics.Component, own: str | None) -> dict:
     events = root.children("VEVENT")
     master = next((item for item in events if not item.get("RECURRENCE-ID")), events[0])
 
     def text(name):
         prop = master.get(name)
         return ics.unescape_text(prop.value) if prop else None
-    mine = {value.casefold() for key, value in prefs.items()
-            if key.startswith("mail.identity.") and key.endswith(".useremail") and isinstance(value, str)}
-    people = {(ics.address(prop) or prop.value.strip()) for item in events
-              for prop in item.get_all("ATTENDEE") + item.get_all("ORGANIZER")}
+    def person(prop):
+        return ics.address(prop) or prop.value.strip()
+    mine = own.casefold() if own else None
+    people = {person(prop) for item in events for prop in item.get_all("ATTENDEE") + item.get_all("ORGANIZER")}
+    organizer = master.get("ORGANIZER")
     return {"title": text("SUMMARY"), "start": master.get("DTSTART") and master.get("DTSTART").value,
             "end": master.get("DTEND") and master.get("DTEND").value, "location": text("LOCATION"),
             "recurring": len(events) > 1 or any(item.get(name) for item in events
                                                 for name in ("RRULE", "RDATE", "RECURRENCE-ID")),
             "modified_occurrences": sum(1 for item in events if item.get("RECURRENCE-ID")),
-            "other_people": sorted(person for person in people if person.casefold() not in mine)[:MAX_ATTENDEES]}
+            "foreign_organizer": person(organizer) if organizer and person(organizer).casefold() != mine else None,
+            "other_people": sorted(item for item in people if item.casefold() != mine)[:MAX_ATTENDEES]}
 
 
 def _line(name: str, value: str, params: dict | None = None) -> ics.Property:
@@ -755,11 +790,11 @@ def _authorized(tool: str, calendar_id: str, event_id: str, recurrence_id, accou
     return calendar, prefs, selected, _endpoint(calendar, prefs)
 
 
-def _read(target: dict, calendar: dict, prefs: dict, selected: str | None, event_id: str) -> tuple:
+def _read(target: dict, calendar: dict, selected: str | None, event_id: str) -> tuple:
     """(secret, timeout, found): the event as the server has it now."""
     secret, timeout = _password(target), _timeout(selected)
     found = _locate(target, calendar, secret, timeout, event_id)
-    found["summary"] = _summary(found["root"], prefs)
+    found["summary"] = _summary(found["root"], _own_address(calendar, selected))
     return secret, timeout, found
 
 
@@ -818,12 +853,16 @@ def update_event(calendar_id: str, event_id: str, title: str | None = None, star
     if start is not None:
         changes["start"], changes["end"], changes["all_day"] = _times(
             start, end, calendars._display_zone(timezone, prefs)[0])
-    stamp = _stamp(digest, "digest", "update_event") if confirm else _now().strftime("%Y%m%dT%H%M%SZ")
-    secret, timeout, found = _read(target, calendar, prefs, selected, event_id)
+    stamp = _stamp(digest, "digest", "update_event", CHANGE_LIFETIME) if confirm else _now().strftime("%Y%m%dT%H%M%SZ")
+    secret, timeout, found = _read(target, calendar, selected, event_id)
     summary = found["summary"]
     if summary["recurring"]:
         raise ValueError("This event recurs; editing a recurring series or one of its occurrences is not "
                          "supported. Edit it in Thunderbird.")
+    if summary["foreign_organizer"]:
+        # RFC 5546: only the organizer revises an event and its SEQUENCE.
+        raise ValueError(f"This event is organized by {summary['foreign_organizer']}, not by this calendar's "
+                         "identity; only the organizer can change it. Edit or answer it in Thunderbird.")
     extra = _notification_check("update_event", selected, found, "changing it")
     text = _edited(found["root"], stamp, changes)
     expected = _change_digest(target, found["path"], found["etag"], "update", stamp, text)
@@ -835,8 +874,9 @@ def update_event(calendar_id: str, event_id: str, title: str | None = None, star
               "thunderbird_copy_current": found["thunderbird_copy_current"], "icalendar": text, **extra}
     if not confirm:
         return {"status": "preview", "written": False, "digest": f"{stamp}-{expected}", **result,
+                "digest_expires_minutes": CHANGE_LIFETIME // dt.timedelta(minutes=1),
                 "next_step": "After the user approves this change, call update_event again with the same arguments "
-                             "plus this digest and confirm=true. Nothing has been changed.",
+                             "plus this digest and confirm=true within 15 minutes. Nothing has been changed.",
                 "note": CHANGE_NOTE + SYNC_NOTE}
     _confirmed(digest, "update_event", expected, stamp)
     status, _, _ = _request(target, secret, timeout, "PUT", text.encode(), {
@@ -867,10 +907,13 @@ def delete_event(calendar_id: str, event_id: str, recurrence_id: str | None = No
     if not isinstance(confirm, bool):
         raise ValueError("confirm must be true or false")
     calendar, prefs, selected, target = _authorized("delete_event", calendar_id, event_id, recurrence_id, account)
-    stamp = _stamp(digest, "digest", "delete_event") if confirm else _now().strftime("%Y%m%dT%H%M%SZ")
-    secret, timeout, found = _read(target, calendar, prefs, selected, event_id)
+    stamp = _stamp(digest, "digest", "delete_event", CHANGE_LIFETIME) if confirm else _now().strftime("%Y%m%dT%H%M%SZ")
+    secret, timeout, found = _read(target, calendar, selected, event_id)
     summary = found["summary"]
     extra = _notification_check("delete_event", selected, found, "deleting it")
+    if summary["foreign_organizer"]:
+        extra["warning"] += (f" It is an invitation from {summary['foreign_organizer']}: deleting it can make the "
+                             "server send the organizer a decline.")
     if summary["recurring"]:
         extra["series"] = (f"This deletes the whole recurring series, including "
                            f"{summary['modified_occurrences']} modified occurrence(s).")
@@ -881,9 +924,11 @@ def delete_event(calendar_id: str, event_id: str, recurrence_id: str | None = No
               "thunderbird_copy_current": found["thunderbird_copy_current"], **extra}
     if not confirm:
         return {"status": "preview", "written": False, "digest": f"{stamp}-{expected}", **result,
+                "digest_expires_minutes": CHANGE_LIFETIME // dt.timedelta(minutes=1),
                 "next_step": "After the user approves deleting this event, call delete_event again with the same "
-                             "arguments plus this digest and confirm=true. Nothing has been deleted.",
-                "note": "Thunderbird shows a deletion only after its next sync of this calendar."}
+                             "arguments plus this digest and confirm=true within 15 minutes. Nothing has been "
+                             "deleted.",
+                "note": DELETE_NOTE + "Thunderbird shows a deletion only after its next sync of this calendar."}
     _confirmed(digest, "delete_event", expected, stamp)
     status, _, _ = _request(target, secret, timeout, "DELETE", headers={"If-Match": found["etag"]},
                             resource=found["path"], uncertain="the event may or may not have been deleted. Preview "
@@ -898,5 +943,5 @@ def delete_event(calendar_id: str, event_id: str, recurrence_id: str | None = No
                        "again to check.")
     return {"status": "deleted", "written": True, **result,
             "notification_delivery": _delivery(summary["other_people"], None),
-            "note": "The event was deleted on the calendar server. Thunderbird shows the deletion after its next "
-                    "sync of this calendar."}
+            "note": "The calendar server accepted the deletion. " + DELETE_NOTE + "Thunderbird shows the deletion "
+                    "after its next sync of this calendar."}
