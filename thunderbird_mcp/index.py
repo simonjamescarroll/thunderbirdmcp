@@ -12,13 +12,13 @@ import re
 import sqlite3
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import defaultdict, deque
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
 from .profile import Folder, discover_folders, find_profile
@@ -403,6 +403,38 @@ class IndexStats:
     messages_added: int = 0
     seconds: float = 0.0
     folders_deferred: int = 0
+    # Only a run with a deadline leaves changed folders unrefreshed.
+    unrefreshed: list[str] = field(default_factory=list)
+    interrupted: str | None = None
+    index_busy: bool = False
+
+
+class _DeadlineReached(Exception):
+    pass
+
+
+def _is_busy(error: sqlite3.OperationalError) -> bool:
+    return getattr(error, "sqlite_errorcode", None) in (5, 6) or "locked" in str(error)
+
+
+def _unchanged(conn: sqlite3.Connection, prior, folder: Folder) -> bool:
+    """Whether ``folder`` matches its indexed state, so reindex would skip it."""
+    from . import maildir
+    if (prior is None or prior["schema_version"] != SCHEMA_VERSION or prior["path"] != str(folder.path)
+            or prior["size"] != folder.size or prior["mtime"] != folder.mtime):
+        return False
+    if not isinstance(folder, maildir.MaildirFolder):
+        return True
+    try:
+        return maildir.fingerprint_matches(conn, folder)
+    except sqlite3.OperationalError:  # Read-only index without Maildir checkpoints yet.
+        return False
+
+
+def changed_folders(conn: sqlite3.Connection, folders: Iterable[Folder]) -> list[Folder]:
+    """The folders a refresh would parse: changed on disk since indexed, or new."""
+    seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
+    return [folder for folder in folders if not _unchanged(conn, seen.get(folder.name), folder)]
 
 
 def reindex(
@@ -412,12 +444,17 @@ def reindex(
     profile: Path | None = None,
     progress: Callable[[str], None] | None = None,
     folder: str | None = None,
+    only: Collection[str] | None = None,
+    deadline: float | None = None,
 ) -> IndexStats:
     """Refresh the index atomically per folder while preserving message IDs.
 
     A folder is re-parsed only when its mbox size or mtime changed since the
     last run, so day-to-day reindexing is cheap. ``folder`` (a folder name or
     its file path) limits the run to that folder; no other folder is parsed.
+    ``only`` limits it to these discovered folder names, ignoring unknown ones.
+    With a ``deadline`` (time.monotonic()), smaller folders go first; a folder
+    unfinished at the deadline is rolled back and listed in ``unrefreshed``.
     """
     from . import maildir, policy
     policy.require("index", tool="reindex")
@@ -429,6 +466,10 @@ def reindex(
     if scoped:
         wanted_path = Path(os.path.abspath(Path(wanted).expanduser()))
         selected = [f for f in folders if f.name == wanted or f.path == wanted_path]
+    if only is not None:
+        selected = [f for f in selected if f.name in only]
+    if deadline is not None:
+        selected = sorted(selected, key=lambda f: f.size)
     unknown = ValueError(f"Unknown folder: {wanted}. Use a name from `tbmail folders` or the folder's file path.")
     stats = IndexStats()
 
@@ -454,22 +495,29 @@ def reindex(
         for folder in selected:
             is_maildir = isinstance(folder, maildir.MaildirFolder)
             prior = seen.get(folder.name)
-            if (
-                not full
-                and prior is not None
-                and prior["schema_version"] == SCHEMA_VERSION
-                and prior["path"] == str(folder.path)
-                and prior["size"] == folder.size
-                and prior["mtime"] == folder.mtime
-                and (not is_maildir or maildir.fingerprint_matches(conn, folder))
-            ):
+            if not full and _unchanged(conn, prior, folder):
                 stats.folders_skipped += 1
                 continue
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    stats.unrefreshed.append(folder.name)
+                    continue
+                # Another refresh (timer, tbmail, MCP server) may hold the write
+                # lock for a whole folder; wait no longer than the budget.
+                conn.execute(f"PRAGMA busy_timeout={int(remaining * 1000)}")
 
             if progress:
                 progress(f"indexing {folder.name} ({folder.size // (1024*1024)} MB)")
 
-            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                if deadline is None or not _is_busy(error):
+                    raise
+                stats.index_busy = True
+                stats.unrefreshed.append(folder.name)
+                continue
             existing = defaultdict(deque)
             for row in conn.execute("SELECT id,stable_key FROM emails WHERE folder=? ORDER BY id", (folder.name,)):
                 existing[row["stable_key"]].append(row["id"])
@@ -481,6 +529,8 @@ def reindex(
                 prior["schema_version"] != SCHEMA_VERSION) if is_maildir else _iter_messages(folder.path)
             try:
                 for m in iterator:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise _DeadlineReached
                     previous_id = getattr(m, "_maildir_previous_id", None)
                     if previous_id is not None and previous_id in existing[m.stable_key]:
                         existing[m.stable_key].remove(previous_id)
@@ -505,6 +555,12 @@ def reindex(
                     count += 1
             except maildir.SnapshotChanged:
                 changed_during_read = True
+            except _DeadlineReached:
+                iterator.close()
+                conn.rollback()
+                stats.interrupted = folder.name
+                stats.unrefreshed.append(folder.name)
+                continue
             if not is_maildir:
                 after = folder.path.stat()
                 changed_during_read = after.st_size != folder.size or after.st_mtime != folder.mtime
@@ -534,21 +590,29 @@ def reindex(
             stats.folders_indexed += 1
             stats.messages_added += count
 
-        # Drop rows for folders that no longer exist on disk.
-        live = {f.name for f in folders}
-        stale = [name for name in seen if name not in live]
-        for name in stale:
-            conn.execute("DELETE FROM emails WHERE folder = ?", (name,))
-            conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
-        maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
-        for row in conn.execute("SELECT folder FROM maildir_folders").fetchall():
-            if row[0] not in maildir_names:
-                conn.execute("DELETE FROM maildir_entries WHERE folder=?", (row[0],))
-                conn.execute("DELETE FROM maildir_folders WHERE folder=?", (row[0],))
-        conn.execute("UPDATE folders SET count=(SELECT count(*) FROM emails WHERE emails.folder=folders.folder)")
-        if not stats.folders_deferred and not scoped:
-            conn.execute("DELETE FROM index_meta WHERE key='build_incomplete'")
-        conn.commit()
+        if deadline is not None:
+            # Housekeeping only: the next unbounded refresh does it if the lock is held.
+            conn.execute("PRAGMA busy_timeout=0")
+        try:
+            # Drop rows for folders that no longer exist on disk.
+            live = {f.name for f in folders}
+            stale = [name for name in seen if name not in live]
+            for name in stale:
+                conn.execute("DELETE FROM emails WHERE folder = ?", (name,))
+                conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
+            maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
+            for row in conn.execute("SELECT folder FROM maildir_folders").fetchall():
+                if row[0] not in maildir_names:
+                    conn.execute("DELETE FROM maildir_entries WHERE folder=?", (row[0],))
+                    conn.execute("DELETE FROM maildir_folders WHERE folder=?", (row[0],))
+            conn.execute("UPDATE folders SET count=(SELECT count(*) FROM emails WHERE emails.folder=folders.folder)")
+            if not (stats.folders_deferred or stats.unrefreshed or scoped or only is not None):
+                conn.execute("DELETE FROM index_meta WHERE key='build_incomplete'")
+            conn.commit()
+        except sqlite3.OperationalError as error:
+            if deadline is None or not _is_busy(error):
+                raise
+            conn.rollback()
     finally:
         conn.close()
 

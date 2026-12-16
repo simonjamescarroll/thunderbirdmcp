@@ -272,7 +272,8 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
                  account: str | None = None, sender: str | None = None,
                  recipient: str | None = None, subject: str | None = None,
                  since: str | None = None, until: str | None = None,
-                 unread: bool | None = None, _snapshot_limit: int | None = None) -> dict:
+                 unread: bool | None = None, _snapshot_limit: int | None = None,
+                 _deadline: float | None = None) -> dict:
     """Search one live folder, returning headers without marking messages read.
 
     Words/quoted phrases are literal IMAP TEXT matches joined with AND. Supports
@@ -327,7 +328,7 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
     if unread is not None:
         criteria.append("UNSEEN" if unread else "SEEN")
     config = outgoing.account_config(account)
-    deadline = time.monotonic() + OPERATION_SECONDS
+    deadline = time.monotonic() + OPERATION_SECONDS if _deadline is None else _deadline
     warnings, results = [], []
     with _session(config) as connection:
         validity = _select(connection, folder)
