@@ -373,7 +373,27 @@ sync new messages and folders before local search can find them. Refreshing
 this index does not fetch mail from IMAP. To refresh one folder only, use
 `tbmail reindex --folder NAME` or the `reindex` tool's `folder` argument, with a
 name from `tbmail folders` / `list_folders` (or the folder's file path): no other
-folder is parsed, and an unknown folder is an error. Local exports need the local original;
+folder is parsed, and an unknown folder is an error.
+
+Before a local search (`search_email`, a new local `search_page`, `tbmail search`
+without `--live`), folders whose file changed since they were indexed are
+refreshed, smallest first, within `TB_SEARCH_REFRESH_SECONDS` (default 3; `0`
+turns it off). A folder still being parsed at the limit is rolled back and left
+to the next refresh, so a large changed folder such as a big INBOX may not fit:
+a changed mbox is parsed again in full. Nothing is refreshed while a background
+build runs, or when the policy does not permit `reindex`. Each response carries
+a compact `freshness` block: whether the searched folders are current, when they
+were last indexed, the newest change to Thunderbird's local files, and which
+changed folders were not refreshed and why. A refresh error is reported there;
+the search still runs on the existing index. Just-indexed mail is found by
+keywords; semantic matching includes it after `thunderbird-mcp-embed` runs.
+`search_email(live_inbox=true)` / `tbmail search --live-inbox` also asks each
+account's IMAP INBOX for matching mail newer than that account's newest indexed
+message (at most 10 per account, 20 seconds in all) and returns it as a separate,
+unranked `live_inbox` list with per-account errors. It is off by default; a
+default search does not use the network.
+
+Local exports need the local original;
 live references fetch their original from IMAP. Reads do not change read/unread
 flags. Bodies are indexed up to 50,000 characters, with truncation reported.
 Export original `.eml` files for complete local content. Exports do not overwrite
@@ -478,6 +498,7 @@ Environment overrides:
 | `TB_IMAP_AUTH`, `TB_SMTP_AUTH` | `password` or `oauth2`; follows Thunderbird's OAuth setting when present |
 | `TB_SENT_FOLDER`, `TB_IMAP_ACCOUNT_DIR` | Sent folder and local account-directory mapping |
 | `TB_NETWORK_TIMEOUT` | Connection timeout in seconds; default 15 |
+| `TB_SEARCH_REFRESH_SECONDS` | Time limit for refreshing changed folders before a local search; default 3, `0` disables |
 | `TB_EMBED_THREADS` | Local model CPU threads per process; default 2 |
 | `MAIL_WEB_HOST`, `MAIL_WEB_PORT` | Web bind address and port |
 

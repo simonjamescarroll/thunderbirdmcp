@@ -95,6 +95,8 @@ tbmail call search_page --args '{"cursor":"CURSOR_FROM_PREVIOUS_RESULT","limit":
 tbmail call search_page --args '{"source":"live","scopes":[{"account":"account1","folder":"INBOX"},{"account":"account1","folder":"Projects"}]}'
 ```
 
+A new local search first refreshes changed folders within
+`TB_SEARCH_REFRESH_SECONDS` and reports them in `freshness`; continuation pages do not.
 Private snapshots last one hour, retain at most 5,000 results, and remain stable
 when new mail arrives. Live fan-out accepts up to ten explicit scopes. Results
 report known matches, omitted items, failed scopes, moved/deleted page entries,
