@@ -10,17 +10,21 @@
 - **Fresh local search.** `search_email`, new local `search_page` searches and
   `tbmail search` first index mail Thunderbird has added since the last refresh,
   within `TB_SEARCH_REFRESH_SECONDS` (default 3, `0` disables). An mbox that has
-  only grown is indexed from its last indexed message onwards, so new mail in a
-  large INBOX is searchable at once; in-place flag changes and deletions wait
-  for the next full refresh, which keeps the new messages' IDs. The check stats
-  files and directories only. Searches skip the refresh while a background build
-  runs or when the policy does not permit `reindex`, and never fail because of
-  it. Responses carry a compact `freshness` block (also one line in `tbmail
-  search`). The index schema gains two `folders` columns, added in place
-  without re-parsing mail.
+  only grown is indexed from its last indexed message onwards, after checking a
+  digest of that message, so new mail in a large INBOX is searchable at once.
+  Full parses that cannot finish in time, in-place flag changes, deletions,
+  attachment text of mail indexed at search time and removed folders wait for
+  the next full refresh, which keeps the new messages' IDs. The check stats files
+  and directories only. Searches skip the refresh while a background build
+  runs, when it is off, or when the policy does not permit `reindex`, report a
+  busy index instead of waiting, and never fail because of the refresh.
+  Responses carry a compact `freshness` block (also one line in `tbmail
+  search`). The index schema gains `folders` columns, added in place without
+  re-parsing mail.
 - **Opt-in live INBOX top-up.** `search_email(live_inbox=true)` / `tbmail search
-  --live-inbox` lists matching server INBOX mail newer than the local index as a
-  separate, unranked list with per-account errors. Off by default.
+  --live-inbox` lists matching server INBOX mail newer than that account's
+  indexed mail as a separate, unranked list with per-account errors, within a
+  20-second limit. Off by default.
 
 ## 0.6.0 — 2026-12-14
 
