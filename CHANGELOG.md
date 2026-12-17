@@ -101,7 +101,9 @@
   when there are none the related ones: messages whose words carry at least
   half of the query's weight (rarer words weigh more; a word that occurs
   nowhere weighs most), and semantic neighbours with a cosine similarity of at
-  least 0.5. A search can therefore return fewer results than the limit, or
+  least 0.5 that is also 3.2 standard deviations above the query's average
+  similarity to the mailbox. A search can therefore return fewer results than
+  the limit, or
   none; quotes, which were ignored, now require the phrase. Use `match="any"`
   to see related messages next to exact ones. `diagnostics.keyword_matched`
   now counts the messages matched by keywords in the returned tiers.

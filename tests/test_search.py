@@ -339,6 +339,7 @@ class MatchTests(MailFixture):
         self.assertEqual(len(self.find("bulletin", account_prefix="example.test")), 6)
 
     def test_semantic_neighbours_need_to_be_close(self):
+        # Three embedded messages are too few to say what stands out, so only the absolute floor applies.
         self.vectors(glacier=.9, phrase=.3, zeppelin0=.2)
         found = self.find("icy mountain walk", use=("fts", "vec"))
         self.assertEqual(self.names(found), ["glacier"])
@@ -384,3 +385,42 @@ class MatchTests(MailFixture):
         self.assertEqual(self.names(self.find('zeppelin "leaves at noon"', use=("fts", "vec"), match="any")),
                          ["zeppelin0", "zeppelin1", "zeppelin2"])
 
+
+class StandoutTests(MailFixture):
+    """A semantic neighbour must be close to the query and stand out from the rest of the mailbox."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder("INBOX", [mail("target", subject="Norway", body="We need a glacier hiking licence."),
+                              *[mail(f"filler{i}", subject=f"Note {i}", body="Routine note.") for i in range(110)]])
+        home, self.account = self.account, self.profile / "ImapMail" / "other.test"
+        self.account.mkdir()
+        self.folder("INBOX", [mail(f"other{i}", subject=f"Trip {i}", body="Quiet trip.") for i in range(200)])
+        self.account = home
+        self.refresh()
+
+    def find(self, *, filler, other, **kwargs):
+        """Search with the target at cosine 0.6 and each group of messages spread over 0.2 from the given cosine."""
+        cosines = {"target": .6, **{f"filler{i}": filler + i / 550 for i in range(110)},
+                   **{f"other{i}": other + i / 1000 for i in range(200)}}
+        keys = {row["message_id"][1:].split("@")[0]: row["stable_key"] for row in self.rows()}
+        matrix = np.array([unit(value) for value in cosines.values()], dtype=np.float32)
+        with patch.object(search._cache, "get", return_value=([keys[name] for name in cosines], matrix)), \
+             patch.object(search, "_embedder", return_value=FakeModel()):
+            return search.search("icy mountain walk", use=("fts", "vec"), db_path=self.db, **kwargs)
+
+    def test_neighbour_far_above_the_rest_is_related(self):
+        found = self.find(filler=0, other=0)
+        self.assertEqual([(row["message_id"], row["match_type"]) for row in found], [("<target@example.test>", "meaning")])
+
+    def test_neighbour_is_not_related_when_the_whole_mailbox_is_about_as_close(self):
+        # Most messages are above the absolute floor here; none of them stands out.
+        self.assertGreater(.6, search.SEMANTIC_FLOOR)
+        self.assertEqual(self.find(filler=.45, other=.45), [])
+        self.assertEqual(self.find(filler=.45, other=.45, match="any"), [])
+
+    def test_what_is_ordinary_is_judged_inside_the_searched_account(self):
+        # The other account is full of close messages; this account has one.
+        self.assertEqual(self.find(filler=0, other=.45), [])
+        scoped = self.find(filler=0, other=.45, account_prefix="example.test")
+        self.assertEqual([row["message_id"] for row in scoped], ["<target@example.test>"])

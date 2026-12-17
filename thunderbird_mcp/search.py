@@ -50,6 +50,11 @@ MATCH_MODES = ("auto", "all", "any")
 # (dev_specs), never on the published benchmark queries.
 KEYWORD_FLOOR = 0.5   # share of the query's IDF weight carried by the terms it has
 SEMANTIC_FLOOR = 0.5  # cosine similarity between the query and the message
+# A neighbour must also stand out from what the query scores against the mailbox
+# in general: a long question, or one in the mailbox's main language, is fairly
+# close to everything. Counted in standard deviations above the mean cosine.
+SEMANTIC_STANDOUT = 3.2
+STANDOUT_POPULATION = 100  # fewer scores than this say little about what is ordinary
 
 RERANK_MODEL = "jinaai/jina-reranker-v2-base-multilingual"
 RERANK_TOP = 20
@@ -467,6 +472,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         share: dict[int, float] = {}   # row id -> IDF weight of the query terms it has
         enough = 0.0                   # the weight a message needs to count as related
         similarity: dict[str, float] = {}  # embedding key -> cosine to the query
+        close = SEMANTIC_FLOOR             # the cosine a message needs to count as related
         matched_all = matched_enough = enough_listed = 0
         vectors_cut = False
         if groups:
@@ -530,6 +536,14 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                         raise ValueError("Invalid query embedding")
                     scores = matrix @ (q / np.linalg.norm(q))
                     similarity = dict(zip(keys, scores.tolist()))
+                    ordinary = scores
+                    if scope:  # like the term statistics, only from this account's mail
+                        inside = set()
+                        for r in conn.execute(f"SELECT e.stable_key,e.message_id FROM emails e WHERE 1=1{scope}", scope_params):
+                            inside.update((r["stable_key"], r["message_id"]))
+                        ordinary = scores[[key in inside for key in keys]]
+                    if len(ordinary) >= STANDOUT_POPULATION:
+                        close = max(close, float(ordinary.mean() + SEMANTIC_STANDOUT * ordinary.std()))
                     ranked = [keys[i] for i in np.argsort(-scores)]
                     if filt or required:
                         eligible = set()
@@ -539,7 +553,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                             eligible.update((r["stable_key"], r["message_id"]))
                         ranked = [key for key in ranked if key in eligible]
                     top = ranked[:max(400, _candidate_limit)]
-                    vectors_cut = len(ranked) > len(top) and similarity[top[-1]] >= SEMANTIC_FLOOR
+                    vectors_cut = len(ranked) > len(top) and similarity[top[-1]] >= close
                     if top:
                         ph = ",".join("?" for _ in top)
                         by_key = {}
@@ -578,7 +592,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 return "all_terms"
             if groups and share.get(r["id"], 0.0) >= enough:
                 return "some_terms"
-            if max(similarity.get(r["stable_key"], -1.0), similarity.get(r["message_id"], -1.0)) >= SEMANTIC_FLOOR:
+            if max(similarity.get(r["stable_key"], -1.0), similarity.get(r["message_id"], -1.0)) >= close:
                 return "meaning"
             return None
 

@@ -389,8 +389,11 @@ list, so it can return fewer results than the limit, or none.
 - If no message matches every word, the search returns related messages
   instead: those whose words carry at least half of the query's weight (rare
   words weigh more, and a word that occurs nowhere weighs most), and, with
-  semantic search, those whose embedding has a cosine similarity of at least
-  0.5 to the query. Phrases, `subject:` terms and filters still apply to them.
+  semantic search, those whose embedding has a cosine similarity to the query
+  of at least 0.5 that is also at least 3.2 standard deviations above the
+  query's average over the mailbox (or the searched account; this second
+  condition applies from 100 embedded messages). Phrases, `subject:` terms and
+  filters still apply to them.
 - `match` (`--match`) selects the tiers: `auto` (default) as above; `all` only
   messages with every word, never related ones; `any` both, exact first.
 - Each result has `match_type`: `all_terms`, `some_terms` or `meaning`.
