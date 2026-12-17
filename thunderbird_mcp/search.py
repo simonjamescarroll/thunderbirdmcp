@@ -385,21 +385,39 @@ els les i amb per dels una uns es pel
 """.split())
 
 _vocab_cache: dict = {"token": None, "common": {}, "rare": {}, "doc": {}}
+_vocab_lock = threading.Lock()  # the HTTP server searches from several threads
+
+
+def _vocabulary_token(conn):
+    """What the vocabulary cache is valid for: this index file at this revision.
+
+    Unlike _database_token it leaves out the file times, which also change when
+    a search re-reads read and starred state or a refresh only updates its
+    folder records; reading the vocabulary again takes about half a second per
+    100,000 messages. The revision advances whenever message text is written.
+    """
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    revision = conn.execute("SELECT value FROM index_meta WHERE key='revision'").fetchone()
+    try:
+        return path, os.stat(path).st_ino, revision[0]
+    except (OSError, TypeError):  # no file, or an index from before revisions were counted
+        return _database_token(conn)
 
 
 def _vocab(conn) -> tuple[dict[int, list[str]], dict[int, list[str]], dict[str, int]]:
     """Indexed terms a typed word may be corrected to, by length: those in three
     or more messages and the rarer ones; and every term's message count."""
-    token = _database_token(conn)
-    if token != _vocab_cache["token"]:
-        doc = dict(conn.execute(
-            "SELECT term, doc FROM emails_vocab WHERE length(term) BETWEEN 4 AND 24"
-            " AND term NOT GLOB '*[0-9]*'").fetchall())
-        common, rare = {}, {}
-        for term, count in doc.items():
-            (common if count >= 3 else rare).setdefault(len(term), []).append(term)
-        _vocab_cache.update(token=token, doc=doc, common=common, rare=rare)
-    return _vocab_cache["common"], _vocab_cache["rare"], _vocab_cache["doc"]
+    token = _vocabulary_token(conn)
+    with _vocab_lock:
+        if token != _vocab_cache["token"]:
+            doc = dict(conn.execute(
+                "SELECT term, doc FROM emails_vocab WHERE length(term) BETWEEN 4 AND 24"
+                " AND term NOT GLOB '*[0-9]*'").fetchall())
+            common, rare = {}, {}
+            for term, count in doc.items():
+                (common if count >= 3 else rare).setdefault(len(term), []).append(term)
+            _vocab_cache.update(token=token, doc=doc, common=common, rare=rare)
+        return _vocab_cache["common"], _vocab_cache["rare"], _vocab_cache["doc"]
 
 
 def _plain(word: str) -> str:

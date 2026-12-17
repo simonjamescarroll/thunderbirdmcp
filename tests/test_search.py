@@ -416,6 +416,32 @@ class MatchTests(MailFixture):
         self.assertEqual(self.find("glaci").diagnostics["spelling_corrections"], {})
         self.assertEqual(self.find("glaceir", account_prefix="example.test"), [])
 
+    def test_vocabulary_is_reloaded_when_message_text_changes_and_not_when_flags_do(self):
+        self.assertEqual(self.find("zeppelni").diagnostics["spelling_corrections"], {"zeppelni": "zeppelin"})
+        loaded = search._vocab_cache["doc"]
+        conn = index.connect(self.db)
+        # A revision that counts only writes to message text is not advanced by a state refresh.
+        text_only = "UPDATE OF" in conn.execute("SELECT sql FROM sqlite_master WHERE name='emails_revision_au'").fetchone()[0]
+        for write in ("UPDATE folders SET indexed_at=indexed_at+1",  # a refresh that found nothing new
+                      *(["UPDATE emails SET unread=1, starred=0"] if text_only else [])):
+            with self.subTest(write=write):
+                stamp = search._database_token(conn)
+                conn.execute(write)
+                conn.commit()
+                self.assertNotEqual(search._database_token(conn), stamp)  # the file did change
+                self.assertEqual(self.find("zeppelni").diagnostics["spelling_corrections"], {"zeppelni": "zeppelin"})
+                self.assertIs(search._vocab_cache["doc"], loaded)
+        conn.execute("UPDATE emails SET unread=1, starred=0")
+        conn.commit()
+        conn.close()
+        self.assertEqual(self.find("zeppelni").diagnostics["spelling_corrections"], {"zeppelni": "zeppelin"})
+        for body, typo, word in (("The gondola is late.", "gondloa", "gondola"), ("The funicular is late.", "funiculra", "funicular")):
+            # New mail, then the same number of messages with other words.
+            self.folder("Transport", [mail(f"transport{i}", body=body) for i in range(3)])
+            self.refresh()
+            self.assertEqual(self.find(typo).diagnostics["spelling_corrections"], {typo: word})
+        self.assertEqual(self.find("gondloa").diagnostics["spelling_corrections"], {})
+
     def test_accents_are_not_misspellings(self):
         for query in ("reunión martes", "reunion martes", "REUNIÓN"):
             with self.subTest(query=query):
