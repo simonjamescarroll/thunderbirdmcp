@@ -50,6 +50,13 @@ _STATE_FIELDS = ("unread", "starred")
 # rewritten, so it says nothing about the state now.
 STATUS_WINDOW = 512
 _STATUS = re.compile(rb"(?m)^X-Mozilla-Status:[ \t]*([0-9a-fA-F]{1,8})[ \t]*\r?\n")
+# Before a row takes its state from the bytes at its recorded offset, the
+# Message-ID in the headers there is compared with the row's. Headers are read
+# this much at a time; beyond the maximum the comparison is given up.
+_IDENTITY_CHUNK = 8 * 1024
+_IDENTITY_MAX_BYTES = 256 * 1024
+_HEADERS_END = re.compile(rb"\n\r?\n")
+_HEADER_VALUE = re.compile(rb"(?:[^\r\n]*\r?\n[ \t])*[^\r\n]*")  # Folded lines included.
 SCHEMA_VERSION = 6
 # Lets a search by read/starred state count each folder's messages of unknown
 # state and find the few unread or starred ones without reading every row.
@@ -435,7 +442,7 @@ class ParsedMessage:
 def message_state(head: bytes) -> dict:
     """Read/starred state from a message's first bytes as stored; None where unknown."""
     head = head[:STATUS_WINDOW]
-    end = re.search(rb"\r?\n\r?\n", head)
+    end = _HEADERS_END.search(head)
     found = _STATUS.findall(head[:end.end()] if end else head)
     if len(found) != 1:
         return dict.fromkeys(_STATE_FIELDS)
@@ -443,19 +450,51 @@ def message_state(head: bytes) -> dict:
     return {"unread": int(not status & 0x0001), "starred": int(bool(status & 0x0004))}
 
 
-def _state_at(source, offset: int | None) -> dict:
-    """State of the mbox message whose headers start at ``offset`` of an open file."""
+def _state_at(source, offset: int | None, message_id: str = "") -> dict:
+    """State of the mbox message whose headers start at ``offset`` of an open file.
+
+    ``message_id`` is that of the indexed row the offset was recorded for. A
+    file rewritten by something other than Thunderbird can hold another
+    message there with every size and offset still fitting; if the headers
+    name another Message-ID, the row's state is unknown, not that message's.
+    A row indexed without a Message-ID is taken to be where it was.
+    """
     if offset is None:
         return message_state(b"")
     begin = max(0, offset - STATUS_WINDOW)
     source.seek(begin)
-    data = source.read(offset - begin + STATUS_WINDOW)
+    data = source.read(offset - begin + (_IDENTITY_CHUNK if message_id else STATUS_WINDOW))
     before = data[:offset - begin]
     line = before.rfind(b"\n", 0, len(before) - 1) + 1
     # No "From " line ends here: this is not the file that was indexed.
     if not before.endswith(b"\n") or (line == 0 and begin > 0) or not before.startswith(b"From ", line):
         return message_state(b"")
-    return message_state(data[line:])
+    if message_id:
+        # From the line break that ends the "From " line: a message without
+        # headers has its blank line right there.
+        start = offset - begin - 1
+        while not (end := _HEADERS_END.search(data, start)) and len(data) - start < _IDENTITY_MAX_BYTES:
+            more = source.read(_IDENTITY_CHUNK)
+            if not more:
+                break
+            data += more
+        # Headers not read to their end cannot show that this is another message.
+        if end and not _has_message_id(data[start:end.end()], message_id):
+            return message_state(b"")
+    return message_state(data[line:line + STATUS_WINDOW])
+
+
+def _has_message_id(headers: bytes, message_id: str) -> bool:
+    """Whether a complete header block, from the line break before it, yields ``message_id`` when indexed."""
+    # Plain byte searches first: this runs for every row of a folder at search time.
+    at = headers.lower().find(b"\nmessage-id:")
+    if at >= 0:
+        value = _HEADER_VALUE.match(headers, at + len(b"\nmessage-id:"))[0]
+        if normalize_message_id(value.decode("ascii", "replace")) == message_id:
+            return True
+    # Not at a glance. Decide the way the row was indexed, which is slower.
+    parsed = email.message_from_bytes(headers[1:], policy=_POLICY)
+    return normalize_message_id(_header(parsed, "message-id")) == message_id
 
 
 def parse_message(msg, *, extract_attachments: bool = True, **location) -> ParsedMessage:
@@ -697,7 +736,7 @@ def _refresh_state(conn: sqlite3.Connection, folder: Folder, deadline: float | N
     read, never the message. ``before`` limits the pass to rows ahead of that
     offset. Nothing is written if the deadline arrives first.
     """
-    query, values = "SELECT id,source_offset,unread,starred FROM emails WHERE folder=?", [folder.name]
+    query, values = "SELECT id,source_offset,message_id,unread,starred FROM emails WHERE folder=?", [folder.name]
     if before is not None:
         query += " AND (source_offset IS NULL OR source_offset < ?)"
         values.append(before)
@@ -706,7 +745,7 @@ def _refresh_state(conn: sqlite3.Connection, folder: Folder, deadline: float | N
         for row in conn.execute(query + " ORDER BY source_offset", values).fetchall():
             if deadline is not None and time.monotonic() >= deadline:
                 raise _DeadlineReached
-            state = _state_at(source, row["source_offset"])
+            state = _state_at(source, row["source_offset"], row["message_id"] or "")
             if (state["unread"], state["starred"]) != (row["unread"], row["starred"]):
                 changes.append((state["unread"], state["starred"], row["id"]))
     conn.executemany("UPDATE emails SET unread=?,starred=? WHERE id=?", changes)

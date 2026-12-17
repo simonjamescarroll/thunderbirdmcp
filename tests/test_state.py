@@ -416,9 +416,9 @@ class StateRefreshTests(StateFixture):
         self.refresh()
         self.patch_status(self.local, "unread", READ)
 
-        def slow(source, offset):
+        def slow(source, offset, *identity):
             time.sleep(0.05)
-            return original(source, offset)
+            return original(source, offset, *identity)
         original = index._state_at
         with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
                 patch.object(index, "_state_at", side_effect=slow):
@@ -580,6 +580,55 @@ class StateRefreshTests(StateFixture):
         passed.assert_not_called()
         self.assertEqual(result["freshness"]["state_stale"]["reason"], "not_permitted")
         self.assertEqual(self.found(result), ["<both@example.test>", "<unread@example.test>"])
+
+    def test_message_moved_within_a_file_of_the_same_size_gets_unknown_state_not_its_neighbours(self):
+        # Not something Thunderbird does: two messages of one length change places
+        # ahead of an untouched last message, so sizes and offsets all still fit.
+        first, second, last = stored("aaaa", 0), stored("bbbb", READ | STARRED), stored("last", READ)
+        self.assertEqual(len(first), len(second))
+        self.store("Mail/Local Folders/Saved", first, second, last)
+        self.refresh()
+        self.local.write_bytes(second + first + last)
+        later = time.time() + 10
+        os.utime(self.local, (later, later))
+        with patch.object(index, "_iter_messages", side_effect=AssertionError("must not parse")):
+            result = self.find(unread=True, deduplicate_threads=False)
+        self.assertEqual(self.found(result), [])
+        self.assertEqual(result["diagnostics"]["state"]["unknown_messages"], 2)
+        state = self.state()
+        self.assertEqual((state["<aaaa@example.test>"], state["<bbbb@example.test>"], state["<last@example.test>"]),
+                         ((None, None), (None, None), (0, 0)))
+        self.assertEqual(result["freshness"]["pending_full_refresh"], 1)
+        self.refresh()  # Parses the file as it is now.
+        state = self.state()
+        self.assertEqual((state["<aaaa@example.test>"], state["<bbbb@example.test>"]), ((1, 0), (0, 1)))
+
+    def test_identity_check_reads_the_message_id_the_way_the_index_does(self):
+        def state(headers, message_id):
+            path = self.root / "probe"
+            path.write_bytes(b"From - Mon Nov 02 10:00:00 2026\nX-Mozilla-Status: 0000\n" + headers + b"\nBody\n")
+            with open(path, "rb") as source:
+                return index._state_at(source, 32, message_id)["unread"]
+        long = b"X-Filler: " + b"x" * 20000 + b"\n"
+        for headers, message_id, unread in (
+                (b"Message-ID: <one@example.test>\n", "<one@example.test>", 1),
+                (b"Message-ID: <two@example.test>\n", "<one@example.test>", None),
+                (b"MESSAGE-id:\r\n\t<one@example.test>\r\n", "<one@example.test>", 1),  # Folded, any case.
+                (long + b"Message-Id: <one@example.test>\n", "<one@example.test>", 1),  # Far into the headers.
+                (long + b"Message-Id: <two@example.test>\n", "<one@example.test>", None),
+                (b"Subject: none\n", "<one@example.test>", None),
+                (b"References: <one@example.test>\nMessage-ID: <two@example.test>\n", "<one@example.test>", None),
+                (b"Message-ID: (note) <one@example.test>\n", "<one@example.test>", 1),
+                # What the index made of a header it had to repair or decode is found again.
+                (b"Message-ID: <one@example.test\n", "<one@example.test>", 1),
+                (b"Message-ID: <caf\xc3\xa9@example.test>\n", "<caf\u00e9@example.test>", 1),
+                (b"Message-ID: <caf\xc3\xa9@example.test>\n", "<cafe@example.test>", None),
+                # No Message-ID was indexed: nothing to compare, the offset is trusted.
+                (b"Subject: none\n", "", 1),
+                # Headers too long to read through: not known to be another message.
+                (b"X-Filler: " + b"x" * 300000 + b"\nMessage-ID: <two@example.test>\n", "<one@example.test>", 1)):
+            with self.subTest(headers=headers[:40], message_id=message_id):
+                self.assertEqual(state(headers, message_id), unread)
 
     def test_row_whose_offset_no_longer_starts_a_message_becomes_unknown(self):
         self.refresh()
