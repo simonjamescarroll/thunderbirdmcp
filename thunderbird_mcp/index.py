@@ -958,6 +958,14 @@ def reindex(
                     continue
                 if deadline is not None and not is_maildir and not full:
                     anchor = _tail_anchor(conn, folder, prior)
+                    if (anchor is None and not only_state
+                            and folder.size > remaining * SEARCH_PARSE_BYTES_PER_SECOND):
+                        # Planned as a tail pass; the full parse it now needs
+                        # is held to the same limit as one planned from the start.
+                        conn.rollback()
+                        stats.too_large.append(folder.name)
+                        stats.unrefreshed.append(folder.name)
+                        continue
             if only_state:
                 # No row is added, removed or moved, so the folder stays as
                 # unreconciled as it was: only its state baseline advances.

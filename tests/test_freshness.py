@@ -731,6 +731,26 @@ class FreshnessTests(MailFixture):
             self.assertEqual(server.search_email("bandicoot", semantic=False)["count"], 1)
         self.assertEqual(len(parsed.call_args.args), 3)
 
+    def test_full_parse_needed_after_another_process_changed_the_folder_is_weighed_against_the_budget(self):
+        real, done = index._tail_anchor, []
+
+        def an_old_version_reparses_first(*args):
+            anchor = real(*args)
+            if not done:
+                done.append(True)
+                conn = sqlite3.connect(self.db)  # Its row keeps no tail state this pass could use.
+                conn.execute("UPDATE folders SET mtime=mtime-1 WHERE path=?", (str(self.inbox),))
+                conn.commit()
+                conn.close()
+            return anchor
+        with patch.object(index, "_tail_anchor", side_effect=an_old_version_reparses_first), \
+                patch.object(index, "SEARCH_PARSE_BYTES_PER_SECOND", 1), \
+                patch.object(index, "_iter_messages") as parsed:
+            result = self.search()
+        parsed.assert_not_called()  # Planned as a tail pass; a full parse does not fit the budget.
+        self.assertEqual(result["freshness"]["stale"]["reason"], "needs_background_refresh")
+        self.assertEqual(self.search()["count"], 1)  # Small enough at the real rate.
+
     def test_tail_state_repair_is_retried_when_the_anchor_cannot_be_read(self):
         self.search()
         self.simulate_old_writer(self.inbox)
