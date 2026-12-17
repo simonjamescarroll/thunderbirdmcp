@@ -421,8 +421,10 @@ and `tbmail search --unread/--read/--starred/--unstarred` read it from the
 only for those account types. For IMAP (and Exchange) it keeps the state on the
 server and in its own summary database, and the downloaded copy always says
 "read", so the local index cannot know it. A state-filtered search therefore
-leaves IMAP accounts out and names them in `diagnostics.state`; scoped to an
-IMAP account or folder it returns an error instead of an empty list. Use
+leaves IMAP accounts out and names them in a top-level `notice` and in
+`diagnostics.state`, whose counts are of all messages in the searched folders;
+scoped to an IMAP account or folder it returns an error instead of an empty
+list. Use
 `search_live_email(unread=..., starred=...)` / `tbmail search --live` for IMAP,
 or `bridge_search` when the add-on is connected. A message whose header
 Thunderbird could not rewrite (absent, or not in the message's first 512 bytes)
@@ -432,11 +434,16 @@ messages re-read at their recorded offsets (no message is parsed; a Maildir
 folder has its message files listed for this) within the same time budget. If
 that could not finish, `freshness.state_stale` names the folders and the reason;
 results from them may show an older state. Results carry `unread` and `starred`
-only in such a search. A few Thunderbird actions change the state without
+only in such a search. Other searches do no work for state: one that indexes
+newly arrived mail leaves the state of the folder's earlier messages to the
+next state-filtered search or full refresh. A few Thunderbird actions change the state without
 rewriting the header (for example marking a whole thread read from the message
 list), so the file can lag behind what Thunderbird shows. An index built by an
 earlier version gets the state from one `tbmail reindex`, or from the first
-state-filtered search, without parsing mail again.
+state-filtered search, without parsing mail again. A full refresh also builds
+the lookup index on folder and state that keeps "all unread mail" fast on a
+large index; a search never builds it, so until then such a search reads every
+row of the folders it covers.
 
 Deletions that Thunderbird writes in place and status flags outside such a
 search do not make results stale; they, attachment text and folders that
