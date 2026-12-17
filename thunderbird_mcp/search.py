@@ -265,17 +265,19 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
 
     State is trusted only in folders the indexer marked as keeping it in their
     files, and there only for messages whose status header it could read.
+    ``filt`` is the folder and account part of the search alone: the counts
+    are of all messages in the searched folders, which the index on (folder,
+    unread, starred) gives without reading a row.
     """
     if "keeps_state" not in {row[1] for row in conn.execute("PRAGMA table_info(folders)")}:
         return " AND 0", {"unavailable": True, "note": (
             "This index was built before read/starred state was recorded; run reindex once to add it.")}
-    unknown = " OR ".join(f"e.{name} IS NULL" for name in state)
     info = {"searched_messages": 0, "unknown_messages": 0, "excluded_messages": 0}
     stores = set()
     for row in conn.execute(
-            f"SELECT g.folder, s.keeps_state AS kept, g.messages, g.unknown FROM (SELECT e.folder AS folder, "
-            f"COUNT(*) AS messages, SUM({unknown}) AS unknown FROM emails e WHERE 1=1{filt} GROUP BY e.folder) g "
-            "LEFT JOIN folders s ON s.folder=g.folder", params):
+            "SELECT g.folder, s.keeps_state AS kept, g.messages, g.unknown FROM (SELECT e.folder AS folder, "
+            "COUNT(*) AS messages, SUM(e.unread IS NULL OR e.starred IS NULL) AS unknown "
+            f"FROM emails e WHERE 1=1{filt} GROUP BY e.folder) g LEFT JOIN folders s ON s.folder=g.folder", params):
         if row["kept"] == 0:
             info["excluded_messages"] += row["messages"]
             stores.add(row["folder"].split("/", 1)[0])
@@ -296,7 +298,10 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
                         "were left out; reindex reads it where a folder has not been visited yet.")
     if (stores or info["unknown_messages"]) and not info["searched_messages"]:
         info["unavailable"] = True
-    clause = "".join(f" AND e.{name} = {int(value)}" for name, value in state.items())
+    # Both columns come from one header, so known state means both are set:
+    # naming both lets the index above lead straight to the matches.
+    clause = "".join(f" AND e.{name} {'= %d' % state[name] if name in state else 'IN (0,1)'}"
+                     for name in ("unread", "starred"))
     return clause + " AND e.folder IN (SELECT folder FROM folders WHERE keeps_state=1)", info
 
 
@@ -396,11 +401,14 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             hi += 86400
         f["before"] = _dt.datetime.fromtimestamp(hi, _dt.timezone.utc).isoformat()
     where, params = [], []
+    folder_where, folder_params = [], []  # The part of the filters that picks folders.
     for name, column in (("from", "sender"), ("to", "recipients"), ("folder", "folder"), ("attachment", "attachment_names")):
         if name in f:
             where.append(f"e.{column} LIKE ? ESCAPE '\\'")
             value = f[name].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             params.append(f"%{value}%")
+            if column == "folder":
+                folder_where, folder_params = where[-1:], params[-1:]
     if "has" in f:
         if f["has"].lower() != "attachment":
             raise ValueError("Supported has: filter is has:attachment")
@@ -418,6 +426,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         prefix = account_prefix.rstrip("/").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         where.append("e.folder LIKE ? ESCAPE '\\'")
         params.append(prefix + "/%")
+        folder_where, folder_params = folder_where + where[-1:], folder_params + params[-1:]
     lo = _epoch(f["after"]) if "after" in f else None
     hi = _epoch(f["before"]) if "before" in f else None
     if lo is not None and hi is not None and lo >= hi:
@@ -440,7 +449,8 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
     conn = _index.connect(db_path, read_only=True)
     try:
         if state:
-            clause, diagnostics["state"] = _state_scope(conn, state, filt, params)
+            clause, diagnostics["state"] = _state_scope(
+                conn, state, "".join(" AND " + term for term in folder_where), folder_params)
             filt += clause
         ranks: dict[str, float] = {}
         rows: dict[str, sqlite3.Row] = {}

@@ -77,8 +77,16 @@ class StateFixture(MailFixture):
     def find(self, query="", **kwargs):
         return server.search_email(query, semantic=False, **kwargs)
 
+    def state_index(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            return [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE name='idx_emails_state'")]
+        finally:
+            conn.close()
+
     def downgrade_to_version_5(self):
         conn = sqlite3.connect(self.db)
+        conn.execute("DROP INDEX IF EXISTS idx_emails_state")
         for table, columns in (("emails", ("unread", "starred")),
                                ("folders", ("keeps_state", "state_size", "state_mtime"))):
             for column in columns:
@@ -235,6 +243,10 @@ class StateRefreshTests(StateFixture):
         self.assertEqual(self.found(result), ["<both@example.test>", "<unread@example.test>"])
         self.assertTrue(result["freshness"]["current"])
         self.assertEqual(result["diagnostics"]["state"]["excluded_accounts"], ["account1"])
+        # Building the state index reads the whole table: left to a refresh without a deadline.
+        self.assertEqual(self.state_index(), [])
+        self.refresh()
+        self.assertEqual(self.state_index(), ["idx_emails_state"])
 
     def test_flag_changed_in_place_is_re_read_by_a_state_search_only(self):
         self.refresh()
@@ -417,6 +429,31 @@ class StateSearchTests(StateFixture):
         self.assertLessEqual({"is:unread", "is:read", "is:starred", "is:unstarred"},
                              set(result["diagnostics"]["supported_filters"]))
         self.assertNotIn("state", self.find("wombat")["diagnostics"])
+
+    def test_state_filters_are_answered_from_the_state_index(self):
+        self.assertEqual(self.state_index(), ["idx_emails_state"])
+        conn = index.connect(self.db, read_only=True)
+        try:
+            for wanted in ({"unread": True}, {"starred": True}, {"unread": False, "starred": True}):
+                clause, _ = search._state_scope(conn, wanted, "", [])
+                for query in (f"SELECT e.* FROM emails e WHERE 1=1{clause} ORDER BY e.date_ts DESC,e.id DESC LIMIT 200",
+                              f"SELECT COUNT(DISTINCT e.stable_key) FROM emails e WHERE e.sender LIKE '%x%'{clause}"):
+                    plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + query))
+                    self.assertIn("idx_emails_state (folder=? AND unread=? AND starred=?)", plan, wanted)
+            # What was left out is counted from that index alone, whatever else the search filters on.
+            statements = []
+            conn.set_trace_callback(statements.append)
+            search._state_scope(conn, {"unread": True}, " AND e.folder LIKE ? ESCAPE '\\'", ["%Saved%"])
+            conn.set_trace_callback(None)
+            scope = next(statement for statement in statements if "GROUP BY" in statement)
+            plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + scope))
+            self.assertIn("COVERING INDEX idx_emails_state", plan)
+        finally:
+            conn.close()
+        other = self.find(unread=True, sender="nobody@example.test")
+        self.assertEqual(other["count"], 0)
+        self.assertEqual(other["diagnostics"]["state"]["excluded_accounts"], ["account1"])
+        self.assertEqual(other["diagnostics"]["state"]["searched_messages"], 4)
 
     def test_conflicts_and_unknown_values_are_rejected(self):
         for query, options, message in (

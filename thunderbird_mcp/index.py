@@ -51,6 +51,10 @@ _STATE_FIELDS = ("unread", "starred")
 STATUS_WINDOW = 512
 _STATUS = re.compile(rb"(?m)^X-Mozilla-Status:[ \t]*([0-9a-fA-F]{1,8})[ \t]*\r?\n")
 SCHEMA_VERSION = 6
+# Lets a search by read/starred state count each folder's messages of unknown
+# state and find the few unread or starred ones without reading every row.
+# Building it reads the whole table, so a search-time refresh never does.
+_STATE_INDEX = "CREATE INDEX IF NOT EXISTS idx_emails_state ON emails(folder, unread, starred)"
 # Search needs this version's full-text schema; later versions only add or
 # change refresh state, which a search-time refresh migrates within its budget.
 SEARCHABLE_SCHEMA_VERSION = 3
@@ -259,6 +263,8 @@ def _migrate(conn: sqlite3.Connection, deadline: float | None = None) -> None:
     for name, definition in additions.items():
         if name not in columns:
             conn.execute(f"ALTER TABLE emails ADD COLUMN {name} {definition}")
+    if deadline is None:
+        conn.execute(_STATE_INDEX)
     folder_columns = {r[1] for r in conn.execute("PRAGMA table_info(folders)")}
     for name, definition in {"schema_version": "INTEGER DEFAULT 0", "tail_size": "INTEGER",
                              "dir_mtime": "REAL", "anchor_id": "INTEGER", "anchor_offset": "INTEGER",
@@ -852,6 +858,8 @@ def reindex(
     try:
         _wait_at_most(conn, deadline)
         maildir.ensure_schema(conn)
+        if deadline is None:
+            conn.execute(_STATE_INDEX)  # An index migrated by a search has none yet.
         if fresh:
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
         conn.commit()
