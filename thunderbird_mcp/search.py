@@ -266,17 +266,22 @@ es son esta este hay sobre sin
 els les i amb per dels una uns es pel
 """.split())
 
-_vocab_cache: dict = {"token": None, "terms": [], "doc": {}}
+_vocab_cache: dict = {"token": None, "common": {}, "rare": {}, "doc": {}}
 
 
-def _vocab(conn) -> tuple[list[str], dict[str, int]]:
+def _vocab(conn) -> tuple[dict[int, list[str]], dict[int, list[str]], dict[str, int]]:
+    """Indexed terms a typed word may be corrected to, by length: those in three
+    or more messages and the rarer ones; and every term's message count."""
     token = _database_token(conn)
     if token != _vocab_cache["token"]:
-        rows = conn.execute(
-            "SELECT term, doc FROM emails_vocab WHERE doc >= 3 AND length(term) BETWEEN 4 AND 24"
-            " AND term NOT GLOB '*[0-9]*'").fetchall()
-        _vocab_cache.update(token=token, terms=[r[0] for r in rows], doc={r[0]: r[1] for r in rows})
-    return _vocab_cache["terms"], _vocab_cache["doc"]
+        doc = dict(conn.execute(
+            "SELECT term, doc FROM emails_vocab WHERE length(term) BETWEEN 4 AND 24"
+            " AND term NOT GLOB '*[0-9]*'").fetchall())
+        common, rare = {}, {}
+        for term, count in doc.items():
+            (common if count >= 3 else rare).setdefault(len(term), []).append(term)
+        _vocab_cache.update(token=token, doc=doc, common=common, rare=rare)
+    return _vocab_cache["common"], _vocab_cache["rare"], _vocab_cache["doc"]
 
 
 def _plain(word: str) -> str:
@@ -285,18 +290,27 @@ def _plain(word: str) -> str:
 
 
 def _correct(word: str, conn) -> str | None:
-    """Closest common indexed term for a word that looks misspelt, else None."""
+    """Closest indexed term for a word that looks misspelt, else None."""
     word = _plain(word)  # a word that differs from an indexed term only by accents is not misspelt
     if len(word) < 5 or any(c.isdigit() for c in word):
         return None
-    terms, doc = _vocab(conn)
-    if doc.get(word, 0) >= 3 or conn.execute(
-            "SELECT 1 FROM emails_vocab WHERE term = ?", (word,)).fetchone():
+    common, rare, doc = _vocab(conn)
+    if word in doc or conn.execute("SELECT 1 FROM emails_vocab WHERE term = ?", (word,)).fetchone():
         return None
     from rapidfuzz import process
     from rapidfuzz.distance import DamerauLevenshtein
-    hits = process.extract(word, terms, scorer=DamerauLevenshtein.distance,
-                           score_cutoff=1 if len(word) < 8 else 2, limit=5)
+
+    def closest(by_length, edits):
+        # A term whose length differs by more than the allowed edits cannot match.
+        return [hit for length in range(len(word) - edits, len(word) + edits + 1)
+                for hit in process.extract(word, by_length.get(length, ()), scorer=DamerauLevenshtein.distance,
+                                           score_cutoff=edits, limit=5)]
+    hits = closest(common, 1 if len(word) < 8 else 2)
+    # A term in one or two messages may be a misspelling itself, so such terms are
+    # offered only one edit away, and only to a word that otherwise finds nothing,
+    # not even as a prefix.
+    if not hits and not conn.execute("SELECT 1 FROM emails_fts WHERE emails_fts MATCH ? LIMIT 1", (f'"{word}"*',)).fetchone():
+        hits = closest(rare, 1)
     return max(hits, key=lambda h: (-h[1], doc[h[0]]))[0] if hits else None
 
 

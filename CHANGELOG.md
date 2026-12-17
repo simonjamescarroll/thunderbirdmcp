@@ -107,6 +107,10 @@
   now counts the messages matched by keywords in the returned tiers.
 - A search word that differs from an indexed word only by accents is no longer
   handled as a misspelling.
+- Spelling correction also reaches words that occur in only one or two
+  messages: when a search word finds nothing, not even as the start of a word,
+  it also matches such a word one edit away. Corrections towards words in three
+  or more messages are unchanged.
 - Event edits and deletions and task reads no longer need the native companion;
   task changes still do.
 - `create_event` limits the description to what fits one iCalendar line after

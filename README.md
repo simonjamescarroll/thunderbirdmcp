@@ -367,7 +367,7 @@ for delivered capabilities and remaining validation requirements.
 
 ## Search and indexing
 
-Local search combines FTS5 keywords, common-word typo correction, multilingual
+Local search combines FTS5 keywords, typo correction, multilingual
 local embeddings, recency, and optional conversation deduplication. Filters
 include `from:`, `to:`, `folder:`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`,
 `has:attachment`, and `attachment:filename`; `before:` is exclusive.
@@ -383,8 +383,9 @@ list, so it can return fewer results than the limit, or none.
   correction). `subject:"two words"` requires that exact phrase in the subject.
 - Every other word must occur as well. A word of four or more letters also
   matches longer words that start with it, and a misspelt word also matches the
-  common indexed word it is closest to; `diagnostics.spelling_corrections`
-  lists the corrections used.
+  indexed word it is closest to: a word found in three or more messages, or,
+  when the typed word finds nothing at all, a rarer word one edit away.
+  `diagnostics.spelling_corrections` lists the corrections used.
 - If no message matches every word, the search returns related messages
   instead: those whose words carry at least half of the query's weight (rare
   words weigh more, and a word that occurs nowhere weighs most), and, with

@@ -284,7 +284,8 @@ class MatchTests(MailFixture):
                 self.assertEqual(found.diagnostics["tier"], "none")
                 self.assertIn("xylophone", found.diagnostics["unmatchable_keyword_terms"])
         # Two rare words out of three are most of the query.
-        self.assertEqual(self.names(self.find("glaceir hiking licence")), ["glacier"])
+        related = self.find("avalanche hiking licence")
+        self.assertEqual((self.names(related), related.diagnostics["tier"]), (["glacier"], "related"))
 
     def test_typo_is_corrected_inside_the_exact_tier(self):
         found = self.find("zeppelni noon")
@@ -293,6 +294,22 @@ class MatchTests(MailFixture):
         self.assertEqual(found.diagnostics["spelling_corrections"], {"zeppelni": "zeppelin"})
         self.assertEqual(found.diagnostics["tier"], "exact")
         self.assertEqual(self.find("zeppelin noon").diagnostics["spelling_corrections"], {})
+
+    def test_misspelling_of_a_rare_word_is_corrected_when_nothing_else_matches(self):
+        # "glacier" is in one message: too rare to be offered as a correction, unless
+        # the typed word finds nothing and is a single edit away.
+        found = self.find("glaceir hiking")
+        self.assertEqual((self.names(found), found.diagnostics["tier"]), (["glacier"], "exact"))
+        self.assertEqual(found.diagnostics["spelling_corrections"], {"glaceir": "glacier"})
+        for query in ("glaceirr", "glaxiar"):  # two edits away
+            with self.subTest(query=query):
+                missed = self.find(query)
+                self.assertEqual((missed, missed.diagnostics["spelling_corrections"]), ([], {}))
+        # A common word is still preferred, at up to two edits for a long word.
+        self.assertEqual(self.find("zeppeilnn").diagnostics["spelling_corrections"], {"zeppeilnn": "zeppelin"})
+        # The start of an indexed word already matches it and is left alone.
+        self.assertEqual(self.find("glaci").diagnostics["spelling_corrections"], {})
+        self.assertEqual(self.find("glaceir", account_prefix="example.test"), [])
 
     def test_accents_are_not_misspellings(self):
         for query in ("reunión martes", "reunion martes", "REUNIÓN"):
