@@ -81,7 +81,8 @@ def snapshot(path: Path, name: str = "", keeps_state: bool = False, *,
                 state = candidate.lstat()
                 if not stat.S_ISREG(state.st_mode):
                     continue
-                entries.append(Entry(candidate.relative_to(path).as_posix(), _signature(state), state.st_size, state.st_mtime_ns))
+                # Built by hand: Path.relative_to took most of the time of a large listing.
+                entries.append(Entry(f"{subdir}/{candidate.name}", _signature(state), state.st_size, state.st_mtime_ns))
         except FileNotFoundError as exc:
             raise SnapshotChanged("Maildir changed during enumeration") from exc
     entries.sort(key=lambda item: item.relative)
