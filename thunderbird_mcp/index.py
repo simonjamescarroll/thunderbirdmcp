@@ -986,10 +986,15 @@ def reindex(
             if only_state:
                 # No row is added, removed or moved, so the folder stays as
                 # unreconciled as it was: only its state baseline advances.
+                pass_started = time.monotonic()
                 try:
                     _refresh_state(conn, folder, deadline)
                 except _DeadlineReached:
                     conn.rollback()
+                    # Like a parse below: a pass that had (nearly) the whole
+                    # budget would only spend the next search's as well.
+                    if deadline - pass_started >= INTERRUPTED_BUDGET_SHARE * budget:
+                        stats.interrupted = folder.name
                     stats.unrefreshed.append(folder.name)
                     continue
                 after = folder.path.stat()

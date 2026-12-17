@@ -435,6 +435,51 @@ class StateRefreshTests(StateFixture):
         self.assertEqual(self.find(unread=True, deduplicate_threads=False)["count"], 1)  # With time, it catches up.
         self.assertEqual(self.state()["<unread@example.test>"], (0, 0))
 
+    def test_state_pass_that_took_a_whole_budget_waits_until_the_file_changes(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ)
+
+        def slow(source, offset, *identity):
+            time.sleep(0.05)
+            return original(source, offset, *identity)
+        original = index._state_at
+        stale = {"count": 1, "folders": ["Local Folders/Saved"], "reason": "time_budget"}
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+                patch.object(index, "_state_at", side_effect=slow), \
+                patch.object(index, "_refresh_state", wraps=index._refresh_state) as passed:
+            for _ in range(2):
+                result = self.find(unread=True)
+                self.assertEqual(passed.call_count, 1)  # The second search does not spend its budget again.
+                self.assertEqual(result["freshness"]["state_stale"], stale)
+                self.assertFalse(result["freshness"]["current"])
+            self.patch_status(self.local, "read", STARRED, seconds=30)
+            self.find(unread=True)
+            self.assertEqual(passed.call_count, 2)
+        self.assertEqual({key[2] for key in freshness._interrupted}, {"Local Folders/Saved"})
+        self.assertTrue(self.find(unread=True)["freshness"]["current"])  # Another budget, another try.
+
+    def test_maildir_state_pass_that_took_a_whole_budget_is_not_repeated_by_every_search(self):
+        box = self.maildir("Inbox", {f"m{number}": 0 for number in range(12)})
+        self.refresh()
+        directory_time = (box / "cur").stat().st_mtime
+        message = box / "cur" / "m3"
+        message.write_bytes(message.read_bytes().replace(b"Status: 0000", b"Status: 0001"))
+        os.utime(box / "cur", (directory_time, directory_time))
+
+        def slow(*args, **kwargs):
+            for parsed in original(*args, **kwargs):
+                time.sleep(0.05)
+                yield parsed
+        original = maildir.iter_messages
+        stale = {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"}
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.3"}), \
+                patch.object(maildir, "iter_messages", side_effect=slow) as walked:
+            for _ in range(2):
+                result = self.find("numbat", unread=True)
+                self.assertEqual(walked.call_count, 1)
+                self.assertEqual(result["freshness"]["state_stale"], stale)
+        self.assertEqual(self.find("numbat", unread=False)["count"], 1)
+
     def test_appended_mail_is_indexed_even_if_the_state_pass_runs_out_of_time(self):
         self.refresh()
         self.patch_status(self.local, "unread", READ)

@@ -20,9 +20,12 @@ EXAMPLES = 3
 LIVE_LIMIT = 10
 LIVE_SECONDS = 20
 
-# (index, budget, folder) -> (size, mtime) of a folder that had a whole budget
-# to itself and still did not finish. Retrying it unchanged would spend that
-# budget on every search. Shared by the HTTP server's threads; kept small.
+# (index, budget, folder) -> (size, mtime) of a folder whose parse or state pass
+# had a whole budget to itself and still did not finish. Retrying it unchanged
+# would spend that budget on every search. A Maildir is known here by its
+# directory time, which a flag patched into a message file does not change:
+# its state then waits for new mail or a full refresh. Shared by the HTTP
+# server's threads; kept small.
 _interrupted: dict[tuple[str, float, str], tuple[int, float]] = {}
 _interrupted_lock = threading.Lock()
 MAX_INTERRUPTED = 256
@@ -126,10 +129,13 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
         if invalid:
             result["error"] = invalid
         database = str(index.default_db_path())
-        with _interrupted_lock:
-            attempt = [f for f in stale if _interrupted.get((database, seconds, f.name)) != (f.size, f.mtime)]
         # Folders with unindexed mail are refreshed, state included, as ``attempt`` decides.
-        state_only = [f for f in state_stale if f.name not in stale_before]
+        state_alone = [f for f in state_stale if f.name not in stale_before]
+        with _interrupted_lock:
+            waiting = {f.name for f in (*stale, *state_alone)
+                       if _interrupted.get((database, seconds, f.name)) == (f.size, f.mtime)}
+        attempt = [f for f in stale if f.name not in waiting]
+        state_only = [f for f in state_alone if f.name not in waiting]
         if blocked or not seconds:
             reason = blocked or ("error" if result else "disabled")
         elif (attempt or state_only) and time.monotonic() < deadline:
@@ -153,7 +159,8 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
                             del _interrupted[next(iter(_interrupted))]
                 reason = ("index_busy" if stats.index_busy else "needs_background_refresh" if stats.too_large
                           else "time_budget" if stats.unrefreshed or stats.state_unrefreshed
-                          or len(attempt) < len(stale) else "changed_during_read")
+                          or len(attempt) < len(stale) or len(state_only) < len(state_alone)
+                          else "changed_during_read")
                 if stats.attachments_deferred:
                     result["attachments_pending"] = (
                         f"Attachment text and names of {stats.attachments_deferred} just-indexed message(s) "
