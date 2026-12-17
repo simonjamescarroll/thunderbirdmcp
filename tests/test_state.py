@@ -438,9 +438,19 @@ class StateSearchTests(StateFixture):
         state = result["diagnostics"]["state"]
         self.assertEqual(state["excluded_accounts"], ["account1"])
         self.assertEqual((state["excluded_messages"], state["searched_messages"], state["unknown_messages"]), (2, 4, 0))
-        self.assertIn("search_live_email(unread=True)", state["note"])
+        self.assertIn("search_live_email(unread=True)", state["notice"])
+        self.assertNotIn("note", state)
+        # The same sentence at the top of the response, where a few local hits cannot hide it.
+        self.assertEqual(result["notice"], state["notice"])
         args = cli.parser().parse_args(["search", "wombat", "--unread", "--keyword"])
-        self.assertIn("Not searched: account1", cli.render(cli.dispatch(args), args))
+        rendered = cli.render(cli.dispatch(args), args).splitlines()
+        self.assertTrue(rendered[1].startswith("Not searched: account1"), rendered[:2])
+        page = server.search_page("wombat", filters={"unread": True}, deduplicate_threads=False, limit=1)
+        self.assertEqual(page["notice"], state["notice"])
+        self.assertEqual(server.search_page(cursor=page["next_cursor"], limit=1)["notice"], state["notice"])
+        # Nothing left out, nothing to say.
+        self.assertNotIn("notice", self.find("wombat", unread=True, folder="Local Folders"))
+        self.assertNotIn("notice", self.find("wombat"))
         # Even a value left in such a row (say, by an account whose type was misread once) is not used.
         conn = sqlite3.connect(self.db)
         conn.execute("UPDATE emails SET unread=1, starred=0 WHERE folder LIKE 'imap.example.test-1/%'")
@@ -448,6 +458,20 @@ class StateSearchTests(StateFixture):
         conn.close()
         self.assertEqual(self.found(self.find("wombat", unread=True, deduplicate_threads=False)),
                          ["<both@example.test>", "<unread@example.test>"])
+
+    def test_notice_about_left_out_accounts_joins_an_index_build_notice(self):
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
+        conn.commit()
+        conn.close()
+        notice = self.find("wombat", starred=True)["notice"]
+        self.assertTrue(notice.startswith("Not searched: account1."), notice)
+        self.assertIn("search_live_email(starred=True)", notice)
+        self.assertIn("The search index is incomplete", notice)
+        self.assertTrue(self.find("wombat")["notice"].startswith("The search index is incomplete"))
+        scoped = self.find(starred=True, account="account1")
+        self.assertIn("Not searched: account1", scoped["error"])
+        self.assertTrue(scoped["notice"].startswith("The search index is incomplete"))
 
     def test_search_scoped_to_an_imap_account_or_folder_is_an_error_not_an_empty_answer(self):
         for scope in ({"account": "account1"}, {"folder": "INBOX"}, {"folder": "imap.example.test-1"}):

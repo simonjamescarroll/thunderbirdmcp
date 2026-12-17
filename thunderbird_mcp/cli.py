@@ -422,6 +422,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
             if result.get("truncated"):
                 lines[0] += f" · showing {result.get('count', 0)} of {result.get('matched', 'more')} matches"
             lines.append("Folder: " + _safe(result.get("folder", "INBOX")))
+        if result.get("notice"):
+            lines.append(_safe(result["notice"]))
         for row in result.get("results", []):
             lines.append(f"\n{_safe(row.get('id') or '')}  {_safe(row.get('date', ''))}  {_safe(row.get('subject', ''))}")
             lines.append(f"  From: {_safe(row.get('from', row.get('sender', '')))} · {_safe(row.get('folder', ''))}")

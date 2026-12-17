@@ -168,10 +168,13 @@ def search_email(
         result["snippet"] = result.get("snippet", "").replace("\x02", "»").replace("\x03", "«")
     response = {"count": len(results), "results": results,
                 "diagnostics": getattr(results, "diagnostics", {}), "freshness": fresh}
-    state = response["diagnostics"].get("state", {})
+    state, notices = response["diagnostics"].get("state", {}), []
     if state.get("unavailable"):
         # Nothing searched keeps this state: say so, not "no unread mail".
-        response["error"] = state["note"]
+        response["error"] = " ".join(state[key] for key in ("notice", "note") if key in state)
+    elif "notice" in state:
+        # A few local hits must not read as all the unread mail there is.
+        notices.append(state["notice"])
     if live_inbox:
         if has_attachment is not None or attachment is not None:
             response["live_inbox"] = {"results": [], "error": "Attachment filters need the local index."}
@@ -182,10 +185,12 @@ def search_email(
                                                            recipient=recipient, since=since, until=until,
                                                            unread=unread, starred=starred)
     if building:
-        response["notice"] = building["message"]
+        notices.append(building["message"])
     elif _index.build_incomplete():
-        response["notice"] = ("The search index is incomplete because an earlier build stopped; "
-                              "results may miss mail. Call reindex to finish it.")
+        notices.append("The search index is incomplete because an earlier build stopped; "
+                       "results may miss mail. Call reindex to finish it.")
+    if notices:
+        response["notice"] = " ".join(notices)
     return response
 
 
@@ -691,6 +696,10 @@ def search_page(query: str = "", source: str = "local", limit: int = 20,
     result = pagination.search_page(query, source=source, limit=limit, cursor=cursor,
                                     account=account, scopes=scopes, filters=filters,
                                     semantic=semantic, deduplicate_threads=deduplicate_threads)
+    state = (result.get("diagnostics") or {}).get("state", {})
+    if state.get("unavailable") or "notice" in state:
+        # Accounts a read/starred filter left out, on every page of the snapshot.
+        result["notice"] = " ".join(state[key] for key in ("notice", "note") if key in state)
     return {**result, "freshness": fresh} if fresh is not None else result
 
 

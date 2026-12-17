@@ -284,19 +284,17 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
             unknown_here = row["unknown"] if row["kept"] else row["messages"]
             info["unknown_messages"] += unknown_here
             info["searched_messages"] += row["messages"] - unknown_here
-    notes = []
     if stores:
         info["excluded_accounts"] = sorted(_account_for(store) for store in stores)
-        notes.append(
+        # Short: the server repeats it as the response's top-level notice.
+        info["notice"] = (
             f"Not searched: {', '.join(info['excluded_accounts'])}. Thunderbird keeps the read/starred state of "
-            "IMAP and other server-synchronised accounts on the server, not in its local mail files; for IMAP "
-            f"accounts use search_live_email({', '.join(f'{name}={value}' for name, value in state.items())}).")
+            "IMAP accounts on the server, not in local mail files; use "
+            f"search_live_email({', '.join(f'{name}={value}' for name, value in state.items())}) for them.")
     if info["unknown_messages"]:
-        notes.append(f"{info['unknown_messages']} message(s) whose state could not be read from the mail files "
-                     "were left out; reindex reads it where a folder has not been visited yet.")
-    if notes:
-        info["note"] = " ".join(notes)
-    if notes and not info["searched_messages"]:
+        info["note"] = (f"{info['unknown_messages']} message(s) whose state could not be read from the mail files "
+                        "were left out; reindex reads it where a folder has not been visited yet.")
+    if (stores or info["unknown_messages"]) and not info["searched_messages"]:
         info["unavailable"] = True
     clause = "".join(f" AND e.{name} = {int(value)}" for name, value in state.items())
     return clause + " AND e.folder IN (SELECT folder FROM folders WHERE keeps_state=1)", info
