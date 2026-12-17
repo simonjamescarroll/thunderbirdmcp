@@ -279,7 +279,8 @@ class MatchTests(MailFixture):
         self.assertEqual(fallback.diagnostics["tier"], "related")
         strict = self.find("zeppelin noon weekly", match="all")
         self.assertEqual(strict, [])
-        self.assertEqual((strict.diagnostics["tier"], strict.diagnostics["related_withheld"]), ("none", 4))
+        self.assertEqual(strict.diagnostics["tier"], "none")
+        self.assertNotIn("related_withheld", strict.diagnostics)  # "all" does not look for related messages
         with self.assertRaises(ValueError):
             self.find("zeppelin", match="some")
 
@@ -296,6 +297,64 @@ class MatchTests(MailFixture):
                 self.assertEqual(len(self.find("zeppelin weekly", match="any", limit=limit)) - len(auto), withheld)
         whole = self.find("zeppelin weekly", limit=1, _return_all=True)
         self.assertEqual((len(whole), whole.diagnostics["related_withheld"]), (1, 3))
+
+    def test_related_messages_are_looked_for_only_where_they_can_be_returned_or_counted(self):
+        class Recorded:
+            """The search's connection, noting the parameters of every statement."""
+            def __init__(self, conn):
+                self.conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def execute(self, sql, parameters=()):
+                asked.extend(value for value in parameters if isinstance(value, str))
+                return self.conn.execute(sql, parameters)
+
+        connect = index.connect
+        # One message has both words. "all" never returns the others; "auto" would
+        # count them as withheld, unless the exact match already fills the answer.
+        for mode, limit, any_term_pass in (("all", 40, False), ("auto", 40, True), ("auto", 1, False), ("any", 1, True)):
+            with self.subTest(mode=mode, limit=limit):
+                asked = []
+                with patch.object(search._index, "connect", side_effect=lambda *a, **k: Recorded(connect(*a, **k))):
+                    found = self.find("zeppelin weekly", match=mode, limit=limit)
+                self.assertEqual(self.names(found), ["both"])
+                self.assertEqual(any(") OR (" in value for value in asked), any_term_pass)
+        self.vectors(glacier=.95)
+        found = self.find("zeppelin weekly", use=("fts", "vec"), match="all")
+        self.assertEqual((self.names(found), found.diagnostics["keyword_matched"]), (["both"], 1))
+        self.assertFalse(found.diagnostics["candidate_coverage_limited"])
+
+    def test_reranker_reads_only_what_is_returned_and_exact_matches_first(self):
+        class Reranker:
+            def rerank(self, text, documents, batch_size):
+                read.append([document.splitlines()[0] for document in documents])
+                return [1.0] * len(documents)
+
+        read = []
+        every = ("fts", "vec", "rerank")
+        # An old message with both words, and newer ones with one word that are closer in meaning.
+        self.folder("Animals", [mail("old", subject="Old exact", body="quokka marmot", Date="Sat, 02 Nov 2019 10:00:00 +0000"),
+                                *[mail(f"new{i}", subject=f"New related {i}", body="quokka") for i in range(3)]])
+        self.refresh()
+        self.vectors(new0=.9, new1=.9, new2=.9)
+        with patch.object(search, "_cross_encoder", return_value=Reranker()), patch.object(search, "RERANK_TOP", 1):
+            both = self.find("quokka marmot", use=every, match="any")
+            self.assertEqual([row["match_type"] for row in both], ["all_terms", "meaning", "meaning", "meaning"])
+            self.assertEqual(read, [["Old exact"]])
+            del read[:]
+            self.assertEqual(self.names(self.find("quokka marmot", use=every)), ["old"])
+            self.assertEqual(read, [["Old exact"]])
+            # Nothing to return: nothing to read.
+            del read[:]
+            for query, options in (("quokka marmot xylophone", {"use": every, "match": "all"}),
+                                   ("xylophone", {"use": ("fts", "rerank")})):
+                found = self.find(query, **options)
+                self.assertEqual((list(found), found.diagnostics["warnings"], read), ([], [], []))
+        with patch.object(search, "_cross_encoder", return_value=Reranker()):
+            self.find("quokka marmot", use=every)
+        self.assertEqual(read, [["Old exact"]])  # not the three that are withheld
 
     def test_results_are_not_padded_to_the_limit(self):
         found = self.find("glacier hiking", limit=10)

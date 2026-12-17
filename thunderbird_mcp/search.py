@@ -468,7 +468,8 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
     Filters, quoted phrases and subject: terms hold in every mode.
     diagnostics["tier"] names the tiers among the results returned, and
     diagnostics["related_withheld"] is how many more results match="any" would
-    return for the same limit.
+    return for the same limit; "all" does not look for related messages and
+    does not report it.
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
         raise ValueError("limit must be between 1 and 200")
@@ -607,19 +608,11 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         close = SEMANTIC_FLOOR             # the cosine a message needs to count as related
         matched_all = matched_enough = enough_listed = 0
         vectors_cut = False
-        if groups:
-            population = conn.execute(f"SELECT COUNT(*) FROM emails e WHERE 1=1{scope}", scope_params).fetchone()[0]
-            members = (f"SELECT e.id FROM emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?{scope}"
-                       if scope else "SELECT rowid FROM emails_fts WHERE emails_fts MATCH ?")
-            for word, expr in groups.items():
-                holders[word] = {r[0] for r in conn.execute(members, [expr, *scope_params])}
-                # A word found nowhere gets the highest weight: a message that
-                # lacks it is missing most of what was asked for.
-                found = len(holders[word])
-                weight = math.log(1 + (population - found + 0.5) / (found + 0.5))
-                enough += KEYWORD_FLOOR * weight
-                for row_id in holders[word]:
-                    share[row_id] = share.get(row_id, 0.0) + weight
+        strict = []
+        members = (f"SELECT e.id FROM emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?{scope}"
+                   if scope else "SELECT rowid FROM emails_fts WHERE emails_fts MATCH ?")
+        for word, expr in groups.items():
+            holders[word] = {r[0] for r in conn.execute(members, [expr, *scope_params])}
         if required or groups:
             source = f"FROM emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?{filt}"
             listed = (f"SELECT {cols}, snippet(emails_fts, -1, '\x02', '\x03', ' … ', 18) AS snip, "
@@ -634,30 +627,47 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             def expression(op):
                 return " AND ".join([*required, "(" + f" {op} ".join(groups.values()) + ")"] if groups else required)
 
-            # Two keyword lists. First the messages with every term: precise, and
-            # lets a rare word like a project code win.
+            # The messages with every term: precise, and lets a rare word like a
+            # project code win. Listed twice, so that keywords keep their weight
+            # against the semantic list.
             every = [expression("AND"), *params]
             matched_all = matched_enough = conn.execute(f"SELECT COUNT(DISTINCT e.stable_key) {source}", every).fetchone()[0]
             strict = conn.execute(f"{listed}{best_first} LIMIT {_candidate_limit}", every).fetchall() if "fts" in use else []
             enough_listed = add(strict)
-            if len(groups) > 1:
-                # Then the messages with any term: bm25 rewards matching more of
-                # them, which also ranks the semantic neighbours that share a word
-                # with the query. Messages with enough of the terms to be related
-                # are listed even beyond the cut, so weaker matches cannot crowd
-                # them out.
-                ordered = conn.execute(f"SELECT e.id, e.stable_key {source}{best_first}", [expression("OR"), *params]).fetchall()
-                passing = [r for r in ordered if share.get(r[0], 0.0) >= enough]
-                matched_enough = len({r[1] for r in passing})
-                enough_listed = 0
-                if "fts" in use and ordered:
-                    kept = passing[:_candidate_limit]
-                    enough_listed = len({r[1] for r in kept})
-                    ids = {r[0] for r in (*ordered[:_candidate_limit], *kept)}
-                    add(conn.execute(f"{listed} AND e.id IN ({','.join('?' * len(ids))}){best_first}",
-                                     [expression("OR"), *params, *ids]).fetchall())
-            else:
-                add(strict)  # the same list again, so keywords keep their weight against the semantic list
+            add(strict)
+        # Related messages are looked for only where they can be returned, or
+        # counted as withheld: not by "all", and not by "auto" once exact
+        # matches fill the answer. On a large mailbox, ranking every message
+        # that has any of the words costs more than the rest of the search.
+        relatable = match != "all" and (match == "any" or not matched_all or _return_all
+                                        or _places(strict, deduplicate_threads) < limit)
+        if relatable and groups:
+            population = conn.execute(f"SELECT COUNT(*) FROM emails e WHERE 1=1{scope}", scope_params).fetchone()[0]
+            for word, ids in holders.items():
+                # A word found nowhere gets the highest weight: a message that
+                # lacks it is missing most of what was asked for.
+                weight = math.log(1 + (population - len(ids) + 0.5) / (len(ids) + 0.5))
+                enough += KEYWORD_FLOOR * weight
+                for row_id in ids:
+                    share[row_id] = share.get(row_id, 0.0) + weight
+        if relatable and len(groups) > 1:
+            # The messages with any term: bm25 rewards matching more of them,
+            # which also ranks the semantic neighbours that share a word with
+            # the query. Messages with enough of the terms to be related are
+            # listed even beyond the cut, so weaker matches cannot crowd them out.
+            ordered = conn.execute(f"SELECT e.id, e.stable_key {source}{best_first}", [expression("OR"), *params]).fetchall()
+            passing = [r for r in ordered if share.get(r[0], 0.0) >= enough]
+            matched_enough = len({r[1] for r in passing})
+            enough_listed = 0
+            if "fts" in use and ordered:
+                kept = passing[:_candidate_limit]
+                enough_listed = len({r[1] for r in kept})
+                ids = {r[0] for r in (*ordered[:_candidate_limit], *kept)}
+                # Those with every term have their own list above, and their rank
+                # must not depend on whether this one was needed.
+                every_term = set.intersection(*holders.values())
+                add(r for r in conn.execute(f"{listed} AND e.id IN ({','.join('?' * len(ids))}){best_first}",
+                                            [expression("OR"), *params, *ids]) if r["id"] not in every_term)
 
         if meaning:
             try:
@@ -725,6 +735,8 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             # Every candidate already meets the filters and requirements.
             if listing or (required or groups) and all(r["id"] in ids for ids in holders.values()):
                 return "all_terms"
+            if not relatable:
+                return None
             if groups and share.get(r["id"], 0.0) >= enough:
                 return "some_terms"
             if max(similarity.get(r["stable_key"], -1.0), similarity.get(r["message_id"], -1.0)) >= close:
@@ -738,36 +750,39 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             return ranks[k] * (0.6 + 0.4 * 0.5 ** (age_days / RECENCY_HALF_LIFE_DAYS))
 
         order = sorted((k for k in ranks if kinds[k]), key=score, reverse=True)
-        if meaning and order and "rerank" in use:
+        order.sort(key=lambda k: kinds[k] != "all_terms")  # stable: the exact tier comes first
+        with_related = match == "any" or match == "auto" and not (order and kinds[order[0]] == "all_terms")
+        shown = [k for k in order if with_related or kinds[k] == "all_terms"]
+        if meaning and shown and "rerank" in use:
             try:
-                order = _rerank(conn, meaning, order, rows)
+                # Only what can be returned is read, exact matches first, so that
+                # related ones take none of the places among the RERANK_TOP.
+                shown = _rerank(conn, meaning, shown, rows)
+                shown.sort(key=lambda k: kinds[k] != "all_terms")
             except Exception:
                 diagnostics["warnings"].append("Optional reranking is unavailable; keyword and semantic ranking retained.")
-        order.sort(key=lambda k: kinds[k] != "all_terms")  # stable: the exact tier stays first
         exact, related, seen = [], [], set()
-        for k in order:
-            r = rows[k]
+        for k in (*shown, *(k for k in order if not with_related and kinds[k] != "all_terms")):
             # One result per conversation: RT tickets and lists produce dozens of
             # messages per thread that would otherwise fill the whole page.
-            refs = json.loads(r["references_json"] or "[]")
-            sig = refs[0] if refs else r["in_reply_to"] or r["message_id"] or k
+            sig = _conversation(rows[k], k)
             if deduplicate_threads and sig in seen:
                 continue
             seen.add(sig)
-            result = {**_result(r), "match_type": kinds[k]}
+            (exact if kinds[k] == "all_terms" else related).append(k)
+        out = exact + (related if with_related else [])
+        returned = []
+        for k in out if _return_all else out[:limit]:
+            returned.append({**_result(rows[k]), "match_type": kinds[k]})
             if state:
                 # Shown only by a search that had this state checked for currency.
-                result.update(unread=bool(r["unread"]), starred=bool(r["starred"]))
-            (exact if kinds[k] == "all_terms" else related).append(result)
-        with_related = match == "any" or (match == "auto" and not exact)
-        shown = related if with_related else []
-        out = exact + shown
-        returned = out if _return_all else out[:limit]
+                returned[-1].update(unread=bool(rows[k]["unread"]), starred=bool(rows[k]["starred"]))
         # Both describe the answer as returned, after the limit.
         diagnostics["tier"] = "+".join(name for name, part in (
             ("exact", exact), ("related", len(returned) > len(exact))) if part) or "none"
-        room = len(related) if _return_all else max(0, limit - len(exact))
-        diagnostics["related_withheld"] = 0 if with_related else min(len(related), room)
+        if match != "all":
+            room = len(related) if _return_all else max(0, limit - len(exact))
+            diagnostics["related_withheld"] = 0 if with_related else min(len(related), room)
         diagnostics["keyword_matched"] = matched_enough if with_related else matched_all
         diagnostics["ranked_candidates"] = len(out)
         diagnostics["candidate_coverage_limited"] = (
@@ -777,6 +792,18 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         return SearchResults(returned, diagnostics=diagnostics)
     finally:
         conn.close()
+
+
+def _conversation(row, key: str) -> str:
+    """What the messages of one thread have in common."""
+    refs = json.loads(row["references_json"] or "[]")
+    return refs[0] if refs else row["in_reply_to"] or row["message_id"] or key
+
+
+def _places(listed, deduplicate_threads: bool) -> int:
+    """How many results the listed rows make."""
+    keys = {_messages.key_for_row(row): row for row in listed}
+    return len({_conversation(row, key) for key, row in keys.items()} if deduplicate_threads else keys)
 
 
 def _rerank(conn, text: str, order: list[str], rows: dict) -> list[str]:

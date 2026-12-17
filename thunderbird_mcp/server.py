@@ -134,7 +134,7 @@ def search_email(
     back; match="any" lists both, exact first. Nothing pads the list, so it
     may be short or empty. Each result's match_type is all_terms, some_terms
     or meaning; diagnostics.related_withheld counts the related results that
-    match="any" would add at the same limit.
+    match="any" would add at the same limit (absent for match="all").
     account selects a local account folder.
     Separate sender/recipient/folder filters are literal substring matches.
     since and until accept ISO dates; until includes that whole calendar day.
