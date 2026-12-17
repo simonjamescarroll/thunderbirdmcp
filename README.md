@@ -215,6 +215,7 @@ tbmail accounts                         # Account IDs and identities; no credent
 tbmail search 'from:alex storage' --limit 5
 tbmail search 'folder:INBOX after:2026-11-01' --keyword
 tbmail search --live --unread --limit 5  # Fresh IMAP mail, default INBOX
+tbmail search --unread --starred --keyword  # Local Folders and POP3 mail only; IMAP state needs --live
 tbmail search 'folder:Archive receipt' --live --account account2
 tbmail search 'has:attachment agreement' --keyword
 tbmail search --attachment report.pdf --account account2
@@ -368,7 +369,8 @@ for delivered capabilities and remaining validation requirements.
 Local search combines FTS5 keywords, common-word typo correction, multilingual
 local embeddings, recency, and optional conversation deduplication. Filters
 include `from:`, `to:`, `folder:`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`,
-`has:attachment`, and `attachment:filename`; `before:` is exclusive.
+`has:attachment`, `attachment:filename`, and `is:unread`, `is:read`,
+`is:starred`, `is:unstarred`; `before:` is exclusive.
 The separate `since`/`until` parameters accept dates, with `until` including that
 whole day. Empty search lists recent mail. `semantic=False`/`--keyword` uses only
 keywords; search diagnostics explain when semantic search is unavailable.
@@ -412,10 +414,41 @@ indexed message counts as a full refresh, so a moved profile is parsed once. Mai
 time are parsed as usual, including attachment extraction, which can overrun the
 budget by up to ten seconds per PDF (see the limits below).
 
-Status flags and deletions that Thunderbird writes in place do not make results
-stale; they, attachment text and folders that disappeared are handled by the
-next full refresh (`tbmail reindex` or the timer), which keeps the IDs of mail
-indexed at search time. A search-time refresh never deletes another folder's
+**Read and starred state is searchable for Local Folders, POP3 and feed
+accounts only.** `search_email(unread=..., starred=...)`, the `is:` operators
+and `tbmail search --unread/--read/--starred/--unstarred` read it from the
+`X-Mozilla-Status` header in the mail file. Thunderbird rewrites that header
+only for those account types. For IMAP (and Exchange) it keeps the state on the
+server and in its own summary database, and the downloaded copy always says
+"read", so the local index cannot know it. A state-filtered search therefore
+leaves IMAP accounts out and names them in a top-level `notice` and in
+`diagnostics.state`, whose counts are of all messages in the searched folders;
+scoped to an IMAP account or folder it returns an error instead of an empty
+list. Use
+`search_live_email(unread=..., starred=...)` / `tbmail search --live` for IMAP,
+or `bridge_search` when the add-on is connected. A message whose header
+Thunderbird could not rewrite (absent, or not in the message's first 512 bytes)
+has unknown state: it is left out and counted in `diagnostics.state`. Before a
+state-filtered search, a changed mail file has the state of its indexed
+messages re-read at their recorded offsets (no message is parsed; a Maildir
+folder has its message files listed for this) within the same time budget. If
+that could not finish, `freshness.state_stale` names the folders and the reason;
+results from them may show an older state. Results carry `unread` and `starred`
+only in such a search. Other searches do no work for state: one that indexes
+newly arrived mail leaves the state of the folder's earlier messages to the
+next state-filtered search or full refresh. A few Thunderbird actions change the state without
+rewriting the header (for example marking a whole thread read from the message
+list), so the file can lag behind what Thunderbird shows. An index built by an
+earlier version gets the state from one `tbmail reindex`, or from the first
+state-filtered search, without parsing mail again. A full refresh also builds
+the lookup index on folder and state that keeps "all unread mail" fast on a
+large index; a search never builds it, so until then such a search reads every
+row of the folders it covers.
+
+Deletions that Thunderbird writes in place and status flags outside such a
+search do not make results stale; they, attachment text and folders that
+disappeared are handled by the next full refresh (`tbmail reindex` or the
+timer), which keeps the IDs of mail indexed at search time. A search-time refresh never deletes another folder's
 messages. Nothing is refreshed, and the index schema is not upgraded, while a
 background build runs, when refresh is off, or when the policy does not permit
 `reindex`. If another process holds the index, the search uses the index as it
@@ -446,7 +479,8 @@ existing files or write inside Thunderbird mail storage.
 
 `search_live_email` / `tbmail search --live` searches one server folder, default
 INBOX. Words and quoted phrases use IMAP text matching and combine with AND;
-header/date filters and `--unread`/`--read` are supported. Live dates require
+header/date filters, `--unread`/`--read` and `--starred`/`--unstarred` (also
+`is:unread` and the other `is:` operators) are supported. Live dates require
 `YYYY-MM-DD` and use the message header's calendar day; timestamps are rejected.
 Results are headers, ordered by newest UID, and report omitted matches.
 Live threads follow reply headers within that folder, bounded to 100 candidates

@@ -104,6 +104,8 @@ class Folder:
     path: Path  # absolute path to the mbox file
     size: int
     mtime: float
+    # Whether Thunderbird writes read/starred changes into this folder's files.
+    keeps_state: bool = False
 
 
 _PREF = re.compile(r'^user_pref\(("(?:[^"\\]|\\.)*"),\s*(.+)\);$')
@@ -131,7 +133,14 @@ def _server_order(server: str) -> tuple[int, str]:
     return (int(digits), server) if server.startswith("server") and digits.isdigit() else (sys.maxsize, server)
 
 
-def mail_stores(profile: Path) -> list[tuple[Path, str]]:
+def _readable_prefs(profile: Path) -> dict:
+    try:
+        return read_prefs(profile)
+    except (OSError, UnicodeError):
+        return {}
+
+
+def mail_stores(profile: Path, prefs: dict | None = None) -> list[tuple[Path, str]]:
     """Return each mail store root with the prefix of its folder names.
 
     ImapMail and Mail hold one directory per account, so their folder names
@@ -148,36 +157,59 @@ def mail_stores(profile: Path) -> list[tuple[Path, str]]:
     for root in covered:
         if root.is_dir():
             names.update(child.name for child in root.iterdir())
-    try:
-        prefs = read_prefs(profile)
-    except (OSError, UnicodeError):
-        prefs = {}
+    prefs = _readable_prefs(profile) if prefs is None else prefs
     servers = {key.split(".")[2] for key in prefs
                if key.startswith("mail.server.") and key.endswith((".directory", ".directory-rel"))}
     for server in sorted(servers, key=_server_order):
-        candidates = []
-        relative = prefs.get(f"mail.server.{server}.directory-rel")
-        if isinstance(relative, str) and relative.startswith("[ProfD]"):
-            candidates.append(profile / relative[len("[ProfD]"):].lstrip("/\\"))
-        absolute = prefs.get(f"mail.server.{server}.directory")
-        if isinstance(absolute, str) and absolute and Path(absolute).expanduser().is_absolute():
-            candidates.append(Path(absolute).expanduser())
-        for candidate in candidates:
-            try:
-                directory = candidate.resolve(strict=True)
-            except (OSError, RuntimeError):
-                continue
-            if not directory.is_dir():
-                continue
-            overlaps = any(directory == root or root in directory.parents or directory in root.parents
-                           for root in covered)
-            name = urllib.parse.unquote(directory.name)
-            if not overlaps and name not in names:
-                stores.append((directory, name))
-                covered.append(directory)
-                names.add(name)
-            break
+        directory = _server_directory(profile, prefs, server)
+        if directory is None:
+            continue
+        overlaps = any(directory == root or root in directory.parents or directory in root.parents
+                       for root in covered)
+        name = urllib.parse.unquote(directory.name)
+        if not overlaps and name not in names:
+            stores.append((directory, name))
+            covered.append(directory)
+            names.add(name)
     return stores
+
+
+def _server_directory(profile: Path, prefs: dict, server: str) -> Path | None:
+    """The existing directory prefs.js records for an account's mail, resolved."""
+    candidates = []
+    relative = prefs.get(f"mail.server.{server}.directory-rel")
+    if isinstance(relative, str) and relative.startswith("[ProfD]"):
+        candidates.append(profile / relative[len("[ProfD]"):].lstrip("/\\"))
+    absolute = prefs.get(f"mail.server.{server}.directory")
+    if isinstance(absolute, str) and absolute and Path(absolute).expanduser().is_absolute():
+        candidates.append(Path(absolute).expanduser())
+    for candidate in candidates:
+        try:
+            directory = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if directory.is_dir():
+            return directory
+    return None
+
+
+# Account types whose folders are Thunderbird's nsMsgLocalMailFolder. Only that
+# class writes a read or starred change into the mail file (X-Mozilla-Status);
+# IMAP, Exchange and news keep it on the server and in the .msf database, and
+# an IMAP offline copy always says "read".
+_STATE_IN_FILES = frozenset({"none", "pop3", "rss"})
+
+
+def state_directories(profile: Path, prefs: dict) -> dict[Path, bool]:
+    """Each account's mail directory, and whether read/starred state is kept in its files."""
+    kept = {}
+    for server in sorted({key.split(".")[2] for key in prefs
+                          if key.startswith("mail.server.") and key.endswith(".type")}, key=_server_order):
+        directory = _server_directory(profile, prefs, server)
+        if directory is not None:
+            # Two accounts sharing a directory: trust it only if both keep state.
+            kept[directory] = kept.get(directory, True) and prefs[f"mail.server.{server}.type"] in _STATE_IN_FILES
+    return kept
 
 
 def _folder_name(profile: Path, mbox: Path, stores: list[tuple[Path, str]] | None = None) -> str:
@@ -204,7 +236,8 @@ def discover_folders(profile: Path, *, files: bool = True) -> list[Folder]:
     """
     from .maildir import discover, is_maildir
     folders: list[Folder] = []
-    stores = mail_stores(profile)
+    prefs = _readable_prefs(profile)  # Parsed once: this runs before every search.
+    stores = mail_stores(profile, prefs)
     for root, _ in stores:
         if not root.is_dir():
             continue
@@ -228,6 +261,18 @@ def discover_folders(profile: Path, *, files: bool = True) -> list[Folder]:
                 folders.append(Folder(name=_folder_name(profile, mbox, stores), path=mbox,
                                       size=st.st_size, mtime=st.st_mtime))
     folders.extend(discover(profile, stores, files=files))
+    kept, known = state_directories(profile, prefs), {}
+    for folder in folders if any(kept.values()) else ():
+        parent = folder.path.parent
+        if parent not in known:
+            try:
+                resolved = parent.resolve()
+            except (OSError, RuntimeError):
+                known[parent] = False
+            else:
+                # The nearest account directory above the folder decides.
+                known[parent] = next((kept[above] for above in (resolved, *resolved.parents) if above in kept), False)
+        folder.keeps_state = known[parent]
     folders.sort(key=lambda f: f.name.lower())
     return folders
 

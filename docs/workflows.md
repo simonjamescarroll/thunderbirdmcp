@@ -96,6 +96,10 @@ tbmail call search_page --args '{"source":"live","scopes":[{"account":"account1"
 
 A new local search first indexes mail added to the searched folders within
 `TB_SEARCH_REFRESH_SECONDS` and reports it in `freshness`; continuation pages do not.
+`filters` accepts `unread` and `starred` for both sources. Locally they cover
+Local Folders and POP3 mail only: Thunderbird does not keep the read/starred
+state of IMAP accounts in its mail files, so those accounts are left out and
+named in `diagnostics.state`. Use `"source":"live"` for them.
 Private snapshots last one hour, retain at most 5,000 results, and remain stable
 when new mail arrives. Live fan-out accepts up to ten explicit scopes. Results
 report known matches, omitted items, failed scopes, moved/deleted page entries,

@@ -1299,6 +1299,7 @@ class ToolTests(BridgeCase):
         self.assertIsNone(params["account_id"])
         self.assertEqual(params["to_ms"] - params["from_ms"], 24 * 3600 * 1000)
         self.assertIs(params["unread"], True)
+        self.assertIsNone(params["flagged"])
         row = found["results"][0]
         self.assertEqual(row["reference"], f"thunderbird://bridge/account1/{SESSION}/1")
         self.assertEqual((row["account"], row["folder"], row["message_id"]),
@@ -1320,6 +1321,17 @@ class ToolTests(BridgeCase):
                 bridge.parse_reference(bad)
         with self.assertRaises(ValueError):
             server.bridge_get_message(row["reference"], max_body_chars=50_001)
+
+    def test_flagged_filter_is_passed_on_and_an_addon_that_ignores_it_is_not_believed(self):
+        calls = []
+        self.addon(_addon_handler(calls))  # Answers two unflagged rows whatever is asked.
+        found = server.bridge_search("synthetic", flagged=False)
+        self.assertIs(calls[-1][1]["flagged"], False)
+        self.assertEqual(found["count"], 2)
+        ignored = server.bridge_search("synthetic", flagged=True)
+        self.assertIs(calls[-1][1]["flagged"], True)
+        self.assertEqual((ignored["error"], ignored["results"], ignored["count"]), ("addon_outdated", [], 0))
+        self.assertIn("thunderbird-mcp-setup --bridge --apply", ignored["message"])
 
     def test_a_search_cut_short_says_so_and_where(self):
         cut = {"complete": False, "stopped": "time_limit",
@@ -1685,6 +1697,7 @@ function header(i) {
           read: false, flagged: false, tags: [], size: 1,
           folder: {id: "account1:/" + folder, accountId: "account1", path: folder, name: folder, specialUse: []}};
 }
+const queries = [];
 function messenger(total, delayMs) {
   let position = 0;
   const page = async () => {
@@ -1694,7 +1707,7 @@ function messenger(total, delayMs) {
     return {id: position < total ? "list" : null, messages};
   };
   return {
-    messages: {query: async () => page(), continueList: async () => page(),
+    messages: {query: async info => { queries.push(info); return page(); }, continueList: async () => page(),
                abortList: async () => { calls.push("abortList"); }},
     accounts: {list: async () => [{id: "account2", identities: [{id: "id2"}]}]},
     compose: {beginNew: async () => { calls.push("beginNew"); return {id: 1, windowId: 1}; },
@@ -1714,6 +1727,9 @@ async function run(fake, body) {
   const out = {};
   out.broad = await run(messenger(5000, 0), ops => ops.search({query: "match", limit: 5, time_limit_ms: 60000}));
   out.cut = await run(messenger(100000, 150), ops => ops.search({query: "", limit: 3, time_limit_ms: 1000}));
+  await run(messenger(1, 0), ops => ops.search({query: "", unread: true, flagged: true}));
+  await run(messenger(1, 0), ops => ops.search({query: "", flagged: false}));
+  out.states = queries.map(info => [info.read, info.flagged]);
   const restricted = {mode: "new", to: ["x@example.invalid"], body: "x", account_id: "account2",
                       require_account_identity: true};
   try {
@@ -1788,6 +1804,9 @@ class AddonPackageTests(unittest.TestCase):
                          [cut["scanned"] - 1, cut["scanned"] - 2, cut["scanned"] - 3])
         self.assertEqual(cut["stopped_in"]["path"], f"/Year{2000 + (cut['scanned'] - 1) // 1000}")
         self.assertEqual(cut["stopped_in"]["account_id"], "account1")
+
+        # Read and starred state go to Thunderbird's own query, and only when asked for.
+        self.assertEqual(out["states"], [[None, None], [None, None], [False, True], [None, False]])
 
         # With an account restriction, a draft is refused before any window opens or anything is saved.
         self.assertEqual(out["draft"], "draft_destination_unknown")

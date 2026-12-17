@@ -130,13 +130,18 @@ class CallTests(unittest.TestCase):
         self.assertEqual(theirs[0]["arguments"]["query"], "from:" + case["sender"])
         self.assertNotIn("searchBody", theirs[0]["arguments"])
 
-    def test_body_text_uses_gloda_and_state_filters_reach_the_addon_only(self):
+    def test_body_text_uses_gloda_and_state_filters_reach_both_sides(self):
         case = self._case("state-unread-keywords")
         theirs = benchmark.theirs_calls(case, self.FOLDERS)[0]["arguments"]
         self.assertTrue(theirs["searchBody"] and theirs["unreadOnly"])
         ours = benchmark.ours_call(case, semantic=True)
-        self.assertEqual(ours["unsupported"], ["unread"])
+        self.assertEqual(ours["unsupported"], [])
+        self.assertIs(ours["arguments"]["unread"], True)
+        self.assertNotIn("starred", ours["arguments"])
         self.assertFalse(ours["arguments"]["deduplicate_threads"])
+        starred = benchmark.ours_call(self._case("state-flagged-dates"), semantic=False)
+        self.assertIs(starred["arguments"]["starred"], True)
+        self.assertEqual(starred["unsupported"], [])
 
     def test_message_id_and_attachment_name_calls(self):
         case = self._case("header-message-id")

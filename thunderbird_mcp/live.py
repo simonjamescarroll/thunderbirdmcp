@@ -250,8 +250,8 @@ def _summary(msg, locator: Locator, *, raw_header: bytes | None = None) -> dict:
         "reference_scope": "account_folder_uidvalidity",
     }
     if raw_header is not None:
-        flags = imaplib.ParseFlags(raw_header)
-        result["unread"] = b"\\seen" not in {flag.lower() for flag in flags}
+        flags = {flag.lower() for flag in imaplib.ParseFlags(raw_header)}
+        result.update(unread=b"\\seen" not in flags, starred=b"\\flagged" in flags)
         size = _SIZE.search(raw_header)
         result["size"] = int(size[1]) if size else None
     return result
@@ -282,24 +282,25 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
                  account: str | None = None, sender: str | None = None,
                  recipient: str | None = None, subject: str | None = None,
                  since: str | None = None, until: str | None = None,
-                 unread: bool | None = None, _snapshot_limit: int | None = None,
-                 _deadline: float | None = None) -> dict:
+                 unread: bool | None = None, starred: bool | None = None,
+                 _snapshot_limit: int | None = None, _deadline: float | None = None) -> dict:
     """Search one live folder, returning headers without marking messages read.
 
     Words/quoted phrases are literal IMAP TEXT matches joined with AND. Supports
     from:, to:, folder:, after:, before:; before is exclusive, until inclusive.
     Date filters use the Date header's calendar day. No semantic ranking occurs.
+    unread/starred (or is:unread, is:read, is:starred, is:unstarred) match the
+    server's \\Seen and \\Flagged flags.
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
     if _snapshot_limit is not None and not 1 <= _snapshot_limit <= 5000:
         raise ValueError("snapshot limit must be between 1 and 5000")
     _text(query, "Query", empty=True)
-    if unread is not None and not isinstance(unread, bool):
-        raise ValueError("unread must be true, false, or omitted")
-    from .search import _parse
+    from .search import _parse, _state_filters
     text, filters = _parse(query)
-    if set(filters) - {"from", "to", "folder", "after", "before"}:
+    state = _state_filters(filters, unread, starred)
+    if set(filters) - {"from", "to", "folder", "after", "before", "is"}:
         raise ValueError("Live search does not support attachment filters; use local search")
     for name, value in (("from", sender), ("to", recipient), ("folder", folder), ("after", since)):
         if value is not None:
@@ -335,8 +336,10 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
         criteria.extend(("SENTSINCE", _imap_date(lower)))
     if upper is not None:
         criteria.extend(("SENTBEFORE", _imap_date(upper)))
-    if unread is not None:
-        criteria.append("UNSEEN" if unread else "SEEN")
+    if "unread" in state:
+        criteria.append("UNSEEN" if state["unread"] else "SEEN")
+    if "starred" in state:
+        criteria.append("FLAGGED" if state["starred"] else "UNFLAGGED")
     config = outgoing.account_config(account)
     deadline = time.monotonic() + OPERATION_SECONDS if _deadline is None else _deadline
     if _deadline is not None:
