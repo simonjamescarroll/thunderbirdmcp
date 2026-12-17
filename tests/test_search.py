@@ -283,6 +283,20 @@ class MatchTests(MailFixture):
         with self.assertRaises(ValueError):
             self.find("zeppelin", match="some")
 
+    def test_tier_diagnostics_describe_the_results_within_the_limit(self):
+        # One exact match and three related ones.
+        cut = self.find("zeppelin weekly", match="any", limit=1)
+        self.assertEqual(([row["match_type"] for row in cut], cut.diagnostics["tier"]), (["all_terms"], "exact"))
+        self.assertEqual(self.find("zeppelin weekly", match="any", limit=2).diagnostics["tier"], "exact+related")
+        # What match="any" would add to this answer: nothing when the exact match fills it.
+        for limit, withheld in ((1, 0), (2, 1), (3, 2), (4, 3), (40, 3)):
+            with self.subTest(limit=limit):
+                auto = self.find("zeppelin weekly", limit=limit)
+                self.assertEqual(auto.diagnostics["related_withheld"], withheld)
+                self.assertEqual(len(self.find("zeppelin weekly", match="any", limit=limit)) - len(auto), withheld)
+        whole = self.find("zeppelin weekly", limit=1, _return_all=True)
+        self.assertEqual((len(whole), whole.diagnostics["related_withheld"]), (1, 3))
+
     def test_results_are_not_padded_to_the_limit(self):
         found = self.find("glacier hiking", limit=10)
         self.assertEqual(self.names(found), ["glacier"])

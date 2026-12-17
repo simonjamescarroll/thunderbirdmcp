@@ -466,6 +466,9 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
     match="auto" returns the exact tier, or the related tier when no message is
     exact; "all" returns only the exact tier; "any" returns both, exact first.
     Filters, quoted phrases and subject: terms hold in every mode.
+    diagnostics["tier"] names the tiers among the results returned, and
+    diagnostics["related_withheld"] is how many more results match="any" would
+    return for the same limit.
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
         raise ValueError("limit must be between 1 and 200")
@@ -759,15 +762,19 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         with_related = match == "any" or (match == "auto" and not exact)
         shown = related if with_related else []
         out = exact + shown
-        diagnostics["tier"] = "+".join(name for name, part in (("exact", exact), ("related", shown)) if part) or "none"
-        diagnostics["related_withheld"] = len(related) - len(shown)
+        returned = out if _return_all else out[:limit]
+        # Both describe the answer as returned, after the limit.
+        diagnostics["tier"] = "+".join(name for name, part in (
+            ("exact", exact), ("related", len(returned) > len(exact))) if part) or "none"
+        room = len(related) if _return_all else max(0, limit - len(exact))
+        diagnostics["related_withheld"] = 0 if with_related else min(len(related), room)
         diagnostics["keyword_matched"] = matched_enough if with_related else matched_all
         diagnostics["ranked_candidates"] = len(out)
         diagnostics["candidate_coverage_limited"] = (
             matched_all > list(kinds.values()).count("all_terms")
             or with_related and (matched_enough > enough_listed or vectors_cut))
         diagnostics["omitted_ranked_candidates"] = 0 if _return_all else max(0, len(out) - limit)
-        return SearchResults(out if _return_all else out[:limit], diagnostics=diagnostics)
+        return SearchResults(returned, diagnostics=diagnostics)
     finally:
         conn.close()
 

@@ -400,9 +400,9 @@ list, so it can return fewer results than the limit, or none.
 - `match` (`--match`) selects the tiers: `auto` (default) as above; `all` only
   messages with every word, never related ones; `any` both, exact first.
 - Each result has `match_type`: `all_terms`, `some_terms` or `meaning`.
-  `diagnostics.tier` says which tiers were returned and
+  `diagnostics.tier` says which tiers the returned results come from and
   `diagnostics.related_withheld` how many related results `match="any"` would
-  add.
+  add at the same limit (none when exact matches already fill it).
 
 The separate `since`/`until` parameters accept dates, with `until` including that
 whole day. Empty search lists recent mail. `semantic=False`/`--keyword` uses only
