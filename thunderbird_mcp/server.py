@@ -119,13 +119,21 @@ def search_email(
     sender: str | None = None, recipient: str | None = None,
     semantic: bool = True, deduplicate_threads: bool = True,
     has_attachment: bool | None = None, attachment: str | None = None,
-    account: str | None = None, live_inbox: bool = False,
+    account: str | None = None, live_inbox: bool = False, match: str = "auto",
 ) -> dict:
     """Search local mail by words or meaning, returning durable references.
 
-    query accepts from:, to:, folder:, after:YYYY-MM-DD, before:YYYY-MM-DD,
-    has:attachment, and attachment:filename. Extracted attachment text is
-    searchable alongside message bodies. account selects a local account folder.
+    query accepts "quoted phrases" (exact wording, required), subject:word or
+    subject:"exact phrase" (repeatable), from:, to:, folder:, after:YYYY-MM-DD,
+    before:YYYY-MM-DD, has:attachment, and attachment:filename. Extracted
+    attachment text is searchable alongside message bodies.
+    Results are messages with every query word; when there are none, related
+    ones (most of the words, or close in meaning). match="all" never falls
+    back; match="any" lists both, exact first. Nothing pads the list, so it
+    may be short or empty. Each result's match_type is all_terms, some_terms
+    or meaning; diagnostics.related_withheld counts related results that
+    match="any" would add.
+    account selects a local account folder.
     Separate sender/recipient/folder filters are literal substring matches.
     since and until accept ISO dates; until includes that whole calendar day.
     Empty query lists recent mail. Set semantic=False for quick keyword search;
@@ -158,6 +166,7 @@ def search_email(
         folder=folder, sender=sender, recipient=recipient, since=since,
         until=until, deduplicate_threads=deduplicate_threads,
         has_attachment=has_attachment, attachment=attachment, account_prefix=account_prefix,
+        match=match,
     )
     for result in results:
         result["snippet"] = result.get("snippet", "").replace("\x02", "»").replace("\x03", "«")
@@ -190,7 +199,7 @@ def search_live_email(
     """Search current IMAP mail without waiting for Thunderbird to download it.
 
     Search one folder (default INBOX) with server text/header/date filters.
-    Supports from:, to:, folder:, after:YYYY-MM-DD, before:YYYY-MM-DD.
+    Supports from:, to:, subject:, folder:, after:YYYY-MM-DD, before:YYYY-MM-DD.
     Empty query lists recent mail. Dates use message header calendar days.
     This is not semantic or extracted attachment text search.
     Results include references usable with get_email, get_thread, draft_reply,
@@ -661,10 +670,12 @@ def manage_folder(action: str, folder: str, destination: str | None = None,
 def search_page(query: str = "", source: str = "local", limit: int = 20,
                 cursor: str | None = None, account: str | None = None,
                 scopes: list[dict] | None = None, filters: dict | None = None,
-                semantic: bool = False, deduplicate_threads: bool = True) -> dict:
+                semantic: bool = False, deduplicate_threads: bool = True,
+                match: str = "auto") -> dict:
     """Search a stable one-hour snapshot; use next_cursor for continuation and inspect coverage.
 
-    Local snapshots retain up to 5000 ranked results. Live searches accept up to
+    Local snapshots retain up to 5000 ranked results; query syntax and match
+    work as in search_email. Live searches accept up to
     ten explicit {account, folder} scopes and return partial failures. New mail
     does not shift pages; moved/deleted live messages appear in page_errors.
     """
@@ -676,7 +687,8 @@ def search_page(query: str = "", source: str = "local", limit: int = 20,
         fresh = _refresh_before_search(query, folder, prefix, semantic)
     result = pagination.search_page(query, source=source, limit=limit, cursor=cursor,
                                     account=account, scopes=scopes, filters=filters,
-                                    semantic=semantic, deduplicate_threads=deduplicate_threads)
+                                    semantic=semantic, deduplicate_threads=deduplicate_threads,
+                                    match=match)
     return {**result, "freshness": fresh} if fresh is not None else result
 
 

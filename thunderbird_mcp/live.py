@@ -287,7 +287,7 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
     """Search one live folder, returning headers without marking messages read.
 
     Words/quoted phrases are literal IMAP TEXT matches joined with AND. Supports
-    from:, to:, folder:, after:, before:; before is exclusive, until inclusive.
+    from:, to:, subject:, folder:, after:, before:; before is exclusive, until inclusive.
     Date filters use the Date header's calendar day. No semantic ranking occurs.
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
@@ -299,7 +299,7 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
         raise ValueError("unread must be true, false, or omitted")
     from .search import _parse
     text, filters = _parse(query)
-    if set(filters) - {"from", "to", "folder", "after", "before"}:
+    if set(filters) - {"from", "to", "folder", "after", "before", "subject"}:
         raise ValueError("Live search does not support attachment filters; use local search")
     for name, value in (("from", sender), ("to", recipient), ("folder", folder), ("after", since)):
         if value is not None:
@@ -329,6 +329,8 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
     if "to" in filters:
         recipient_value = _quoted(filters["to"])
         criteria.extend(("OR", "TO", recipient_value, "CC", recipient_value))
+    for value in filters.get("subject", ()):
+        criteria.extend(("SUBJECT", _quoted(value.strip('"'))))
     if subject is not None:
         criteria.extend(("SUBJECT", _quoted(subject)))
     if lower is not None:

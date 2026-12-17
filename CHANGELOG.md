@@ -4,6 +4,18 @@
 
 ### Added
 
+- **Exact phrases, subject terms and match modes in local search.**
+  `"a quoted phrase"` must occur word for word and `subject:word` /
+  `subject:"a phrase"` must match in the subject (the operator can be repeated;
+  `search_live_email` maps it to IMAP `SUBJECT`). `search_email`, `search_page`
+  and `tbmail search --match` take `match`: `auto` (default) returns the
+  messages with every query word, or related ones when there are none; `all`
+  never falls back; `any` returns both, exact first. Each result has a
+  `match_type` (`all_terms`, `some_terms`, `meaning`), and `diagnostics` gains
+  `tier`, `related_withheld`, `spelling_corrections` and `phrases`.
+  `scripts/h2h_corpus.py` adds 59 calibration queries over the benchmark
+  mailbox (`h2h_benchmark.py ours --dev`, `summary`); the two thresholds below
+  were tuned on them, not on the 99 published queries.
 - **Head-to-head search benchmark.** `scripts/h2h_corpus.py` generates a
   deterministic synthetic mailbox (3,193 messages, two accounts, PDF/DOCX/XLSX
   attachments) with 99 labelled queries in nine categories, and
@@ -83,6 +95,16 @@
 
 ### Changed
 
+- **Local search no longer pads its results.** It used to rank every message
+  that had any query word, plus the 400 nearest by meaning, and fill the list
+  up to the limit. It now returns the messages that have every word, and only
+  when there are none the related ones: messages whose words carry at least
+  half of the query's weight (rarer words weigh more; a word that occurs
+  nowhere weighs most), and semantic neighbours with a cosine similarity of at
+  least 0.5. A search can therefore return fewer results than the limit, or
+  none; quotes, which were ignored, now require the phrase. Use `match="any"`
+  to see related messages next to exact ones. `diagnostics.keyword_matched`
+  now counts the messages matched by keywords in the returned tiers.
 - Event edits and deletions and task reads no longer need the native companion;
   task changes still do.
 - `create_event` limits the description to what fits one iCalendar line after
