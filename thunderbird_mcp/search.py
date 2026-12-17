@@ -650,6 +650,9 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 enough += KEYWORD_FLOOR * weight
                 for row_id in ids:
                     share[row_id] = share.get(row_id, 0.0) + weight
+            # A message with exactly that share must pass, and the same weights
+            # added in another order differ in their last bits.
+            enough -= 1e-9
         if relatable and len(groups) > 1:
             # The messages with any term: bm25 rewards matching more of them,
             # which also ranks the semantic neighbours that share a word with

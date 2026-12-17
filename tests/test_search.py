@@ -380,6 +380,18 @@ class MatchTests(MailFixture):
         related = self.find("avalanche hiking licence")
         self.assertEqual((self.names(related), related.diagnostics["tier"]), (["glacier"], "related"))
 
+    def test_message_with_exactly_half_of_the_weight_is_related(self):
+        # Two pairs of equally rare words in 100 messages: one message has one word of each pair.
+        self.account = self.profile / "ImapMail" / "half.test"
+        self.account.mkdir()
+        self.folder("INBOX", [mail("half", body="alphaword betaword"), mail("less", body="gammaword"),
+                              *[mail(f"beta{i}", body="betaword") for i in range(6)],
+                              *[mail(f"delta{i}", body="deltaword") for i in range(7)],
+                              *[mail(f"filler{i}", body="nothing") for i in range(85)]])
+        self.refresh()
+        found = self.find("alphaword betaword gammaword deltaword", account_prefix="half.test")
+        self.assertEqual([(row["message_id"], row["match_type"]) for row in found], [("<half@example.test>", "some_terms")])
+
     def test_typo_is_corrected_inside_the_exact_tier(self):
         found = self.find("zeppelni noon")
         self.assertEqual(self.names(found), ["zeppelin0", "zeppelin1", "zeppelin2"])
