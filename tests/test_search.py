@@ -497,3 +497,21 @@ class StandoutTests(MailFixture):
         self.assertEqual(self.find(filler=0, other=.45), [])
         scoped = self.find(filler=0, other=.45, account_prefix="example.test")
         self.assertEqual([row["message_id"] for row in scoped], ["<target@example.test>"])
+
+    def test_vectors_of_deleted_messages_neither_set_the_bar_nor_take_candidate_places(self):
+        target = next(row["stable_key"] for row in self.rows() if row["message_id"] == "<target@example.test>")
+
+        def find(deleted):
+            keys = [target, *(f"mid:<deleted{i}@example.test>" for i in range(len(deleted)))]
+            matrix = np.array([unit(.85), *map(unit, deleted)], dtype=np.float32)
+            with patch.object(search._cache, "get", return_value=(keys, matrix)), \
+                 patch.object(search, "_embedder", return_value=FakeModel()):
+                return search.search("icy mountain walk", use=("fts", "vec"), db_path=self.db)
+        # Embeddings outlive their messages until the next embedding run. 110 of
+        # them just below the one message that exists would raise the bar above it.
+        found = find([.80 + i / 2750 for i in range(110)])
+        self.assertEqual([(row["message_id"], row["match_type"]) for row in found], [("<target@example.test>", "meaning")])
+        # More of them than the semantic list is long, all closer than that message.
+        found = find([.99 - i / 10000 for i in range(450)])
+        self.assertEqual([row["message_id"] for row in found], ["<target@example.test>"])
+        self.assertFalse(found.diagnostics["candidate_coverage_limited"])

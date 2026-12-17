@@ -192,6 +192,8 @@ class _VectorCache:
         self.token = None
         self.keys: list[str] = []
         self.matrix = np.zeros((0, 384), dtype=np.float32)
+        self.live_for = None
+        self.live_keys = np.zeros(0, dtype=bool)
 
     def get(self, conn: sqlite3.Connection):
         with self.lock:
@@ -215,6 +217,23 @@ class _VectorCache:
             self.matrix = m / np.linalg.norm(m, axis=1, keepdims=True) if valid else m
             self.token = token
         return self.keys, self.matrix
+
+    def live(self, conn: sqlite3.Connection, keys: list[str], scope: str = "", scope_params=()) -> np.ndarray:
+        """Which of ``keys`` belong to a message that is indexed (and inside ``scope``).
+
+        A vector stays behind when its message is deleted, until embeddings are
+        next built. Listing the indexed messages takes about 70 ms per 100,000,
+        so the answer is kept until the index or the vectors change.
+        """
+        token = _database_token(conn), tuple(scope_params)
+        with self.lock:
+            if self.live_for is None or self.live_for[0] != token or self.live_for[1] is not keys:
+                indexed = set()
+                for row in conn.execute(f"SELECT e.stable_key,e.message_id FROM emails e WHERE 1=1{scope}", scope_params):
+                    indexed.update(row)
+                self.live_keys = np.fromiter((key in indexed for key in keys), dtype=bool, count=len(keys))
+                self.live_for = token, keys
+            return self.live_keys
 
 
 def _database_token(conn, table="emails"):
@@ -646,15 +665,14 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                         raise ValueError("Invalid query embedding")
                     scores = matrix @ (q / np.linalg.norm(q))
                     similarity = dict(zip(keys, scores.tolist()))
-                    ordinary = scores
-                    if scope:  # like the term statistics, only from this account's mail
-                        inside = set()
-                        for r in conn.execute(f"SELECT e.stable_key,e.message_id FROM emails e WHERE 1=1{scope}", scope_params):
-                            inside.update((r["stable_key"], r["message_id"]))
-                        ordinary = scores[[key in inside for key in keys]]
+                    # Only messages that exist say what is ordinary and can be
+                    # candidates and, like the term statistics, only this account's.
+                    live = _cache.live(conn, keys, scope, scope_params)
+                    ordinary = scores[live]
                     if len(ordinary) >= STANDOUT_POPULATION:
                         close = max(close, float(ordinary.mean() + SEMANTIC_STANDOUT * ordinary.std()))
-                    ranked = [keys[i] for i in np.argsort(-scores)]
+                    nearest = np.argsort(-scores)
+                    ranked = [keys[i] for i in nearest[live[nearest]]]
                     eligible = None  # embedding key -> a row that meets the filters and requirements
                     if filt or required:
                         eligible = {}
