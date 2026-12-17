@@ -21,6 +21,9 @@ corpus = _load("h2h_corpus")  # first: the harness imports it by name
 benchmark = _load("h2h_benchmark")
 MAILS = corpus.corpus()
 CASES = corpus.cases(MAILS)
+DEV_CASES = corpus.cases(MAILS, dev=True)
+# The published add-on run was made on exactly these mbox bytes.
+PUBLISHED_MBOX_SHA256 = "a9f2c4faf3e383fa5fa4c5012098dba00696f140add44034dafb95885cee2479"
 
 
 class CorpusTests(unittest.TestCase):
@@ -77,7 +80,25 @@ class CorpusTests(unittest.TestCase):
             inbox = Path(summary["profile"]) / "Mail" / corpus.ACCOUNTS["work"] / "Inbox"
             self.assertEqual(inbox.read_bytes().count(b"\nFrom - ") + 1, summary["folders"][f"{corpus.ACCOUNTS['work']}/Inbox"])
             self.assertEqual(summary["messages"], len(MAILS))
+            self.assertEqual(summary["mbox_sha256"], PUBLISHED_MBOX_SHA256)
             self.assertEqual(benchmark.load_cases(Path(temporary)), CASES)
+            self.assertEqual(benchmark.load_cases(Path(temporary), dev=True), DEV_CASES)
+
+    def test_calibration_queries_are_labelled_and_separate_from_the_published_ones(self):
+        self.assertEqual({case["category"] for case in DEV_CASES}, set(corpus.CATEGORIES))
+        self.assertEqual(len({case["id"] for case in DEV_CASES}), len(DEV_CASES))
+        self.assertFalse({case["id"] for case in DEV_CASES} & {case["id"] for case in CASES})
+        asked = lambda case: tuple(case.get(key) for key in ("text", "subject", "sender", "recipient", "attachment_name", "message_id"))
+        self.assertFalse({asked(case) for case in DEV_CASES} & {asked(case) for case in CASES})
+        for case in DEV_CASES:
+            if case["category"] == "negative":
+                self.assertEqual(case["expected"], [], case["id"])
+            else:
+                self.assertTrue(1 <= len(case["expected"]) <= corpus.K, case["id"])
+        # Only look-alike groups (reminders, remittances, itineraries, invoices) are shared targets.
+        published = {message_id for case in CASES for message_id in case["expected"]}
+        shared = [case["id"] for case in DEV_CASES if published & set(case["expected"])]
+        self.assertEqual(shared, ["dev-keywords-entries", "dev-typo-breakdown", "dev-typo-evening", "dev-typo-trimestre"])
 
 
 class ScoreTests(unittest.TestCase):
@@ -142,6 +163,21 @@ class CallTests(unittest.TestCase):
         starred = benchmark.ours_call(self._case("state-flagged-dates"), semantic=False)
         self.assertIs(starred["arguments"]["starred"], True)
         self.assertEqual(starred["unsupported"], [])
+
+    def test_phrases_and_subject_words_use_this_projects_operators(self):
+        phrase = benchmark.ours_call(self._case("phrase-spare-key"), semantic=False)
+        self.assertEqual(phrase["arguments"]["query"], '"left the spare key with the neighbour"')
+        subject = benchmark.ours_call(self._case("header-subject-parking"), semantic=False)
+        self.assertEqual(subject["arguments"]["query"], "subject:parking subject:permit subject:renewal")
+        both = benchmark.ours_call(self._case("header-sender-subject"), semantic=False)
+        self.assertEqual((both["arguments"]["query"], both["arguments"]["sender"]), ("subject:mockups", corpus.P["paolo"][1]))
+        self.assertEqual([phrase["unsupported"], subject["unsupported"], both["unsupported"]], [[], [], []])
+
+    def test_summary_table_covers_both_modes_of_a_calibration_run(self):
+        results = {case["id"]: {"ids": [benchmark._bare(i) for i in case["expected"]], "latency_ms": [2.0]} for case in DEV_CASES}
+        table = benchmark.summary_table({"queries": "dev", "modes": {"keyword": {"results": results}, "default": {"results": results}}})
+        self.assertIn("| shared | keyword | 31 | 1.00 | 1.00 | 1.00 | 1.00 | | | 2 |", table)
+        self.assertIn("| negative | default | 11 | | | | | 0 | 0 | 2 |", table)
 
     def test_message_id_and_attachment_name_calls(self):
         case = self._case("header-message-id")

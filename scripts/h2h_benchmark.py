@@ -12,6 +12,10 @@ K results, each with the most favourable single call its documented tools allow
                                                      run the add-on in a throwaway,
                                                      network-less Thunderbird
   h2h_benchmark.py report --ours A.json --competitor B.json --out results.json
+  h2h_benchmark.py ours --dev --corpus DIR --out D.json
+                                                     the calibration queries, which
+                                                     search thresholds are tuned on
+  h2h_benchmark.py summary D.json                    this project's scores alone
 
 Nothing here reads a real Thunderbird profile or a real mail index.
 """
@@ -163,13 +167,14 @@ class Mcp:
 def ours_call(case: dict, *, semantic: bool, k: int = corpus.K) -> dict:
     """The call an agent would make to this project's tools for a case.
 
-    search_email has no phrase or subject operator, so those conditions cannot
-    be expressed; 'unsupported' lists them.
+    A phrase goes in quotes, each subject word in a subject: operator, and
+    unread or starred state in the unread and starred filters.
     """
     if "message_id" in case:
         return {"tool": "get_email", "arguments": {"reference": case["message_id"]}, "unsupported": []}
-    text = case.get("text") or case.get("subject") or ""
-    arguments = {"query": f'"{text}"' if case.get("phrase") else text, "limit": k, "semantic": semantic,
+    text = case.get("text", "")
+    words = [f'"{text}"' if case.get("phrase") else text, *(f"subject:{word}" for word in case.get("subject", "").split())]
+    arguments = {"query": " ".join(filter(None, words)), "limit": k, "semantic": semantic,
                  "deduplicate_threads": False}
     for condition, parameter in (("sender", "sender"), ("recipient", "recipient"), ("after", "since"),
                                  ("before", "until"), ("attachment_name", "attachment")):
@@ -181,8 +186,6 @@ def ours_call(case: dict, *, semantic: bool, k: int = corpus.K) -> dict:
         if condition in case:
             arguments[parameter] = case[condition]
     unsupported = []
-    unsupported += ["phrase"] if case.get("phrase") else []
-    unsupported += ["subject field"] if "subject" in case else []
     return {"tool": "search_email", "arguments": arguments, "unsupported": unsupported}
 
 
@@ -321,11 +324,11 @@ def paired_difference(cases: list[dict], first: dict, second: dict, metric: str 
 # ---------------------------------------------------------------- shared run pieces
 
 
-def load_cases(corpus_dir: Path) -> list[dict]:
+def load_cases(corpus_dir: Path, *, dev: bool = False) -> list[dict]:
     data = json.loads((corpus_dir / "queries.json").read_text(encoding="utf-8"))
     if data["corpus_version"] != corpus.CORPUS_VERSION:
         raise ValueError("queries.json was written by another corpus version")
-    return data["cases"]
+    return corpus.cases(dev=True) if dev else data["cases"]
 
 
 def run_cases(cases: list[dict], ask, repeat: int) -> dict:
@@ -373,7 +376,7 @@ def corpus_digest(corpus_dir: Path) -> str:
 
 def run_ours(args) -> dict:
     from thunderbird_mcp import __version__, index, search
-    cases = load_cases(args.corpus)
+    cases = load_cases(args.corpus, dev=args.dev)
     profile = args.corpus / "profile"
     work = Path(tempfile.mkdtemp(prefix="h2h-ours-"))
     try:
@@ -421,6 +424,7 @@ def run_ours(args) -> dict:
         commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         return {
             "system": "thunderbird-mcp (this project)", "version": __version__, "commit": commit, "run_at": now(),
+            "queries": "dev" if args.dev else "published",
             "machine": machine(), "corpus_sha256": corpus_digest(args.corpus), "k": corpus.K, "repeat": args.repeat,
             "interface": "MCP stdio: python -m thunderbird_mcp.server (tools search_email, get_email)",
             "thunderbird_must_be_running": False,
@@ -648,6 +652,8 @@ def report(args) -> dict:
     theirs = json.loads(args.competitor.read_text(encoding="utf-8"))
     if ours["corpus_sha256"] != theirs["corpus_sha256"]:
         raise SystemExit("The two runs used different corpora")
+    if ours.get("queries") == "dev":
+        raise SystemExit("The calibration queries were never put to the add-on; use the summary command")
     cases = corpus.cases()
     systems = {"ours_keyword": ours["modes"]["keyword"], "ours_default": ours["modes"]["default"],
                "addon": theirs["modes"]["addon"]}
@@ -703,6 +709,24 @@ def markdown_tables(data: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def summary_table(ours: dict) -> str:
+    """This project alone, per category and mode, for an `ours` run on either query set."""
+    cases = corpus.cases(dev=ours.get("queries") == "dev")
+    lines = ["| Category | Mode | Cases | Recall@10 | Precision | MRR | Top-1 | Cases with any result | Results | Median ms |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    tables = {mode: summarise(cases, ours["modes"][mode]["results"]) for mode in ("keyword", "default")}
+    for category in [*corpus.CATEGORIES, "shared", "all"]:
+        for mode, table in tables.items():
+            row = table[category]
+            if "recall_at_k" in row:
+                lines.append(f"| {category} | {mode} | {row['positive_cases']} | {row['recall_at_k']:.2f} | {row['precision']:.2f} | "
+                             f"{row['mrr']:.2f} | {row['top1']:.2f} | | | {row['latency_median_ms']:.0f} |")
+            elif category == "negative":
+                lines.append(f"| negative | {mode} | {row['negative_cases']} | | | | | {row['negative_cases_with_false_positives']} | "
+                             f"{row['false_positive_results']} | {row['latency_median_ms']:.0f} |")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -711,7 +735,10 @@ def main(argv=None) -> int:
         sub.add_argument("--corpus", type=Path, required=True, help="Directory written by h2h_corpus.py")
         sub.add_argument("--out", type=Path, required=True)
         sub.add_argument("--repeat", type=int, default=3, help="Times each query is asked, for latency")
-        if name != "ours":
+        if name == "ours":
+            sub.add_argument("--dev", action="store_true",
+                             help="Ask the calibration queries (h2h_corpus.dev_specs) instead of the published ones")
+        else:
             sub.add_argument("--xpi", type=Path, required=True, help="The add-on release file")
             sub.add_argument("--bridge", type=Path, required=True, help="mcp-bridge.cjs of the same tag")
             sub.add_argument("--tag", required=True)
@@ -725,11 +752,13 @@ def main(argv=None) -> int:
     sub.add_argument("--ours", type=Path, required=True)
     sub.add_argument("--competitor", type=Path, required=True)
     sub.add_argument("--out", type=Path, required=True)
-    sub = commands.add_parser("tables")
-    sub.add_argument("results", type=Path)
+    for name in ("tables", "summary"):
+        sub = commands.add_parser(name)
+        sub.add_argument("results", type=Path)
     args = parser.parse_args(argv)
-    if args.command == "tables":
-        print(markdown_tables(json.loads(args.results.read_text(encoding="utf-8"))), end="")
+    if args.command in {"tables", "summary"}:
+        data = json.loads(args.results.read_text(encoding="utf-8"))
+        print(markdown_tables(data) if args.command == "tables" else summary_table(data), end="")
         return 0
     if args.command == "competitor":
         return run_competitor(args)

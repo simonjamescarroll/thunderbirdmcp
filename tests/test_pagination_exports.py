@@ -35,11 +35,31 @@ class PaginationExportTests(MailFixture):
         self.folder("INBOX", [mail(str(i), subject="quantum project") for i in range(3)])
         self.refresh()
         with policy.context(policy.Policy(principal="one")):
-            first = pagination.search_page("the quantum missing98765", limit=1)
+            first = pagination.search_page("the quantum", limit=1)
+            absent = pagination.search_page("the quantum missing98765", limit=1)
         self.assertIn("the", first["diagnostics"]["ignored_keyword_terms"])
-        self.assertIn("missing98765", first["diagnostics"]["unmatchable_keyword_terms"])
+        self.assertIn("missing98765", absent["diagnostics"]["unmatchable_keyword_terms"])
+        self.assertEqual((absent["count"], absent["next_cursor"], absent["coverage_complete"]), (0, None, True))
         with policy.context(policy.Policy(principal="two")), self.assertRaises(PermissionError):
             pagination.search_page(cursor=first["next_cursor"])
+
+    def test_snapshot_holds_the_tiers_the_match_mode_asks_for(self):
+        self.folder("INBOX", [mail("both", body="quantum lattice"),
+                              *[mail(f"quantum{i}", body="quantum notes") for i in range(2)],
+                              *[mail(f"lattice{i}", body="lattice notes") for i in range(5)]])
+        self.refresh()
+        exact = pagination.search_page("quantum lattice", limit=1, deduplicate_threads=False)
+        self.assertEqual((exact["snapshot_results"], exact["next_cursor"]), (1, None))
+        self.assertEqual(exact["diagnostics"]["related_withheld"], 2)
+        self.assertTrue(exact["coverage_complete"])
+        both = pagination.search_page("quantum lattice", limit=2, deduplicate_threads=False, match="any")
+        self.assertEqual((both["snapshot_results"], both["known_matching_messages"]), (3, 3))
+        self.assertEqual([row["match_type"] for row in both["results"]], ["all_terms", "some_terms"])
+        last = pagination.search_page(cursor=both["next_cursor"], limit=2)
+        self.assertEqual([row["match_type"] for row in last["results"]], ["some_terms"])
+        self.assertEqual(pagination.search_page("quantum lattice missing98765", match="all")["count"], 0)
+        with self.assertRaises(ValueError):
+            pagination.search_page("quantum", source="live", match="any")
 
     def test_export_frozen_bytes_collision_plan_and_checksum_resume(self):
         self.folder("INBOX", [mail("one", body="Reviewed original")])

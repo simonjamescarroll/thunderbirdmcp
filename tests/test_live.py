@@ -188,6 +188,11 @@ class LiveTests(unittest.TestCase):
         call = next(call for call in self.connection.calls if call[0] == "SEARCH")
         self.assertIn(b'"one\\" OR ALL \\"two"', call)
 
+    def test_subject_operator_becomes_a_server_subject_match(self):
+        live.search_email('notes subject:budget subject:"third quarter"')
+        call = next(call for call in self.connection.calls if call[0] == "SEARCH")
+        self.assertEqual(call[-6:], ("TEXT", b'"notes"', "SUBJECT", b'"budget"', "SUBJECT", b'"third quarter"'))
+
     def test_wrong_uid_does_not_return_someone_elses_message(self):
         self.connection.wrong_uid = True
         with self.assertRaises(LookupError):

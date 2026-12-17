@@ -314,6 +314,7 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(tools["search_live_email"].annotations.openWorldHint)
                     self.assertIn("account", tools["draft_email"].inputSchema["properties"])
                     self.assertIn("has_attachment", tools["search_email"].inputSchema["properties"])
+                    self.assertEqual(tools["search_email"].inputSchema["properties"]["match"]["default"], "auto")
                     self.assertIn("find_mail", [p.name for p in (await session.list_prompts()).prompts])
                     templates = await session.list_resource_templates()
                     self.assertIn("thunderbird://message/{key}",
@@ -352,7 +353,15 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
                     saved = await call("get_draft", {"draft_id": draft["draft_id"]})
                     self.assertIn("sender@example.test", json.dumps(saved))
                     self.assertIn("<integration@example.test>", json.dumps(saved))
-                    error = await session.call_tool("search_email", {"query": "before:nonsense"})
+                    phrase = await call("search_email", {"query": '"fixture body" subject:integration', "semantic": False})
+                    self.assertEqual((phrase["count"], phrase["results"][0]["match_type"]), (1, "all_terms"))
+                    self.assertEqual(phrase["diagnostics"]["tier"], "exact")
+                    absent = await call("search_email", {"query": "integration unfindablewordxyz", "semantic": False, "match": "any"})
+                    self.assertEqual((absent["count"], absent["diagnostics"]["tier"]), (0, "none"))
+                    for query in ("before:nonsense", '"unclosed'):
+                        error = await session.call_tool("search_email", {"query": query})
+                        self.assertTrue(error.isError, query)
+                    error = await session.call_tool("search_email", {"query": "integration", "match": "most"})
                     self.assertTrue(error.isError)
 
     async def test_calendar_and_invitation_tools_through_protocol(self):

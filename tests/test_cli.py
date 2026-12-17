@@ -84,6 +84,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(search.call_args.args, ("project meeting from:example",))
         self.assertEqual(search.call_args.kwargs["limit"], 4)
 
+    def test_search_passes_the_match_mode_and_explains_the_tiers(self):
+        with patch("thunderbird_mcp.server.search_email", return_value={"results": []}) as search:
+            cli.dispatch(cli.parser().parse_args(["search", '"exact phrase"', "subject:report", "--match", "any"]))
+            cli.dispatch(cli.parser().parse_args(["search", "report"]))
+        self.assertEqual(search.call_args_list[0].args, ('"exact phrase" subject:report',))
+        self.assertEqual([call.kwargs["match"] for call in search.call_args_list], ["any", "auto"])
+        with self.assertRaises(ValueError):
+            cli.dispatch(cli.parser().parse_args(["search", "report", "--live", "--match", "all"]))
+        args = cli.parser().parse_args(["search", "report"])
+        self.assertIn("these are related", cli.render({"results": [], "diagnostics": {"tier": "related"}}, args))
+        withheld = cli.render({"results": [], "diagnostics": {"tier": "exact", "related_withheld": 2}}, args)
+        self.assertIn("2 related results not shown; add --match any", withheld)
+        self.assertNotIn("these are related", withheld)
+
     def test_search_can_list_recent_mail_without_semantics(self):
         with patch("thunderbird_mcp.server.search_email", return_value={"results": []}) as search:
             cli.dispatch(cli.parser().parse_args(["search", "--keyword", "--all-messages", "--sender", "person"]))

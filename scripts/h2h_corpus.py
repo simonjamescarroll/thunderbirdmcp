@@ -1135,6 +1135,104 @@ def specs() -> list[dict]:
     ]
 
 
+def dev_specs() -> list[dict]:
+    """Calibration queries: the same mailbox and rule as specs(), with other words.
+
+    Search thresholds are tuned on these so the published queries stay a test set.
+    The mailbox cannot grow (the published add-on run is tied to its bytes), so the
+    targets are background messages and hand-written messages that no published
+    query expects, except where a group of look-alike messages is shared.
+    """
+    c = _spec
+    work, home = "work", "home"
+    return [
+        # header
+        c("dev-header-sender-dates", "header", "Mail from lena.fischer@altamira-systems.example.test in September 2026",
+          sender=P["lena"][1], after="2026-09-01", before="2026-09-30"),
+        c("dev-header-sender-name", "header", "Mail from Kofi Mensah in October 2025",
+          sender="Kofi Mensah", after="2025-10-01", before="2025-10-31"),
+        c("dev-header-recipient-dates", "header", "Mail sent to msoler@iberdata.example.test in the first half of 2026",
+          recipient=P["msoler"][1], after="2026-01-01", before="2026-06-30"),
+        c("dev-header-subject-hotel", "header", "Subject contains: hotel rotterdam", subject="hotel rotterdam"),
+        c("dev-header-subject-stock", "header", "Subject contains: stock system", subject="stock system"),
+        c("dev-header-subject-spanish", "header", "Asunto: calendario saffron", subject="calendario saffron"),
+        c("dev-header-subject-dates", "header", "Subject 'purchase order approval' in May 2026",
+          subject="purchase order approval", after="2026-05-01", before="2026-05-31"),
+        c("dev-header-sender-subject", "header", "Mail from noreply@ciwatch.example.test with 'failed' in the subject",
+          sender=WORK_ROBOTS[0][1], subject="failed"),
+        c("dev-header-message-id", "header", "The message with a given Message-ID", message_id=f"<bg-work-inbox-0100@{MID_DOMAIN}>"),
+        # phrase
+        c("dev-phrase-key", "phrase", "Exact phrase", text="I left the key", phrase=True),
+        c("dev-phrase-mistake", "phrase", "Exact phrase", text="by mistake the invoice was", phrase=True),
+        c("dev-phrase-open-items", "phrase", "Exact phrase", text="the two open items", phrase=True),
+        c("dev-phrase-handover", "phrase", "Exact phrase", text="the first Quillon handover", phrase=True),
+        c("dev-phrase-entrega", "phrase", "Frase exacta", text="se hace la entrega al cliente", phrase=True),
+        c("dev-phrase-hotel", "phrase", "Exact phrase with several answers",
+          text="The hotel in Lisbon confirmed a late arrival for Monday", phrase=True),
+        # keywords
+        c("dev-keywords-tracking", "keywords", "Keywords", text="tracking portal consignment"),
+        c("dev-keywords-quota", "keywords", "Keywords", text="storage quota"),
+        c("dev-keywords-cover", "keywords", "Keywords", text="policy schedule cover levels"),
+        c("dev-keywords-region", "keywords", "Keywords", text="buckets region downtime"),
+        c("dev-keywords-entries", "keywords", "Keywords with several answers", text="late entries monthly billing"),
+        c("dev-keywords-planos", "keywords", "Palabras clave", text="planos planta baja"),
+        c("dev-keywords-agua", "keywords", "Palabras clave", text="agua caliente tercero"),
+        # state
+        c("dev-state-unread-sender", "state", "Unread mail from chloe.bernard@atelier-nord.example.test",
+          sender=P["chloe"][1], unread=True),
+        c("dev-state-flagged-sender", "state", "Starred mail from palves@lusotech.example.test", sender=P["palves"][1], flagged=True),
+        c("dev-state-folder-keywords", "state", "In the work Projects folder: ethics board orchard",
+          text="ethics board orchard", account=work, folder="Projects"),
+        c("dev-state-folder-sender", "state", "In the work Archives folder: mail from kofi@harbourline.example.test",
+          sender=P["kofi"][1], account=work, folder="Archives"),
+        # attachment file names
+        c("dev-attname-headcount", "attachment_name", "Attachment named Q3_headcount_plan.xlsx", attachment_name="Q3_headcount_plan.xlsx"),
+        c("dev-attname-lease", "attachment_name", "Attachment with 'lease-agreement-2025' in the name", attachment_name="lease-agreement-2025"),
+        c("dev-attname-sensor", "attachment_name", "Attachment named sensor-export-week31.csv", attachment_name="sensor-export-week31.csv"),
+        c("dev-attname-budget", "attachment_name", "Attachments with 'budget-tamarind' in the name", attachment_name="budget-tamarind"),
+        c("dev-attname-agenda", "attachment_name", "Attachments named agenda-568.docx", attachment_name="agenda-568.docx"),
+        # words only inside attachments
+        c("dev-atttext-pdf-tenancy", "attachment_text", "Words inside a PDF", text="tenancy previous calendar year", in_attachment=True),
+        c("dev-atttext-pdf-asesoria", "attachment_text", "Palabras dentro de un PDF", text="asesoría fiscal segundo trimestre", in_attachment=True),
+        c("dev-atttext-pdf-audit", "attachment_text", "Words inside a PDF", text="audit sample INV-3742", in_attachment=True),
+        c("dev-atttext-docx-credit", "attachment_text", "Words inside a DOCX", text="credit note INV-7283", in_attachment=True),
+        c("dev-atttext-xlsx-receipt", "attachment_text", "Words inside an XLSX", text="receipt number A64286", in_attachment=True),
+        # paraphrase
+        c("dev-para-strike", "paraphrase", "Describes one message", text="dock workers walkout pushing back the ship departure",
+          expect=["n-dmitri-2"]),
+        c("dev-para-monitor", "paraphrase", "Describes one message", text="screen is no longer covered so fixing it costs us money",
+          expect=["n-warranty-4"]),
+        c("dev-para-crown", "paraphrase", "Describes one message", text="dad needs dental work over two appointments",
+          expect=["n-kw-dentist-foil"]),
+        c("dev-para-exits", "paraphrase", "Describes one message", text="emergency doors were obstructed during the inspection",
+          expect=["n-walkthrough-foil"]),
+        c("dev-para-horario", "paraphrase", "Describe un mensaje", text="horario de verano de la gestoría", expect=["n-isabel-2"]),
+        c("dev-para-papeles", "paraphrase", "Describe un mensaje", text="qué documentación exige el propietario para prolongar el arrendamiento",
+          expect=["n-padron-foil"]),
+        # typos: the first three misspell a word that occurs in three or more messages
+        c("dev-typo-breakdown", "typo", "Two letters swapped", text="payment released breakdwon", corrected="payment released breakdown"),
+        c("dev-typo-evening", "typo", "Two letters swapped", text="check-in free evenign", corrected="check-in free evening"),
+        c("dev-typo-trimestre", "typo", "Dos letras intercambiadas", text="factura servicios trimetsre", corrected="factura servicios trimestre"),
+        c("dev-typo-surcharge", "typo", "Two letters swapped", text="fuel surchrage", corrected="fuel surcharge"),
+        c("dev-typo-auditors", "typo", "Two letters swapped", text="auditros evidence folders", corrected="auditors evidence folders"),
+        c("dev-typo-outage", "typo", "Two letters swapped", text="outgae report", corrected="outage report"),
+        # negative
+        c("dev-neg-nonsense", "negative", "A string that occurs nowhere", text="qwjkzvbnmp"),
+        c("dev-neg-absent-words", "negative", "Ordinary words that occur nowhere", text="trombone rehearsal"),
+        c("dev-neg-absent-spanish", "negative", "Palabras que no aparecen", text="paracaídas alquilado"),
+        c("dev-neg-partial-common", "negative", "One word is common, the other occurs nowhere", text="gym membership"),
+        c("dev-neg-partial-rare", "negative", "One word is rare, the other occurs nowhere", text="ledger fraud"),
+        c("dev-neg-question", "negative", "A question about something that is not in the mailbox",
+          text="where did we park the caravan during the film festival in Reykjavik"),
+        c("dev-neg-phrase-apart", "negative", "A phrase whose words occur in one message, but apart",
+          text="window seat on the way out", phrase=True),
+        c("dev-neg-subject-body-only", "negative", "Subject words that occur only in a body", subject="fire exits"),
+        c("dev-neg-sender", "negative", "Mail from an address that never wrote", sender="harriet.lowe@elsewhere.example.test"),
+        c("dev-neg-attachment-name", "negative", "Attachment named boarding-pass.pdf", attachment_name="boarding-pass.pdf"),
+        c("dev-neg-folder", "negative", "In the work Finance folder: plumber", text="plumber", account=work, folder="Finance"),
+    ]
+
+
 def _all_in(needed, text: str) -> bool:
     return set(needed) <= set(words(text))
 
@@ -1173,8 +1271,11 @@ _QUESTION_WORDS = set("a an and are as at be do for has have i in into is it me 
                       "which who with el la los las de del que su me va porque esta está".split())
 
 
-def cases(mails: list[Mail] | None = None) -> list[dict]:
-    """Specs with their expected Message-IDs, after checking that the labels are unambiguous."""
+def cases(mails: list[Mail] | None = None, *, dev: bool = False) -> list[dict]:
+    """Specs with their expected Message-IDs, after checking that the labels are unambiguous.
+
+    dev=True labels the calibration queries instead of the published ones.
+    """
     mails = corpus() if mails is None else mails
     ids = [mail.message_id for mail in mails]
     if len(set(ids)) != len(ids):
@@ -1183,7 +1284,7 @@ def cases(mails: list[Mail] | None = None) -> list[dict]:
     for mail in mails:
         vocabulary.update(words(mail.subject + " " + mail.body))
     out = []
-    for spec in specs():
+    for spec in (dev_specs() if dev else specs()):
         expected = [mail for mail in mails if relevant(spec, mail)]
         name = spec["id"]
         if spec["category"] == "negative":
@@ -1213,8 +1314,9 @@ def cases(mails: list[Mail] | None = None) -> list[dict]:
                 raise ValueError(f"{name}: the described message contains every query word")
         out.append({**spec, "expected": sorted(m.message_id for m in expected)})
     counts = {category: sum(case["category"] == category for case in out) for category in CATEGORIES}
-    if min(counts.values()) < 10 or set(case["category"] for case in out) != set(CATEGORIES):
-        raise ValueError(f"Every category needs at least 10 cases: {counts}")
+    minimum = 4 if dev else 10
+    if min(counts.values()) < minimum:
+        raise ValueError(f"Every category needs at least {minimum} cases: {counts}")
     return out
 
 

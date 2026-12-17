@@ -36,11 +36,14 @@ def _db():
 def search_page(query: str = "", *, source: str = "local", limit: int = 20,
                 cursor: str | None = None, account: str | None = None,
                 scopes: list[dict] | None = None, filters: dict | None = None,
-                semantic: bool = False, deduplicate_threads: bool = True) -> dict:
+                semantic: bool = False, deduplicate_threads: bool = True,
+                match: str = "auto") -> dict:
     if isinstance(limit, bool) or not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
     if source not in {"local", "live"}:
         raise ValueError("source must be local or live")
+    if source == "live" and match != "auto":
+        raise ValueError("match applies to local search")
     current = policy.current()
     if cursor is not None:
         if not isinstance(cursor, str) or not re.fullmatch(r"[0-9a-f]{32}:[0-9]{1,5}", cursor):
@@ -82,7 +85,7 @@ def search_page(query: str = "", *, source: str = "local", limit: int = 20,
             values = search.search(query, limit=200, use=("fts", "vec") if semantic else ("fts",),
                                    account_prefix=config["account_prefix"] if config else None,
                                    deduplicate_threads=deduplicate_threads, _candidate_limit=MAX_SNAPSHOT_RESULTS,
-                                   _return_all=True, **filters)
+                                   _return_all=True, match=match, **filters)
             results = list(values)[:MAX_SNAPSHOT_RESULTS]
             diagnostics = values.diagnostics
             known_matches = diagnostics["keyword_matched"]

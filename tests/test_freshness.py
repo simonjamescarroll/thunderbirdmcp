@@ -163,7 +163,7 @@ class FreshnessTests(MailFixture):
         self.assertIn("search_live_email", result["freshness"]["hint"])
 
     def test_search_page_reports_freshness_for_new_local_searches_only(self):
-        first = server.search_page("platypus wombat", limit=1)
+        first = server.search_page("wombat", limit=1)
         self.assertTrue(first["freshness"]["current"])
         self.assertEqual(first["freshness"]["refreshed"], 1)
         self.assertNotIn("freshness", server.search_page(cursor=first["next_cursor"], limit=1))

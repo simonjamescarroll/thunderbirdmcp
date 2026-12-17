@@ -68,7 +68,11 @@ def parser() -> argparse.ArgumentParser:
     password_set.add_argument("--calendar", help="Calendar ID from list_calendars; required for caldav")
     password_set.add_argument("--stdin", action="store_true", help="Read one password line from stdin instead of a hidden prompt")
     search = command("search", "Search mail by keywords, meaning or filters")
-    search.add_argument("query", nargs="*", help='Search text; filters include from:, folder:, after: and before:; omit for recent mail')
+    search.add_argument("query", nargs="*", help='Search text; a "quoted phrase" and subject:word must match exactly; '
+                        'filters include from:, folder:, after: and before:; omit for recent mail')
+    search.add_argument("--match", choices=("auto", "all", "any"), default="auto",
+                        help="auto: mail with every word, or related mail when there is none; "
+                             "all: never fall back; any: both, exact first (local search)")
     search.add_argument("--limit", type=int, default=20)
     search.add_argument("--folder")
     search.add_argument("--since")
@@ -301,6 +305,8 @@ def dispatch(args: argparse.Namespace) -> dict:
                 raise ValueError("Attachment filters use the local index; omit --live for attachment search.")
             if args.live_inbox:
                 raise ValueError("--live-inbox adds live mail to a local search; omit --live.")
+            if args.match != "auto":
+                raise ValueError("--match applies to the local index; omit --live.")
             return server.search_live_email(" ".join(args.query), limit=args.limit,
                 folder=args.folder, account=args.account, sender=args.sender,
                 recipient=args.recipient, subject=args.subject, since=args.since,
@@ -311,7 +317,7 @@ def dispatch(args: argparse.Namespace) -> dict:
             since=args.since, until=args.until, sender=args.sender, recipient=args.recipient,
             semantic=not args.keyword, deduplicate_threads=not args.all_messages,
             has_attachment=args.has_attachment, attachment=args.attachment, account=args.account,
-            live_inbox=args.live_inbox, unread=args.unread, starred=args.starred)
+            live_inbox=args.live_inbox, unread=args.unread, starred=args.starred, match=args.match)
     if args.command == "read":
         return server.get_email(reference=args.reference)
     if args.command == "thread":
@@ -435,7 +441,12 @@ def render(result: dict, args: argparse.Namespace) -> str:
                 lines.append("  Match in attachment text")
         if result.get("results"):
             lines.append("\nRead: tbmail read <id-or-reference> · Cite: tbmail reference <id-or-reference>")
-        for warning in result.get("diagnostics", {}).get("warnings", []):
+        diagnostics = result.get("diagnostics", {})
+        if diagnostics.get("tier") == "related":
+            lines.append("\nNo message has every search word; these are related.")
+        if diagnostics.get("related_withheld"):
+            lines.append(f"\n{diagnostics['related_withheld']} related results not shown; add --match any to list them.")
+        for warning in diagnostics.get("warnings", []):
             lines.append("\n" + _safe(warning))
         if result.get("diagnostics", {}).get("state", {}).get("note"):
             lines.append("\n" + _safe(result["diagnostics"]["state"]["note"]))

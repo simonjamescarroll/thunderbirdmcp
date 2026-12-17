@@ -91,11 +91,15 @@ folders; INBOX and special-use folders are protected.
 ```sh
 tbmail call search_page --args '{"query":"invoice","limit":20,"semantic":false}'
 tbmail call search_page --args '{"cursor":"CURSOR_FROM_PREVIOUS_RESULT","limit":20}'
+tbmail call search_page --args '{"query":"\"signed agreement\" subject:renewal","match":"any"}'
 tbmail call search_page --args '{"source":"live","scopes":[{"account":"account1","folder":"INBOX"},{"account":"account1","folder":"Projects"}]}'
 ```
 
 A new local search first indexes mail added to the searched folders within
 `TB_SEARCH_REFRESH_SECONDS` and reports it in `freshness`; continuation pages do not.
+Local snapshots follow the [query syntax and `match` modes](../README.md#search-and-indexing)
+of `search_email`: a snapshot holds the messages that match every word, or the
+related ones when there are none, and `match="any"` holds both.
 `filters` accepts `unread` and `starred` for both sources. Locally they cover
 Local Folders and POP3 mail only: Thunderbird does not keep the read/starred
 state of IMAP accounts in its mail files, so those accounts are left out and

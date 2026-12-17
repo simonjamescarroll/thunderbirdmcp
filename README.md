@@ -218,6 +218,8 @@ tbmail search --live --unread --limit 5  # Fresh IMAP mail, default INBOX
 tbmail search --unread --starred --keyword  # Local Folders and POP3 mail only; IMAP state needs --live
 tbmail search 'folder:Archive receipt' --live --account account2
 tbmail search 'has:attachment agreement' --keyword
+tbmail search '"signed agreement" subject:renewal'  # Exact phrase; word in the subject
+tbmail search 'storage invoice' --match any         # Also list related mail
 tbmail search --attachment report.pdf --account account2
 tbmail read 12345
 tbmail thread 12345 --bodies
@@ -366,11 +368,41 @@ for delivered capabilities and remaining validation requirements.
 
 ## Search and indexing
 
-Local search combines FTS5 keywords, common-word typo correction, multilingual
+Local search combines FTS5 keywords, typo correction, multilingual
 local embeddings, recency, and optional conversation deduplication. Filters
 include `from:`, `to:`, `folder:`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`,
 `has:attachment`, `attachment:filename`, and `is:unread`, `is:read`,
 `is:starred`, `is:unstarred`; `before:` is exclusive.
+
+A search returns the messages that match the whole query and does not pad the
+list, so it can return fewer results than the limit, or none.
+
+- `"a quoted phrase"` must occur word for word, in one field. No word endings
+  or spelling corrections are tried inside quotes.
+- `subject:word` requires the word in the subject; repeat it for several words.
+  A bare word is matched like any other search word (also as the start of a
+  longer word when it has four or more letters, and with its spelling
+  correction). `subject:"two words"` requires that exact phrase in the subject.
+- Every other word must occur as well. A word of four or more letters also
+  matches longer words that start with it, and a misspelt word also matches the
+  indexed word it is closest to: a word found in three or more messages, or,
+  when the typed word finds nothing at all, a rarer word one edit away.
+  `diagnostics.spelling_corrections` lists the corrections used.
+- If no message matches every word, the search returns related messages
+  instead: those whose words carry at least half of the query's weight (rare
+  words weigh more, and a word that occurs nowhere weighs most), and, with
+  semantic search, those whose embedding has a cosine similarity to the query
+  of at least 0.5 that is also at least 3.2 standard deviations above the
+  query's average over the mailbox (or the searched account; this second
+  condition applies from 100 embedded messages). Phrases, `subject:` terms and
+  filters still apply to them.
+- `match` (`--match`) selects the tiers: `auto` (default) as above; `all` only
+  messages with every word, never related ones; `any` both, exact first.
+- Each result has `match_type`: `all_terms`, `some_terms` or `meaning`.
+  `diagnostics.tier` says which tiers were returned and
+  `diagnostics.related_withheld` how many related results `match="any"` would
+  add.
+
 The separate `since`/`until` parameters accept dates, with `until` including that
 whole day. Empty search lists recent mail. `semantic=False`/`--keyword` uses only
 keywords; search diagnostics explain when semantic search is unavailable.
