@@ -20,9 +20,12 @@ EXAMPLES = 3
 LIVE_LIMIT = 10
 LIVE_SECONDS = 20
 
-# (index, budget, folder) -> (size, mtime) of a folder that had a whole budget
-# to itself and still did not finish. Retrying it unchanged would spend that
-# budget on every search. Shared by the HTTP server's threads; kept small.
+# (index, budget, folder) -> (size, mtime) of a folder whose parse or state pass
+# had a whole budget to itself and still did not finish. Retrying it unchanged
+# would spend that budget on every search. A Maildir is known here by its
+# directory time, which a flag patched into a message file does not change:
+# its state then waits for new mail or a full refresh. Shared by the HTTP
+# server's threads; kept small.
 _interrupted: dict[tuple[str, float, str], tuple[int, float]] = {}
 _interrupted_lock = threading.Lock()
 MAX_INTERRUPTED = 256
@@ -92,12 +95,17 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
         return [f for f in index.discover_folders(profile, files=False)
                 if f.name.startswith(prefix) and (not folder or folder.casefold() in f.name.casefold())]
 
-    def changed() -> tuple[list, list, list]:
-        """Folders with unindexed mail, with in-place changes only, and with state not current."""
+    def changed(settled=None) -> tuple[list, list, list]:
+        """Folders with unindexed mail, with in-place changes only, and with state not current.
+
+        After a refresh, ``settled`` names the Maildir folders whose state is
+        known to be current; no Maildir is listed a second time to find out.
+        """
         conn = index.connect(read_only=True)
         try:
             unindexed, patched = index.folder_changes(conn, on_disk)
-            due, unrecorded = index.state_changes(conn, on_disk) if by_state else ([], [])
+            limits = (deadline,) if settled is None else (float("-inf"), settled)
+            due, unrecorded = index.state_changes(conn, on_disk, *limits) if by_state else ([], [])
             return unindexed, patched, due + [f for f in unrecorded if f not in due]
         finally:
             conn.close()
@@ -107,26 +115,42 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
         on_disk = discover()
     except (OSError, ValueError):
         return {"error": "Thunderbird's local mail store is unavailable; set TB_PROFILE."}
-    (stale, reconcile, state_stale), result, reason = changed(), {}, None
+    result, reason, invalid = {}, None, None
+    try:
+        seconds = budget_seconds()
+    except ValueError as exc:
+        seconds, invalid = 0, str(exc)
+    # The budget starts here: looking at state can mean listing a whole Maildir,
+    # which a search that must not or cannot refresh does not do at all.
+    deadline = time.monotonic() + (0 if blocked else seconds)
+    stale, reconcile, state_stale = changed()
     stale_before, state_before = {f.name for f in stale}, {f.name for f in state_stale}
     if stale or state_stale:
-        try:
-            seconds = budget_seconds()
-        except ValueError as exc:
-            seconds, result["error"] = 0, str(exc)
+        if invalid:
+            result["error"] = invalid
         database = str(index.default_db_path())
-        with _interrupted_lock:
-            attempt = [f for f in stale if _interrupted.get((database, seconds, f.name)) != (f.size, f.mtime)]
         # Folders with unindexed mail are refreshed, state included, as ``attempt`` decides.
-        state_only = [f for f in state_stale if f.name not in stale_before]
+        state_alone = [f for f in state_stale if f.name not in stale_before]
+        with _interrupted_lock:
+            waiting = {f.name for f in (*stale, *state_alone)
+                       if _interrupted.get((database, seconds, f.name)) == (f.size, f.mtime)}
+        attempt = [f for f in stale if f.name not in waiting]
+        state_only = [f for f in state_alone if f.name not in waiting]
         if blocked or not seconds:
             reason = blocked or ("error" if result else "disabled")
-        elif attempt or state_only:
+        elif (attempt or state_only) and time.monotonic() < deadline:
+            settled = {f.name for f in on_disk} - state_before
             try:
                 # A folder that keeps no state needs no visit: any run notes that
                 # it keeps none.
-                stats = index.reindex(profile=profile, deadline=time.monotonic() + seconds, state=by_state,
-                                      only={f.name for f in attempt} | {f.name for f in state_only if f.keeps_state})
+                only = {f.name for f in attempt} | {f.name for f in state_only if f.keeps_state}
+                stats = index.reindex(profile=profile, deadline=deadline, state=by_state, only=only)
+                if not stats.folders_deferred:
+                    # Every folder the run was given is in ``unrefreshed``, was
+                    # found unchanged or was committed after a last listing.
+                    # With a deferred one among them, which is not known: all
+                    # stay "not current" until the next search lists them.
+                    settled |= only - set(stats.unrefreshed)
                 if stats.interrupted:
                     state = next(f for f in [*attempt, *state_only] if f.name == stats.interrupted)
                     with _interrupted_lock:
@@ -135,7 +159,8 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
                             del _interrupted[next(iter(_interrupted))]
                 reason = ("index_busy" if stats.index_busy else "needs_background_refresh" if stats.too_large
                           else "time_budget" if stats.unrefreshed or stats.state_unrefreshed
-                          or len(attempt) < len(stale) else "changed_during_read")
+                          or len(attempt) < len(stale) or len(state_only) < len(state_alone)
+                          else "changed_during_read")
                 if stats.attachments_deferred:
                     result["attachments_pending"] = (
                         f"Attachment text and names of {stats.attachments_deferred} just-indexed message(s) "
@@ -153,7 +178,7 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
                 on_disk = discover()
             except (OSError, ValueError):
                 pass
-            stale, reconcile, state_stale = changed()
+            stale, reconcile, state_stale = changed(settled)
         else:
             reason = "time_budget"
     conn = index.connect(read_only=True)

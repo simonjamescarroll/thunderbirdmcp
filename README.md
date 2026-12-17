@@ -463,9 +463,19 @@ Thunderbird could not rewrite (absent, or not in the message's first 512 bytes)
 has unknown state: it is left out and counted in `diagnostics.state`. Before a
 state-filtered search, a changed mail file has the state of its indexed
 messages re-read at their recorded offsets (no message is parsed; a Maildir
-folder has its message files listed for this) within the same time budget. If
+folder has its message files listed for this) within the same time budget,
+which the listing counts against. If
 that could not finish, `freshness.state_stale` names the folders and the reason;
-results from them may show an older state. Results carry `unread` and `starred`
+results from them may show an older state. A folder whose state could not be
+re-read within one whole budget is not tried again by every search: it stays in
+`state_stale` until its file changes or a full refresh runs. With
+`TB_SEARCH_REFRESH_SECONDS=0`, or while a refresh is not allowed, no Maildir is
+listed, so each Maildir folder that keeps state is reported there, changed or
+not. The re-read uses a recorded offset only if the headers there carry the
+indexed Message-ID. If they do not (another program rewrote the file), that
+message's state is unknown until the next full refresh; a message indexed
+without a Message-ID cannot be checked and is taken to be where it was.
+Results carry `unread` and `starred`
 only in such a search. Other searches do no work for state: one that indexes
 newly arrived mail leaves the state of the folder's earlier messages to the
 next state-filtered search or full refresh. A few Thunderbird actions change the state without

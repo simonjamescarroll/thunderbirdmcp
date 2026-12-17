@@ -68,6 +68,22 @@ class StateFixture(MailFixture):
         later = time.time() + seconds
         os.utime(path, (later, later))
 
+    def maildir(self, name, statuses):
+        """A Maildir folder of the POP3 account with one message per id and status."""
+        box = self.profile / "Mail" / "pop.example.test" / name
+        for directory in ("cur", "tmp"):
+            (box / directory).mkdir(parents=True)
+        for mid, status in statuses.items():
+            (box / "cur" / mid).write_bytes(stored(mid, status, subject="Numbat").split(b"\n", 1)[1])
+        return box
+
+    def arrive(self, path, mid):
+        """Thunderbird appends a message to an mbox."""
+        with open(path, "ab") as stream:
+            stream.write(stored(mid, 0, subject="Platypus invoice"))
+        later = time.time() + 20
+        os.utime(path, (later, later))
+
     def state(self):
         return {row["message_id"]: (row["unread"], row["starred"]) for row in self.rows()}
 
@@ -147,6 +163,20 @@ class StatusParsingTests(StateFixture):
         (self.profile / "prefs.js").unlink()
         self.assertFalse(any(folder.keeps_state for folder in profile.discover_folders(self.profile)))
 
+    def test_unexpected_server_preferences_never_claim_state(self):
+        with open(self.profile / "prefs.js", "a", encoding="utf-8") as prefs:
+            prefs.write(
+                # A nested preference that ends in ".type", for a server without a type of its own.
+                'user_pref("mail.server.server99.auth.type", "none");\n'
+                'user_pref("mail.server.server99.directory-rel", "[ProfD]Mail/Local Folders/Untyped");\n'
+                'user_pref("mail.server.server98.type", 3);\n'
+                'user_pref("mail.server.server98.directory-rel", "[ProfD]Mail/Local Folders/Numbered");\n')
+        for name in ("Untyped", "Numbered"):
+            self.store(f"Mail/Local Folders/{name}/Inbox", stored(name, 0))
+        kept = {folder.name: folder.keeps_state for folder in profile.discover_folders(self.profile)}
+        self.assertEqual(kept, {"imap.example.test-1/INBOX": False, "Local Folders/Saved": True,
+                                "Local Folders/Untyped/Inbox": False, "Local Folders/Numbered/Inbox": False})
+
     def test_maildir_store_records_state_and_fills_it_for_an_older_index(self):
         box = self.profile / "Mail" / "pop.example.test" / "Inbox"
         for name in ("cur", "tmp"):
@@ -175,10 +205,13 @@ class StatusParsingTests(StateFixture):
         os.utime(message, (later, later))
         os.utime(box / "cur", (directory_time, directory_time))
         self.assertTrue(self.find("numbat")["freshness"]["current"])  # Not looked at without a state filter.
-        result = self.find("numbat", unread=False)
+        with patch.object(maildir, "snapshot", wraps=maildir.snapshot) as listed:
+            result = self.find("numbat", unread=False)
         self.assertEqual(self.found(result), ["<one@example.test>"])
         self.assertEqual(result["freshness"]["state_refreshed"], 1)
         self.assertTrue(result["freshness"]["current"])
+        # To see the change, to read the folder, and to check it before the commit: not once more after.
+        self.assertEqual(listed.call_count, 3)
         with patch.object(maildir, "read_entry", wraps=maildir.read_entry) as read:
             self.assertEqual(self.find("numbat", unread=False)["count"], 1)
         read.assert_not_called()  # Listed, found unchanged, not opened.
@@ -210,8 +243,115 @@ class StatusParsingTests(StateFixture):
         self.assertEqual(self.found(result), ["<one@example.test>", "<two@example.test>"])
         self.assertTrue(result["freshness"]["current"])
 
+    def test_no_maildir_is_listed_for_state_without_a_refresh_budget(self):
+        self.maildir("Inbox", {"one": 0})
+        self.refresh()
+        stale = {"count": 1, "folders": ["pop.example.test/Inbox"]}
+        for environment, building, reason in (({"TB_SEARCH_REFRESH_SECONDS": "0"}, {}, "disabled"),
+                                              ({"TB_MCP_TOOLS": "search_email"}, {}, "not_permitted"),
+                                              ({}, {"started": time.time(), "folders_started": 1}, "background_build")):
+            with self.subTest(reason=reason), patch.dict(os.environ, environment), \
+                    patch.dict(server._build, building), \
+                    patch.object(maildir, "snapshot", side_effect=AssertionError("no budget")) as listed:
+                result = self.find("numbat", unread=True)
+                listed.assert_not_called()
+                self.assertEqual(self.found(result), ["<one@example.test>"])
+                # Not looked at, so not known to be current.
+                self.assertEqual(result["freshness"]["state_stale"], {**stale, "reason": reason})
+                self.assertFalse(result["freshness"]["current"])
+        self.assertTrue(self.find("numbat", unread=True)["freshness"]["current"])
+
+    def test_maildir_listing_for_state_stops_at_the_deadline(self):
+        box = self.maildir("Inbox", {f"m{number}": 0 for number in range(40)})
+        self.refresh()
+        with self.assertRaises(TimeoutError):
+            maildir.snapshot(box, deadline=time.monotonic() - 1)
+
+        def slow(state):
+            time.sleep(0.05)
+            return original(state)
+        original = maildir._signature
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.2"}), \
+                patch.object(maildir, "_signature", side_effect=slow), \
+                patch.object(index, "reindex") as refresh:
+            started = time.monotonic()
+            result = self.find("numbat", unread=True)
+            elapsed = time.monotonic() - started
+        refresh.assert_not_called()  # Nothing of the budget was left for it.
+        self.assertLess(elapsed, 1.5)  # One whole listing takes 2 s here.
+        self.assertEqual(result["freshness"]["state_stale"],
+                         {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"})
+        self.assertFalse(result["freshness"]["current"])
+
+    def test_maildir_found_current_is_not_listed_again_after_a_refresh_that_ran_out_of_time(self):
+        self.maildir("Inbox", {"one": 0})
+        self.refresh()
+        self.patch_status(self.local, "unread", READ)
+
+        def slow(source, offset, *identity):
+            time.sleep(0.05)
+            return original(source, offset, *identity)
+        original = index._state_at
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+                patch.object(index, "_state_at", side_effect=slow), \
+                patch.object(maildir, "snapshot", wraps=maildir.snapshot) as listed:
+            result = self.find(unread=True)
+        self.assertEqual(listed.call_count, 1)
+        self.assertEqual(result["freshness"]["state_stale"],
+                         {"count": 1, "folders": ["Local Folders/Saved"], "reason": "time_budget"})
+
+    def test_maildir_with_new_mail_is_listed_for_the_refresh_only(self):
+        box = self.maildir("Inbox", {"one": 0})
+        self.refresh()
+        (box / "cur" / "two").write_bytes(stored("two", 0, subject="Numbat").split(b"\n", 1)[1])
+        later = time.time() + 10
+        os.utime(box / "cur", (later, later))
+        with patch.object(maildir, "snapshot", wraps=maildir.snapshot) as listed:
+            result = self.find("numbat", unread=True, deduplicate_threads=False)
+        self.assertEqual(result["count"], 2)
+        self.assertTrue(result["freshness"]["current"])
+        self.assertEqual(listed.call_count, 2)  # To read the folder, and to check it before the commit.
+
+    def test_ordinary_search_refreshing_several_maildirs_does_no_state_work_in_any(self):
+        boxes = [self.maildir(name, {f"{name}-one": 0, f"{name}-two": READ}) for name in ("Inbox", "Kept")]
+        self.refresh()
+        self.downgrade_to_version_5()
+        for box in boxes:
+            (box / "cur" / "new").write_bytes(stored(f"{box.name}-new", 0, subject="Numbat").split(b"\n", 1)[1])
+            later = time.time() + 10
+            os.utime(box / "cur", (later, later))
+        with patch.object(maildir, "read_entry", wraps=maildir.read_entry) as read:
+            self.assertEqual(self.find("numbat", deduplicate_threads=False)["count"], 6)
+        # The new file of each folder, and no unchanged one for its state.
+        self.assertEqual(sorted(call.args[1].relative for call in read.call_args_list), ["cur/new", "cur/new"])
+        self.assertEqual(self.state()["<Kept-one@example.test>"], (None, None))
+        self.assertEqual(self.state()["<Inbox-one@example.test>"], (None, None))
+        result = self.find("numbat", unread=True, deduplicate_threads=False)
+        self.assertEqual(len(self.found(result)), 4)
+        self.assertTrue(result["freshness"]["current"])
+
 
 class StateRefreshTests(StateFixture):
+    def test_ordinary_search_refreshing_several_folders_does_no_state_work_in_any(self):
+        other = self.store("Mail/Local Folders/Other", stored("other-unread", 0), stored("other-read", READ))
+        third = self.store("Mail/pop.example.test/Inbox", stored("pop-unread", 0), stored("pop-read", READ))
+        self.refresh()
+        for path, mid in ((self.local, "unread"), (other, "other-unread"), (third, "pop-unread")):
+            self.patch_status(path, mid, READ)
+            self.arrive(path, f"arrived-{path.name}")
+        with patch.object(index, "_refresh_state", wraps=index._refresh_state) as passed:
+            result = self.find("platypus", deduplicate_threads=False)
+        self.assertEqual(result["count"], 3)
+        passed.assert_not_called()
+        self.assertTrue(result["freshness"]["current"])
+        for mid in ("unread", "other-unread", "pop-unread"):
+            self.assertEqual(self.state()[f"<{mid}@example.test>"], (1, 0), mid)  # As it was: not looked at.
+        # Every baseline still says so, and a search by state catches up in each folder.
+        by_state = self.find(unread=True, deduplicate_threads=False)
+        self.assertEqual(by_state["freshness"]["state_refreshed"], 3)
+        self.assertEqual(self.found(by_state), ["<arrived-Inbox@example.test>", "<arrived-Other@example.test>",
+                                                "<arrived-Saved@example.test>", "<both@example.test>"])
+
     def test_version_5_index_gets_state_without_parsing_a_message(self):
         self.refresh()
         ids = {row["message_id"]: row["id"] for row in self.rows()}
@@ -276,9 +416,9 @@ class StateRefreshTests(StateFixture):
         self.refresh()
         self.patch_status(self.local, "unread", READ)
 
-        def slow(source, offset):
+        def slow(source, offset, *identity):
             time.sleep(0.05)
-            return original(source, offset)
+            return original(source, offset, *identity)
         original = index._state_at
         with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
                 patch.object(index, "_state_at", side_effect=slow):
@@ -294,6 +434,79 @@ class StateRefreshTests(StateFixture):
                           cli.render(cli.dispatch(args), args))
         self.assertEqual(self.find(unread=True, deduplicate_threads=False)["count"], 1)  # With time, it catches up.
         self.assertEqual(self.state()["<unread@example.test>"], (0, 0))
+
+    def test_state_pass_that_took_a_whole_budget_waits_until_the_file_changes(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ)
+
+        def slow(source, offset, *identity):
+            time.sleep(0.05)
+            return original(source, offset, *identity)
+        original = index._state_at
+        stale = {"count": 1, "folders": ["Local Folders/Saved"], "reason": "time_budget"}
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+                patch.object(index, "_state_at", side_effect=slow), \
+                patch.object(index, "_refresh_state", wraps=index._refresh_state) as passed:
+            for _ in range(2):
+                result = self.find(unread=True)
+                self.assertEqual(passed.call_count, 1)  # The second search does not spend its budget again.
+                self.assertEqual(result["freshness"]["state_stale"], stale)
+                self.assertFalse(result["freshness"]["current"])
+            self.patch_status(self.local, "read", STARRED, seconds=30)
+            self.find(unread=True)
+            self.assertEqual(passed.call_count, 2)
+        self.assertEqual({key[2] for key in freshness._interrupted}, {"Local Folders/Saved"})
+        self.assertTrue(self.find(unread=True)["freshness"]["current"])  # Another budget, another try.
+
+    def test_maildir_state_pass_that_took_a_whole_budget_is_not_repeated_by_every_search(self):
+        box = self.maildir("Inbox", {f"m{number}": 0 for number in range(12)})
+        self.refresh()
+        directory_time = (box / "cur").stat().st_mtime
+        message = box / "cur" / "m3"
+        message.write_bytes(message.read_bytes().replace(b"Status: 0000", b"Status: 0001"))
+        os.utime(box / "cur", (directory_time, directory_time))
+
+        def slow(*args, **kwargs):
+            for parsed in original(*args, **kwargs):
+                time.sleep(0.05)
+                yield parsed
+
+        def slow_listing(state):
+            time.sleep(0.01)
+            return signature(state)
+        original, signature = maildir.iter_messages, maildir._signature
+        stale = {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"}
+        # Listing the folder is part of its pass: a quarter of the budget here.
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.6"}), \
+                patch.object(maildir, "_signature", side_effect=slow_listing), \
+                patch.object(maildir, "iter_messages", side_effect=slow) as walked:
+            for _ in range(2):
+                result = self.find("numbat", unread=True)
+                self.assertEqual(walked.call_count, 1)
+                self.assertEqual(result["freshness"]["state_stale"], stale)
+        self.assertEqual(self.find("numbat", unread=False)["count"], 1)
+
+    def test_maildir_that_cannot_even_be_listed_for_its_refresh_is_not_tried_by_every_search(self):
+        box = self.maildir("Inbox", {f"m{number}": 0 for number in range(12)})
+        self.refresh()
+        directory_time = (box / "cur").stat().st_mtime
+        message = box / "cur" / "m3"
+        message.write_bytes(message.read_bytes().replace(b"Status: 0000", b"Status: 0001"))
+        os.utime(box / "cur", (directory_time, directory_time))
+
+        def slow_listing(state):
+            time.sleep(0.02)
+            return signature(state)
+        signature = maildir._signature
+        # Time to see that the folder changed, but not to list it once more for the refresh.
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.4"}), \
+                patch.object(maildir, "_signature", side_effect=slow_listing), \
+                patch.object(index, "reindex", wraps=index.reindex) as refreshed:
+            for _ in range(2):
+                result = self.find("numbat", unread=True)
+                self.assertEqual(refreshed.call_count, 1)
+                self.assertEqual(result["freshness"]["state_stale"]["reason"], "time_budget")
+        self.assertEqual(self.find("numbat", unread=False)["count"], 1)
 
     def test_appended_mail_is_indexed_even_if_the_state_pass_runs_out_of_time(self):
         self.refresh()
@@ -395,6 +608,84 @@ class StateRefreshTests(StateFixture):
         passed.assert_not_called()
         self.assertEqual(result["freshness"]["state_stale"]["reason"], "not_permitted")
         self.assertEqual(self.found(result), ["<both@example.test>", "<unread@example.test>"])
+
+    def test_message_moved_within_a_file_of_the_same_size_gets_unknown_state_not_its_neighbours(self):
+        # Not something Thunderbird does: two messages of one length change places
+        # ahead of an untouched last message, so sizes and offsets all still fit.
+        first, second, last = stored("aaaa", 0), stored("bbbb", READ | STARRED), stored("last", READ)
+        self.assertEqual(len(first), len(second))
+        self.store("Mail/Local Folders/Saved", first, second, last)
+        self.refresh()
+        self.local.write_bytes(second + first + last)
+        later = time.time() + 10
+        os.utime(self.local, (later, later))
+        with patch.object(index, "_iter_messages", side_effect=AssertionError("must not parse")):
+            result = self.find(unread=True, deduplicate_threads=False)
+        self.assertEqual(self.found(result), [])
+        self.assertEqual(result["diagnostics"]["state"]["unknown_messages"], 2)
+        state = self.state()
+        self.assertEqual((state["<aaaa@example.test>"], state["<bbbb@example.test>"], state["<last@example.test>"]),
+                         ((None, None), (None, None), (0, 0)))
+        self.assertEqual(result["freshness"]["pending_full_refresh"], 1)
+        self.refresh()  # Parses the file as it is now.
+        state = self.state()
+        self.assertEqual((state["<aaaa@example.test>"], state["<bbbb@example.test>"]), ((1, 0), (0, 1)))
+
+    def test_identity_check_reads_the_message_id_the_way_the_index_does(self):
+        def state(headers, message_id):
+            path = self.root / "probe"
+            path.write_bytes(b"From - Mon Nov 02 10:00:00 2026\nX-Mozilla-Status: 0000\n" + headers + b"\nBody\n")
+            with open(path, "rb") as source:
+                return index._state_at(source, 32, message_id)["unread"]
+        long = b"X-Filler: " + b"x" * 20000 + b"\n"
+        for headers, message_id, unread in (
+                (b"Message-ID: <one@example.test>\n", "<one@example.test>", 1),
+                (b"Message-ID: <two@example.test>\n", "<one@example.test>", None),
+                (b"MESSAGE-id:\r\n\t<one@example.test>\r\n", "<one@example.test>", 1),  # Folded, any case.
+                (long + b"Message-Id: <one@example.test>\n", "<one@example.test>", 1),  # Far into the headers.
+                (long + b"Message-Id: <two@example.test>\n", "<one@example.test>", None),
+                (b"Subject: none\n", "<one@example.test>", None),
+                (b"References: <one@example.test>\nMessage-ID: <two@example.test>\n", "<one@example.test>", None),
+                (b"Message-ID: (note) <one@example.test>\n", "<one@example.test>", 1),
+                # What the index made of a header it had to repair or decode is found again.
+                (b"Message-ID: <one@example.test\n", "<one@example.test>", 1),
+                (b"Message-ID: <caf\xc3\xa9@example.test>\n", "<caf\u00e9@example.test>", 1),
+                (b"Message-ID: <caf\xc3\xa9@example.test>\n", "<cafe@example.test>", None),
+                # No Message-ID was indexed: nothing to compare, the offset is trusted.
+                (b"Subject: none\n", "", 1),
+                # Headers too long to read through: not known to be another message.
+                (b"X-Filler: " + b"x" * 300000 + b"\nMessage-ID: <two@example.test>\n", "<one@example.test>", 1)):
+            with self.subTest(headers=headers[:40], message_id=message_id):
+                self.assertEqual(state(headers, message_id), unread)
+
+    def revision(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            return conn.execute("SELECT value FROM index_meta WHERE key='revision'").fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_state_change_alone_does_not_advance_the_revision_of_the_searchable_text(self):
+        self.refresh()
+        # An index from before state was recorded counted every update of a row.
+        self.downgrade_to_version_5()
+        conn = sqlite3.connect(self.db)
+        conn.execute("DROP TRIGGER emails_revision_au")
+        conn.execute("CREATE TRIGGER emails_revision_au AFTER UPDATE ON emails BEGIN"
+                     " UPDATE index_meta SET value = value + 1 WHERE key = 'revision'; END")
+        conn.commit()
+        conn.close()
+        self.refresh()
+        before = self.revision()
+        self.patch_status(self.local, "unread", READ)
+        self.assertEqual(self.find(unread=True)["freshness"]["state_refreshed"], 1)
+        self.patch_status(self.local, "read", STARRED, seconds=20)
+        self.assertEqual(self.refresh().folders_indexed, 1)  # A full parse that finds only state changed.
+        self.assertEqual(self.state()["<read@example.test>"], (1, 1))
+        self.assertEqual(self.revision(), before)
+        self.arrive(self.local, "arrived")
+        self.assertEqual(self.find("platypus")["count"], 1)
+        self.assertGreater(self.revision(), before)
 
     def test_row_whose_offset_no_longer_starts_a_message_becomes_unknown(self):
         self.refresh()
