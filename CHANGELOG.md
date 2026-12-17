@@ -4,6 +4,28 @@
 
 ### Added
 
+- **Unread and starred filters.** `search_email` and local `search_page` take
+  `unread` and `starred`, the query takes `is:unread`, `is:read`, `is:starred`
+  and `is:unstarred`, and `tbmail search` takes `--unread/--read` without
+  `--live` plus `--starred/--unstarred`. `search_live_email` and live
+  `search_page` gain `starred` (IMAP `FLAGGED`/`UNFLAGGED`) and the same
+  operators, and report `starred` per result; `bridge_search` gains `flagged`
+  and refuses the answer of an add-on too old to apply it.
+  **Limit:** the local index knows this state only for Local Folders, POP3 and
+  feed accounts, where Thunderbird writes it into the mail file
+  (`X-Mozilla-Status`). For IMAP and Exchange accounts Thunderbird keeps it on
+  the server and in its summary database, so a local state search leaves those
+  accounts out, names them in `diagnostics.state`, and returns an error instead
+  of an empty list when nothing it searched keeps the state; use
+  `search_live_email` there. Messages whose header Thunderbird could not have
+  rewritten are left out and counted. Before such a search a changed mail file
+  has only the status headers of its indexed messages re-read, within
+  `TB_SEARCH_REFRESH_SECONDS`; `freshness.state_stale` says where that could
+  not finish. The index schema (version 6) gains `emails.unread`,
+  `emails.starred` and three `folders` columns, added in place: an existing
+  index gets the state from the next `tbmail reindex` or the first
+  state-filtered search, without parsing any message again, and stays
+  searchable meanwhile.
 - **Head-to-head search benchmark.** `scripts/h2h_corpus.py` generates a
   deterministic synthetic mailbox (3,193 messages, two accounts, PDF/DOCX/XLSX
   attachments) with 99 labelled queries in nine categories, and

@@ -69,6 +69,18 @@ read-only selection and `BODY.PEEK`. Changing read/unread, starred state,
 keywords or supported Gmail labels is an explicit mutation through the triage
 tools. Preview a change before applying it.
 
+## Can it find unread or starred mail?
+
+Yes, with one limit. `search_live_email(unread=true)` or `(starred=true)` asks
+the IMAP server, so it is right for IMAP accounts. `search_email` takes the same
+parameters and `is:unread`, `is:read`, `is:starred`, `is:unstarred`, but only
+for Local Folders and POP3 accounts: Thunderbird writes that state into the
+mail file for those, while for IMAP it stays on the server and in Thunderbird's
+own database. A local state search leaves IMAP accounts out, names them in its
+diagnostics, and returns an error rather than an empty list when nothing it
+searched keeps the state. With the optional add-on, `bridge_search` filters on
+Thunderbird's own state for every account.
+
 ## Can it send replies, forwards and scheduled email?
 
 Yes. Prepare and inspect a saved draft, then explicitly send the reviewed
