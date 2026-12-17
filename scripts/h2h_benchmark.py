@@ -163,8 +163,8 @@ class Mcp:
 def ours_call(case: dict, *, semantic: bool, k: int = corpus.K) -> dict:
     """The call an agent would make to this project's tools for a case.
 
-    search_email has no unread or starred filter and no phrase or subject
-    operator, so those conditions cannot be expressed; 'unsupported' lists them.
+    search_email has no phrase or subject operator, so those conditions cannot
+    be expressed; 'unsupported' lists them.
     """
     if "message_id" in case:
         return {"tool": "get_email", "arguments": {"reference": case["message_id"]}, "unsupported": []}
@@ -177,7 +177,10 @@ def ours_call(case: dict, *, semantic: bool, k: int = corpus.K) -> dict:
             arguments[parameter] = case[condition]
     if "folder" in case:
         arguments["folder"] = f"{corpus.ACCOUNTS[case['account']]}/{case['folder']}"
-    unsupported = [name for name in ("unread", "flagged") if name in case]
+    for condition, parameter in (("unread", "unread"), ("flagged", "starred")):
+        if condition in case:
+            arguments[parameter] = case[condition]
+    unsupported = []
     unsupported += ["phrase"] if case.get("phrase") else []
     unsupported += ["subject field"] if "subject" in case else []
     return {"tool": "search_email", "arguments": arguments, "unsupported": unsupported}
