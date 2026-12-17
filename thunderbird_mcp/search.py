@@ -35,7 +35,9 @@ def _schema(table: str) -> str:
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
         raise ValueError("Invalid embedding table name")
     return f"CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, vec BLOB NOT NULL, doc_hash TEXT, model TEXT)"
-_FILTER = re.compile(r'(?<!\S)(from|to|folder|after|before|has|attachment):("[^"]*"|\S+)', re.I)
+_FILTER = re.compile(r'(?<!\S)(from|to|folder|after|before|has|attachment|is):("[^"]*"|\S+)', re.I)
+_STATES = {"unread": ("unread", True), "read": ("unread", False),
+           "starred": ("starred", True), "unstarred": ("starred", False)}
 
 RERANK_MODEL = "jinaai/jina-reranker-v2-base-multilingual"
 RERANK_TOP = 20
@@ -219,6 +221,10 @@ def _parse(raw: str) -> tuple[str, dict]:
         name, value = m.group(1).lower(), quoted.strip('"')
         if not value or '"' in value:
             raise ValueError(f"Invalid {name}: filter")
+        if name == "is":
+            # Unlike the other filters, states combine: is:unread is:starred.
+            filters.setdefault("is", []).append(value.lower())
+            continue
         if name in filters:
             raise ValueError(f"Duplicate {name}: filter")
         filters[name] = value
@@ -226,6 +232,74 @@ def _parse(raw: str) -> tuple[str, dict]:
     if re.search(r"(?<!\S)(from|to|folder|after|before|has|attachment):", text, re.I):
         raise ValueError("A mail filter is missing a value or closing quote")
     return text, filters
+
+
+def _state_filters(filters: dict, unread: bool | None, starred: bool | None) -> dict[str, bool]:
+    """The read/starred filters asked for by is: operators and parameters together."""
+    wanted = {}
+    for name, value in (("unread", unread), ("starred", starred)):
+        if value is not None:
+            if not isinstance(value, bool):
+                raise ValueError(f"{name} must be true, false, or omitted")
+            wanted[name] = value
+    for word in filters.get("is", ()):
+        if word not in _STATES:
+            raise ValueError("Supported is: filters are is:unread, is:read, is:starred and is:unstarred")
+        name, value = _STATES[word]
+        if wanted.setdefault(name, value) is not value:
+            raise ValueError(f"is:{word} conflicts with {name}={wanted[name]}")
+    return wanted
+
+
+def _account_for(store: str) -> str:
+    """The account id a store directory belongs to, or its name if none is known."""
+    try:
+        from .outgoing import infer_account
+        return infer_account(store + "/") or store
+    except Exception:  # No readable profile: the directory name still says which.
+        return store
+
+
+def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple[str, dict]:
+    """The WHERE clause for read/starred filters, and what it has to leave out.
+
+    State is trusted only in folders the indexer marked as keeping it in their
+    files, and there only for messages whose status header it could read.
+    """
+    if "keeps_state" not in {row[1] for row in conn.execute("PRAGMA table_info(folders)")}:
+        return " AND 0", {"unavailable": True, "note": (
+            "This index was built before read/starred state was recorded; run reindex once to add it.")}
+    unknown = " OR ".join(f"e.{name} IS NULL" for name in state)
+    info = {"searched_messages": 0, "unknown_messages": 0, "excluded_messages": 0}
+    stores = set()
+    for row in conn.execute(
+            f"SELECT g.folder, s.keeps_state AS kept, g.messages, g.unknown FROM (SELECT e.folder AS folder, "
+            f"COUNT(*) AS messages, SUM({unknown}) AS unknown FROM emails e WHERE 1=1{filt} GROUP BY e.folder) g "
+            "LEFT JOIN folders s ON s.folder=g.folder", params):
+        if row["kept"] == 0:
+            info["excluded_messages"] += row["messages"]
+            stores.add(row["folder"].split("/", 1)[0])
+        else:
+            # A folder not yet marked either way is unknown until a refresh visits it.
+            unknown_here = row["unknown"] if row["kept"] else row["messages"]
+            info["unknown_messages"] += unknown_here
+            info["searched_messages"] += row["messages"] - unknown_here
+    notes = []
+    if stores:
+        info["excluded_accounts"] = sorted(_account_for(store) for store in stores)
+        notes.append(
+            f"Not searched: {', '.join(info['excluded_accounts'])}. Thunderbird keeps the read/starred state of "
+            "IMAP and other server-synchronised accounts on the server, not in its local mail files; for IMAP "
+            f"accounts use search_live_email({', '.join(f'{name}={value}' for name, value in state.items())}).")
+    if info["unknown_messages"]:
+        notes.append(f"{info['unknown_messages']} message(s) whose state could not be read from the mail files "
+                     "were left out; reindex reads it where a folder has not been visited yet.")
+    if notes:
+        info["note"] = " ".join(notes)
+    if notes and not info["searched_messages"]:
+        info["unavailable"] = True
+    clause = "".join(f" AND e.{name} = {int(value)}" for name, value in state.items())
+    return clause + " AND e.folder IN (SELECT folder FROM folders WHERE keeps_state=1)", info
 
 
 def _epoch(value: str) -> int:
@@ -303,7 +377,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
            db_path: Path | None = None, folder: str | None = None, sender: str | None = None,
            recipient: str | None = None, since: str | None = None, until: str | None = None,
            has_attachment: bool | None = None, attachment: str | None = None,
-           account_prefix: str | None = None,
+           account_prefix: str | None = None, unread: bool | None = None, starred: bool | None = None,
            deduplicate_threads: bool = True, _candidate_limit: int = 200,
            _return_all: bool = False) -> list[dict]:
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
@@ -339,6 +413,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         if not isinstance(has_attachment, bool):
             raise ValueError("has_attachment must be true or false")
         where.append("e.attachment_count > 0" if has_attachment else "COALESCE(e.attachment_count,0) = 0")
+    state = _state_filters(f, unread, starred)
     if account_prefix is not None:
         if not isinstance(account_prefix, str) or not account_prefix.strip("/"):
             raise ValueError("account_prefix must not be empty")
@@ -359,12 +434,16 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
 
     terms = re.findall(r"\w+", text.lower(), re.UNICODE)
     diagnostics = {"semantic": "disabled" if "vec" not in use else "not_indexed", "warnings": [],
-                   "filters": f, "supported_filters": ["from", "to", "folder", "after", "before", "has:attachment", "attachment"],
+                   "filters": f, "supported_filters": ["from", "to", "folder", "after", "before", "has:attachment", "attachment",
+                                         *(f"is:{word}" for word in _STATES)],
                    "ignored_keyword_terms": sorted({w for w in terms if w in _STOP or len(w) < 2}),
                    "literal_operator_terms": sorted(set(re.findall(r"(?<!\S)([A-Za-z_]+):", text))),
                    "keyword_matched": 0, "candidate_limit": _candidate_limit}
     conn = _index.connect(db_path, read_only=True)
     try:
+        if state:
+            clause, diagnostics["state"] = _state_scope(conn, state, filt, params)
+            filt += clause
         ranks: dict[str, float] = {}
         rows: dict[str, sqlite3.Row] = {}
 
@@ -472,6 +551,9 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 continue
             seen.add(sig)
             out.append(_result(r))
+            if state:
+                # Shown only by a search that had this state checked for currency.
+                out[-1].update(unread=bool(r["unread"]), starred=bool(r["starred"]))
         diagnostics["ranked_candidates"] = len(out)
         diagnostics["candidate_coverage_limited"] = diagnostics["keyword_matched"] > len(rows) or len(rows) >= _candidate_limit
         diagnostics["omitted_ranked_candidates"] = 0 if _return_all else max(0, len(out) - limit)

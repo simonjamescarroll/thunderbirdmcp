@@ -61,22 +61,28 @@ def _error(exc: Exception) -> str:
 
 
 def check(query: str = "", *, folder: str | None = None, account_prefix: str | None = None,
-          semantic: bool = False, blocked: str | None = None) -> dict:
+          semantic: bool = False, blocked: str | None = None,
+          unread: bool | None = None, starred: bool | None = None) -> dict:
     """Refresh changed searched folders within the budget; never raises.
 
     ``blocked`` names why the caller must not refresh (a background build, or a
     policy without the index capability); staleness is then only reported.
+    A search by read or starred state also has that state re-read where the
+    mail files changed, and ``state_stale`` lists folders where it could not be.
     """
     try:
-        return _check(query, folder, account_prefix, semantic, blocked)
+        return _check(query, folder, account_prefix, semantic, blocked, unread, starred)
     except Exception as exc:  # Freshness must never make a search fail.
         return {"error": _error(exc)}
 
 
-def _check(query, folder, account_prefix, semantic, blocked) -> dict:
-    from .search import _parse
+def _check(query, folder, account_prefix, semantic, blocked, unread, starred) -> dict:
+    from .search import _parse, _state_filters
+    by_state = unread is not None or starred is not None
     try:
-        folder = folder or _parse(query)[1].get("folder")
+        filters = _parse(query)[1]
+        folder = folder or filters.get("folder")
+        by_state = bool(_state_filters(filters, unread, starred))
     except ValueError:
         pass  # The search itself reports the malformed query.
     prefix = account_prefix.rstrip("/") + "/" if account_prefix else ""
@@ -86,10 +92,13 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
         return [f for f in index.discover_folders(profile, files=False)
                 if f.name.startswith(prefix) and (not folder or folder.casefold() in f.name.casefold())]
 
-    def changed() -> tuple[list, list]:
+    def changed() -> tuple[list, list, list]:
+        """Folders with unindexed mail, with in-place changes only, and with state not current."""
         conn = index.connect(read_only=True)
         try:
-            return index.folder_changes(conn, on_disk)
+            unindexed, patched = index.folder_changes(conn, on_disk)
+            due, unrecorded = index.state_changes(conn, on_disk) if by_state else ([], [])
+            return unindexed, patched, due + [f for f in unrecorded if f not in due]
         finally:
             conn.close()
 
@@ -98,9 +107,9 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
         on_disk = discover()
     except (OSError, ValueError):
         return {"error": "Thunderbird's local mail store is unavailable; set TB_PROFILE."}
-    (stale, reconcile), result, reason = changed(), {}, None
-    stale_before = {f.name for f in stale}
-    if stale:
+    (stale, reconcile, state_stale), result, reason = changed(), {}, None
+    stale_before, state_before = {f.name for f in stale}, {f.name for f in state_stale}
+    if stale or state_stale:
         try:
             seconds = budget_seconds()
         except ValueError as exc:
@@ -108,21 +117,25 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
         database = str(index.default_db_path())
         with _interrupted_lock:
             attempt = [f for f in stale if _interrupted.get((database, seconds, f.name)) != (f.size, f.mtime)]
+        # Folders with unindexed mail are refreshed, state included, as ``attempt`` decides.
+        state_only = [f for f in state_stale if f.name not in stale_before]
         if blocked or not seconds:
             reason = blocked or ("error" if result else "disabled")
-        elif attempt:
+        elif attempt or state_only:
             try:
-                stats = index.reindex(profile=profile, only={f.name for f in attempt},
-                                      deadline=time.monotonic() + seconds)
+                # A folder that keeps no state needs no visit: any run notes that
+                # it keeps none.
+                stats = index.reindex(profile=profile, deadline=time.monotonic() + seconds,
+                                      only={f.name for f in attempt} | {f.name for f in state_only if f.keeps_state})
                 if stats.interrupted:
-                    state = next(f for f in attempt if f.name == stats.interrupted)
+                    state = next(f for f in [*attempt, *state_only] if f.name == stats.interrupted)
                     with _interrupted_lock:
                         _interrupted[(database, seconds, state.name)] = (state.size, state.mtime)
                         while len(_interrupted) > MAX_INTERRUPTED:
                             del _interrupted[next(iter(_interrupted))]
                 reason = ("index_busy" if stats.index_busy else "needs_background_refresh" if stats.too_large
-                          else "time_budget" if stats.unrefreshed or len(attempt) < len(stale)
-                          else "changed_during_read")
+                          else "time_budget" if stats.unrefreshed or stats.state_unrefreshed
+                          or len(attempt) < len(stale) else "changed_during_read")
                 if stats.attachments_deferred:
                     result["attachments_pending"] = (
                         f"Attachment text and names of {stats.attachments_deferred} just-indexed message(s) "
@@ -140,7 +153,7 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
                 on_disk = discover()
             except (OSError, ValueError):
                 pass
-            stale, reconcile = changed()
+            stale, reconcile, state_stale = changed()
         else:
             reason = "time_budget"
     conn = index.connect(read_only=True)
@@ -150,7 +163,8 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
         conn.close()
     indexed = max((indexed_at.get(f.name) or 0 for f in on_disk), default=0)
     newest_store = max((f.mtime for f in on_disk), default=0)
-    result = {"current": not stale, "last_indexed": _iso(indexed), "store_modified": _iso(newest_store), **result}
+    result = {"current": not stale and not state_stale, "last_indexed": _iso(indexed),
+              "store_modified": _iso(newest_store), **result}
     refreshed = len(stale_before - {f.name for f in stale})
     if refreshed:
         result["refreshed"] = refreshed
@@ -160,6 +174,12 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
     if stale:
         stale.sort(key=lambda f: -f.mtime)
         result["stale"] = {"count": len(stale), "folders": [f.name for f in stale[:EXAMPLES]], "reason": reason}
+    if state_before - {f.name for f in state_stale}:
+        result["state_refreshed"] = len(state_before - {f.name for f in state_stale})
+    if state_stale:
+        # Results filtered by read/starred state may be wrong for these folders.
+        result["state_stale"] = {"count": len(state_stale), "folders": [f.name for f in state_stale[:EXAMPLES]],
+                                 "reason": reason}
     if reconcile:
         # In-place changes (read flags, deletions) only; no mail is missing.
         result["pending_full_refresh"] = len(reconcile)
@@ -172,7 +192,7 @@ def _check(query, folder, account_prefix, semantic, blocked) -> dict:
 
 def live_inbox(query: str = "", *, account: str | None = None, sender: str | None = None,
                recipient: str | None = None, since: str | None = None, until: str | None = None,
-               limit: int = LIVE_LIMIT) -> dict:
+               unread: bool | None = None, starred: bool | None = None, limit: int = LIVE_LIMIT) -> dict:
     """Live INBOX matches newer than each account's newest indexed message; never raises."""
     from .search import _epoch, _parse
     try:
@@ -204,7 +224,7 @@ def live_inbox(query: str = "", *, account: str | None = None, sender: str | Non
                 lower = max([newest, *lower_bounds])
                 page = live.search_email(
                     query, limit=min(limit, LIVE_LIMIT), folder="INBOX", account=account_id,
-                    sender=sender, recipient=recipient, until=until,
+                    sender=sender, recipient=recipient, until=until, unread=unread, starred=starred,
                     since=dt.datetime.fromtimestamp(lower, dt.timezone.utc).date().isoformat() if lower else None,
                     _deadline=deadline)
                 found = [row for row in page["results"]

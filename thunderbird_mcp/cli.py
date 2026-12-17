@@ -82,9 +82,13 @@ def parser() -> argparse.ArgumentParser:
     search.add_argument("--live-inbox", action="store_true",
                         help="Also list matching INBOX mail on the server that is newer than the local index")
     search.add_argument("--subject", help="Subject filter (live search only)")
+    # Locally these cover Local Folders and POP3 mail; IMAP state needs --live.
     flags = search.add_mutually_exclusive_group()
-    flags.add_argument("--unread", action="store_true", default=None, help="Find unread messages (live search only)")
-    flags.add_argument("--read", action="store_false", dest="unread", help="Find read messages (live search only)")
+    flags.add_argument("--unread", action="store_true", default=None, help="Find unread messages")
+    flags.add_argument("--read", action="store_false", dest="unread", help="Find read messages")
+    stars = search.add_mutually_exclusive_group()
+    stars.add_argument("--starred", action="store_true", default=None, help="Find starred messages")
+    stars.add_argument("--unstarred", action="store_false", dest="starred", help="Find messages without a star")
     attachment_filter = search.add_mutually_exclusive_group()
     attachment_filter.add_argument("--has-attachment", action="store_true", default=None, help="Only mail with attachments (local search)")
     attachment_filter.add_argument("--no-attachment", action="store_false", dest="has_attachment", help="Only mail without attachments (local search)")
@@ -300,14 +304,14 @@ def dispatch(args: argparse.Namespace) -> dict:
             return server.search_live_email(" ".join(args.query), limit=args.limit,
                 folder=args.folder, account=args.account, sender=args.sender,
                 recipient=args.recipient, subject=args.subject, since=args.since,
-                until=args.until, unread=args.unread)
-        if args.unread is not None or args.subject is not None:
-            raise ValueError("--unread, --read and --subject need --live.")
+                until=args.until, unread=args.unread, starred=args.starred)
+        if args.subject is not None:
+            raise ValueError("--subject needs --live.")
         return server.search_email(" ".join(args.query), limit=args.limit, folder=args.folder,
             since=args.since, until=args.until, sender=args.sender, recipient=args.recipient,
             semantic=not args.keyword, deduplicate_threads=not args.all_messages,
             has_attachment=args.has_attachment, attachment=args.attachment, account=args.account,
-            live_inbox=args.live_inbox)
+            live_inbox=args.live_inbox, unread=args.unread, starred=args.starred)
     if args.command == "read":
         return server.get_email(reference=args.reference)
     if args.command == "thread":
@@ -381,6 +385,10 @@ def _freshness(fresh: dict) -> str:
         line = "Index: up to date with Thunderbird's local mail"
     if fresh.get("refreshed"):
         line += f" · refreshed {fresh['refreshed']} folder(s) now"
+    if fresh.get("state_stale"):
+        state = fresh["state_stale"]
+        line += (f" · read/starred state not current in {state['count']} folder(s) ({_safe(state['reason'])}): "
+                 + ", ".join(_safe(name) for name in state["folders"]))
     if fresh.get("pending_full_refresh"):
         line += f" · {fresh['pending_full_refresh']} folder(s) await a full refresh for in-place changes"
     line += f" · last indexed {_safe(fresh.get('last_indexed') or 'never')}"
@@ -427,6 +435,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
             lines.append("\nRead: tbmail read <id-or-reference> · Cite: tbmail reference <id-or-reference>")
         for warning in result.get("diagnostics", {}).get("warnings", []):
             lines.append("\n" + _safe(warning))
+        if result.get("diagnostics", {}).get("state", {}).get("note"):
+            lines.append("\n" + _safe(result["diagnostics"]["state"]["note"]))
         if result.get("freshness"):
             lines.append("\n" + _freshness(result["freshness"]))
         inbox = result.get("live_inbox")

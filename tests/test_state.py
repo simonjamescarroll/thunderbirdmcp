@@ -1,4 +1,4 @@
-"""Read/starred state from X-Mozilla-Status in the index, on synthetic mail."""
+"""Read/starred state from X-Mozilla-Status: indexing, refresh and search filters, on synthetic mail."""
 
 import json
 import os
@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import freshness, index, profile, server
+from thunderbird_mcp import cli, freshness, index, maildir, pagination, profile, search, server
 from test_accounts import account_prefs
 from test_index import MailFixture, mail
 
@@ -70,6 +70,12 @@ class StateFixture(MailFixture):
 
     def state(self):
         return {row["message_id"]: (row["unread"], row["starred"]) for row in self.rows()}
+
+    def found(self, result):
+        return sorted(row["message_id"] for row in result["results"])
+
+    def find(self, query="", **kwargs):
+        return server.search_email(query, semantic=False, **kwargs)
 
     def downgrade_to_version_5(self):
         conn = sqlite3.connect(self.db)
@@ -148,6 +154,27 @@ class StatusParsingTests(StateFixture):
         self.assertEqual(self.state()["<two@example.test>"], (0, 1))
         self.assertEqual(self.state()["<unread@example.test>"], (1, 0))
 
+    def test_maildir_flag_patched_in_place_is_seen_by_a_state_search(self):
+        box = self.profile / "Mail" / "pop.example.test" / "Inbox"
+        for name in ("cur", "tmp"):
+            (box / name).mkdir(parents=True)
+        message = box / "cur" / "one"
+        message.write_bytes(stored("one", 0, subject="Numbat").split(b"\n", 1)[1])
+        self.refresh()
+        directory_time = (box / "cur").stat().st_mtime
+        message.write_bytes(message.read_bytes().replace(b"Status: 0000", b"Status: 0001"))
+        later = time.time() + 10
+        os.utime(message, (later, later))
+        os.utime(box / "cur", (directory_time, directory_time))
+        self.assertTrue(self.find("numbat")["freshness"]["current"])  # Not looked at without a state filter.
+        result = self.find("numbat", unread=False)
+        self.assertEqual(self.found(result), ["<one@example.test>"])
+        self.assertEqual(result["freshness"]["state_refreshed"], 1)
+        self.assertTrue(result["freshness"]["current"])
+        with patch.object(maildir, "read_entry", side_effect=AssertionError("unchanged")):
+            self.assertEqual(self.find("numbat", unread=False)["count"], 1)
+
+
 class StateRefreshTests(StateFixture):
     def test_version_5_index_gets_state_without_parsing_a_message(self):
         self.refresh()
@@ -161,6 +188,148 @@ class StateRefreshTests(StateFixture):
         self.assertEqual(self.state()["<server-unread@example.test>"], (None, None))
         self.assertEqual(self.refresh().state_refreshed, 0)
 
+    def test_unmigrated_index_stays_searchable_and_says_state_is_missing(self):
+        self.refresh()
+        self.downgrade_to_version_5()
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0"}):
+            self.assertEqual(self.find("wombat")["count"], 6)
+            unmigrated = self.find(unread=True)
+        self.assertEqual(unmigrated["count"], 0)
+        self.assertIn("run reindex", unmigrated["error"])
+        self.assertEqual(unmigrated["freshness"]["state_stale"]["reason"], "disabled")
+        self.assertFalse(unmigrated["freshness"]["current"])
+
+    def test_version_5_index_is_migrated_by_the_first_state_search(self):
+        self.refresh()
+        self.downgrade_to_version_5()
+        with patch.object(index, "_iter_messages", side_effect=AssertionError("must not parse")):
+            result = self.find(unread=True, deduplicate_threads=False)
+        self.assertEqual(self.found(result), ["<both@example.test>", "<unread@example.test>"])
+        self.assertTrue(result["freshness"]["current"])
+        self.assertEqual(result["diagnostics"]["state"]["excluded_accounts"], ["account1"])
+
+    def test_flag_changed_in_place_is_re_read_by_a_state_search_only(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ)
+        self.patch_status(self.local, "read", STARRED)
+        with patch.object(index, "_iter_messages", side_effect=AssertionError("must not parse")):
+            plain = self.find("wombat")
+            self.assertEqual(self.state()["<unread@example.test>"], (1, 0))  # Not this search's concern.
+            self.assertEqual(plain["freshness"]["pending_full_refresh"], 1)
+            self.assertNotIn("unread", plain["results"][0])
+            result = self.find(unread=True, deduplicate_threads=False)
+        self.assertEqual(self.found(result), ["<both@example.test>", "<read@example.test>"])
+        self.assertEqual({row["message_id"]: (row["unread"], row["starred"]) for row in result["results"]},
+                         {"<both@example.test>": (True, True), "<read@example.test>": (True, True)})
+        self.assertEqual(result["freshness"]["state_refreshed"], 1)
+        self.assertTrue(result["freshness"]["current"])
+        self.assertNotIn("state_stale", result["freshness"])
+        # Deletions and attachments still wait for the full refresh, which parses the folder.
+        self.assertEqual(result["freshness"]["pending_full_refresh"], 1)
+        with patch.object(index, "_refresh_state", side_effect=AssertionError("already current")):
+            self.assertEqual(self.find(unread=True, deduplicate_threads=False)["count"], 2)
+        self.assertEqual(self.refresh().folders_indexed, 1)
+        self.assertEqual(self.state()["<read@example.test>"], (1, 1))
+
+    def test_spent_budget_leaves_state_untouched_and_says_so(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ)
+
+        def slow(source, offset):
+            time.sleep(0.05)
+            return original(source, offset)
+        original = index._state_at
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+                patch.object(index, "_state_at", side_effect=slow):
+            result = self.find(unread=True, deduplicate_threads=False)
+        self.assertEqual(self.state()["<unread@example.test>"], (1, 0))
+        self.assertFalse(result["freshness"]["current"])
+        self.assertEqual(result["freshness"]["state_stale"],
+                         {"count": 1, "folders": ["Local Folders/Saved"], "reason": "time_budget"})
+        self.assertNotIn("state_refreshed", result["freshness"])
+        args = cli.parser().parse_args(["search", "--unread", "--keyword"])
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0"}):
+            self.assertIn("read/starred state not current in 1 folder(s) (disabled): Local Folders/Saved",
+                          cli.render(cli.dispatch(args), args))
+        self.assertEqual(self.find(unread=True, deduplicate_threads=False)["count"], 1)  # With time, it catches up.
+        self.assertEqual(self.state()["<unread@example.test>"], (0, 0))
+
+    def test_appended_mail_is_indexed_even_if_the_state_pass_runs_out_of_time(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ)
+        with open(self.local, "ab") as stream:
+            stream.write(stored("arrived", 0, subject="Platypus invoice"))
+        later = time.time() + 20
+        os.utime(self.local, (later, later))
+        with patch.object(index, "_refresh_state", side_effect=index._DeadlineReached):
+            result = self.find("platypus", unread=True)
+        self.assertEqual(self.found(result), ["<arrived@example.test>"])
+        self.assertEqual(result["freshness"]["refreshed"], 1)
+        self.assertEqual(result["freshness"]["state_stale"]["reason"], "time_budget")
+        self.assertFalse(result["freshness"]["current"])
+        with patch.object(index, "_iter_messages", side_effect=AssertionError("tail already indexed")):
+            again = self.find(unread=True, deduplicate_threads=False)
+        self.assertEqual(self.found(again), ["<arrived@example.test>", "<both@example.test>"])
+        self.assertTrue(again["freshness"]["current"])
+
+    def test_tail_refresh_re_reads_state_before_the_anchor(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ | STARRED)
+        with open(self.local, "ab") as stream:
+            stream.write(stored("arrived", 0, subject="Platypus invoice"))
+        later = time.time() + 20
+        os.utime(self.local, (later, later))
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
+            result = self.find("platypus")
+        self.assertEqual(len(parsed.call_args.args), 3)  # A tail pass.
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(self.state()["<unread@example.test>"], (0, 1))
+        self.assertEqual(self.state()["<arrived@example.test>"], (1, 0))
+
+    def test_file_changed_during_the_state_pass_is_left_for_the_next_search(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ)
+
+        def changing(conn, folder, deadline, before=None):
+            original(conn, folder, deadline, before)
+            later = time.time() + 30
+            os.utime(folder.path, (later, later))
+        original = index._refresh_state
+        with patch.object(index, "_refresh_state", side_effect=changing):
+            result = self.find(unread=True)
+        self.assertEqual(result["freshness"]["state_stale"]["reason"], "changed_during_read")
+        self.assertEqual(self.state()["<unread@example.test>"], (1, 0))  # What was read meanwhile is not kept.
+        self.assertTrue(self.find(unread=True)["freshness"]["current"])
+        self.assertEqual(self.state()["<unread@example.test>"], (0, 0))
+
+    def test_search_without_a_state_filter_never_looks_at_state(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ)
+        with open(self.imap, "ab") as stream:
+            stream.write(stored("arrived", 0, subject="Platypus invoice"))
+
+        def slow(path, *tail, **options):
+            time.sleep(0.3)
+            yield from original(path, *tail, **options)
+        original = index._iter_messages
+        # Also after a refresh that ran out of time, which remembers the folder.
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+                patch.object(index, "_iter_messages", side_effect=slow), \
+                patch.object(index, "state_changes", side_effect=AssertionError("no state filter")):
+            result = self.find("platypus")
+        self.assertEqual(result["freshness"]["stale"]["reason"], "time_budget")
+        self.assertNotIn("state_stale", result["freshness"])
+
+    def test_policy_without_index_capability_only_reports_stale_state(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ)
+        with patch.dict(os.environ, {"TB_MCP_TOOLS": "search_email"}), \
+                patch.object(index, "_refresh_state") as passed:
+            result = self.find(unread=True, deduplicate_threads=False)
+        passed.assert_not_called()
+        self.assertEqual(result["freshness"]["state_stale"]["reason"], "not_permitted")
+        self.assertEqual(self.found(result), ["<both@example.test>", "<unread@example.test>"])
+
     def test_row_whose_offset_no_longer_starts_a_message_becomes_unknown(self):
         self.refresh()
         conn = sqlite3.connect(self.db)
@@ -172,3 +341,90 @@ class StateRefreshTests(StateFixture):
         self.assertEqual(self.refresh().state_refreshed, 1)
         self.assertEqual(self.state()["<read@example.test>"], (None, None))
         self.assertEqual(self.state()["<starred@example.test>"], (0, 1))
+
+
+class StateSearchTests(StateFixture):
+    def setUp(self):
+        super().setUp()
+        self.refresh()
+
+    def test_parameters_and_operators_filter_local_mail(self):
+        every = {"deduplicate_threads": False}
+        self.assertEqual(self.found(self.find(unread=True, **every)), ["<both@example.test>", "<unread@example.test>"])
+        self.assertEqual(self.found(self.find(unread=False, **every)), ["<read@example.test>", "<starred@example.test>"])
+        self.assertEqual(self.found(self.find(starred=True, **every)), ["<both@example.test>", "<starred@example.test>"])
+        self.assertEqual(self.found(self.find("is:unstarred", **every)), ["<read@example.test>", "<unread@example.test>"])
+        self.assertEqual(self.found(self.find("is:unread is:starred", **every)), ["<both@example.test>"])
+        self.assertEqual(self.found(self.find("wombat IS:Read", starred=True, **every)), ["<starred@example.test>"])
+        result = self.find("is:starred", unread=True, **every)
+        self.assertEqual(result["results"][0]["unread"], True)
+        self.assertEqual(result["results"][0]["starred"], True)
+        self.assertEqual(result["diagnostics"]["filters"], {"is": ["starred"]})
+        self.assertLessEqual({"is:unread", "is:read", "is:starred", "is:unstarred"},
+                             set(result["diagnostics"]["supported_filters"]))
+        self.assertNotIn("state", self.find("wombat")["diagnostics"])
+
+    def test_conflicts_and_unknown_values_are_rejected(self):
+        for query, options, message in (
+                ("is:read", {"unread": True}, "is:read conflicts with unread=True"),
+                ("is:unread is:read", {}, "is:read conflicts with unread=True"),
+                ("is:starred", {"starred": False}, "is:starred conflicts with starred=False"),
+                ("is:important", {}, "Supported is: filters"),
+                ("", {"unread": "yes"}, "unread must be true, false, or omitted"),
+                ('is:"unread', {}, "Unclosed quote in is: filter")):
+            with self.subTest(query=query, options=options), self.assertRaisesRegex(ValueError, message):
+                self.find(query, **options)
+        # Prose is not an operator.
+        self.assertEqual(self.find("the budget is: wombat")["count"], 6)
+
+    def test_imap_accounts_are_left_out_and_named(self):
+        result = self.find("wombat", unread=True, deduplicate_threads=False)
+        self.assertEqual(self.found(result), ["<both@example.test>", "<unread@example.test>"])
+        self.assertNotIn("error", result)
+        state = result["diagnostics"]["state"]
+        self.assertEqual(state["excluded_accounts"], ["account1"])
+        self.assertEqual((state["excluded_messages"], state["searched_messages"], state["unknown_messages"]), (2, 4, 0))
+        self.assertIn("search_live_email(unread=True)", state["note"])
+        args = cli.parser().parse_args(["search", "wombat", "--unread", "--keyword"])
+        self.assertIn("Not searched: account1", cli.render(cli.dispatch(args), args))
+        # Even a value left in such a row (say, by an account whose type was misread once) is not used.
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE emails SET unread=1, starred=0 WHERE folder LIKE 'imap.example.test-1/%'")
+        conn.commit()
+        conn.close()
+        self.assertEqual(self.found(self.find("wombat", unread=True, deduplicate_threads=False)),
+                         ["<both@example.test>", "<unread@example.test>"])
+
+    def test_search_scoped_to_an_imap_account_or_folder_is_an_error_not_an_empty_answer(self):
+        for scope in ({"account": "account1"}, {"folder": "INBOX"}, {"folder": "imap.example.test-1"}):
+            with self.subTest(scope=scope):
+                result = self.find(starred=True, unread=False, **scope)
+                self.assertEqual((result["count"], result["results"]), (0, []))
+                self.assertIn("Not searched: account1", result["error"])
+                self.assertIn("search_live_email(unread=False, starred=True)", result["error"])
+        args = cli.parser().parse_args(["search", "--starred", "--keyword", "--folder", "INBOX"])
+        self.assertTrue(cli.render(cli.dispatch(args), args).startswith("Error: Not searched: account1"))
+        # A scope that holds nothing is simply empty.
+        self.assertNotIn("error", self.find(unread=True, folder="Nowhere"))
+
+    def test_messages_without_readable_state_are_left_out_and_counted(self):
+        self.store("Mail/pop.example.test/Inbox", stored("pop-unread", 0), stored("no-header"))
+        result = self.find(unread=True, folder="pop.example.test")
+        self.assertEqual(self.found(result), ["<pop-unread@example.test>"])
+        self.assertEqual(result["diagnostics"]["state"]["unknown_messages"], 1)
+        self.assertIn("1 message(s) whose state could not be read", result["diagnostics"]["state"]["note"])
+        self.assertEqual(self.found(self.find(unread=False, folder="pop.example.test")), [])
+
+    def test_paged_search_takes_the_same_filters(self):
+        page = server.search_page("wombat", filters={"unread": True, "starred": True}, deduplicate_threads=False)
+        self.assertEqual([row["message_id"] for row in page["results"]], ["<both@example.test>"])
+        self.assertTrue(page["freshness"]["current"])
+        with self.assertRaisesRegex(ValueError, "Unsupported filters"):
+            pagination.search_page("wombat", filters={"flagged": True})
+
+    def test_search_function_needs_no_profile_to_name_a_store(self):
+        with patch.dict(os.environ, {"TB_PROFILE": str(self.root / "missing")}):
+            results = search.search("", use=("fts",), db_path=self.db, unread=True, folder="INBOX")
+        self.assertEqual(list(results), [])
+        self.assertEqual(results.diagnostics["state"]["excluded_accounts"], ["imap.example.test-1"])
+        self.assertTrue(results.diagnostics["state"]["unavailable"])

@@ -108,9 +108,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(search.call_args.kwargs["account"], "account2")
 
     def test_search_rejects_filters_that_do_not_apply_to_source(self):
-        for args in (["--live", "--has-attachment"], ["--live", "--attachment", "a.pdf"], ["--unread"], ["--subject", "meeting"]):
+        for args in (["--live", "--has-attachment"], ["--live", "--attachment", "a.pdf"], ["--subject", "meeting"]):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 cli.dispatch(cli.parser().parse_args(["search", *args]))
+
+    def test_read_and_starred_flags_reach_local_and_live_search(self):
+        for flags, expected in ((["--unread"], (True, None)), (["--read", "--starred"], (False, True)),
+                                (["--unstarred"], (None, False)), ([], (None, None))):
+            for live in ([], ["--live"]):
+                target = "search_live_email" if live else "search_email"
+                with self.subTest(flags=flags, live=live), \
+                        patch(f"thunderbird_mcp.server.{target}", return_value={"results": []}) as search:
+                    cli.dispatch(cli.parser().parse_args(["search", "report", *flags, *live]))
+                self.assertEqual((search.call_args.kwargs["unread"], search.call_args.kwargs["starred"]), expected)
+        for conflict in (["--unread", "--read"], ["--starred", "--unstarred"]):
+            with self.subTest(conflict=conflict), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                cli.parser().parse_args(["search", *conflict])
 
     def test_oauth_import_reads_stdin_without_returning_token(self):
         output = io.StringIO()

@@ -66,7 +66,8 @@ def search_page(query: str = "", *, source: str = "local", limit: int = 20,
         filters = filters or {}
         if not isinstance(filters, dict):
             raise ValueError("filters must be an object")
-        allowed = {"folder", "sender", "recipient", "since", "until", "has_attachment", "attachment"} if source == "local" else {"sender", "recipient", "subject", "since", "until", "unread"}
+        allowed = ({"folder", "sender", "recipient", "since", "until", "has_attachment", "attachment"} if source == "local"
+                   else {"sender", "recipient", "subject", "since", "until"}) | {"unread", "starred"}
         if set(filters) - allowed:
             raise ValueError("Unsupported filters: " + ", ".join(sorted(set(filters) - allowed)))
         results, accounts, errors = [], [], []

@@ -120,14 +120,18 @@ def search_email(
     semantic: bool = True, deduplicate_threads: bool = True,
     has_attachment: bool | None = None, attachment: str | None = None,
     account: str | None = None, live_inbox: bool = False,
+    unread: bool | None = None, starred: bool | None = None,
 ) -> dict:
     """Search local mail by words or meaning, returning durable references.
 
     query accepts from:, to:, folder:, after:YYYY-MM-DD, before:YYYY-MM-DD,
-    has:attachment, and attachment:filename. Extracted attachment text is
-    searchable alongside message bodies. account selects a local account folder.
+    has:attachment, attachment:filename, and is:unread, is:read, is:starred,
+    is:unstarred. Extracted attachment text is searchable alongside message
+    bodies. account selects a local account folder.
     Separate sender/recipient/folder filters are literal substring matches.
     since and until accept ISO dates; until includes that whole calendar day.
+    unread/starred cover Local Folders and POP3 mail only: IMAP accounts are
+    left out and named in diagnostics; use search_live_email for those.
     Empty query lists recent mail. Set semantic=False for quick keyword search;
     set deduplicate_threads=False when you need every matching message.
     Use get_email(reference=...) for the body, get_thread for its conversation,
@@ -152,17 +156,22 @@ def search_email(
     if not searchable:
         _index.connect().close()
     account_prefix = _outgoing.account_config(account)["account_prefix"] if account else None
-    fresh = _refresh_before_search(query, folder, account_prefix, semantic)
+    fresh = _refresh_before_search(query, folder, account_prefix, semantic, unread, starred)
     results = _search.search(
         query, limit=limit, use=("fts", "vec") if semantic else ("fts",),
         folder=folder, sender=sender, recipient=recipient, since=since,
         until=until, deduplicate_threads=deduplicate_threads,
         has_attachment=has_attachment, attachment=attachment, account_prefix=account_prefix,
+        unread=unread, starred=starred,
     )
     for result in results:
         result["snippet"] = result.get("snippet", "").replace("\x02", "»").replace("\x03", "«")
     response = {"count": len(results), "results": results,
                 "diagnostics": getattr(results, "diagnostics", {}), "freshness": fresh}
+    state = response["diagnostics"].get("state", {})
+    if state.get("unavailable"):
+        # Nothing searched keeps this state: say so, not "no unread mail".
+        response["error"] = state["note"]
     if live_inbox:
         if has_attachment is not None or attachment is not None:
             response["live_inbox"] = {"results": [], "error": "Attachment filters need the local index."}
@@ -170,7 +179,8 @@ def search_email(
             response["live_inbox"] = {"results": [], "error": "search_live_email is not permitted by this policy."}
         else:
             response["live_inbox"] = _freshness.live_inbox(query, account=account, sender=sender,
-                                                           recipient=recipient, since=since, until=until)
+                                                           recipient=recipient, since=since, until=until,
+                                                           unread=unread, starred=starred)
     if building:
         response["notice"] = building["message"]
     elif _index.build_incomplete():
@@ -185,12 +195,13 @@ def search_live_email(
     account: str | None = None, sender: str | None = None,
     recipient: str | None = None, subject: str | None = None,
     since: str | None = None, until: str | None = None,
-    unread: bool | None = None,
+    unread: bool | None = None, starred: bool | None = None,
 ) -> dict:
     """Search current IMAP mail without waiting for Thunderbird to download it.
 
     Search one folder (default INBOX) with server text/header/date filters.
-    Supports from:, to:, folder:, after:YYYY-MM-DD, before:YYYY-MM-DD.
+    Supports from:, to:, folder:, after:YYYY-MM-DD, before:YYYY-MM-DD, and
+    unread/starred (is:unread, is:read, is:starred, is:unstarred).
     Empty query lists recent mail. Dates use message header calendar days.
     This is not semantic or extracted attachment text search.
     Results include references usable with get_email, get_thread, draft_reply,
@@ -198,7 +209,7 @@ def search_live_email(
     """
     return _live.search_email(query, limit=limit, folder=folder, account=account,
                               sender=sender, recipient=recipient, subject=subject,
-                              since=since, until=until, unread=unread)
+                              since=since, until=until, unread=unread, starred=starred)
 
 
 @mcp.tool(annotations=READ_REMOTE)
@@ -315,12 +326,12 @@ def _index_build_status() -> dict | None:
 
 
 def _refresh_before_search(query: str, folder: str | None, account_prefix: str | None,
-                           semantic: bool) -> dict:
+                           semantic: bool, unread: bool | None = None, starred: bool | None = None) -> dict:
     """Refresh changed local folders unless a build runs or indexing is not permitted."""
     blocked = ("background_build" if _index_build_status()
                else None if _policy.allowed("reindex", "index") else "not_permitted")
     return _freshness.check(query, folder=folder, account_prefix=account_prefix,
-                            semantic=semantic, blocked=blocked)
+                            semantic=semantic, blocked=blocked, unread=unread, starred=starred)
 
 
 def _last_build_error() -> str | None:
@@ -401,6 +412,8 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
               "folders_unchanged": stats.folders_skipped,
               "messages_added": stats.messages_added, "seconds": stats.seconds,
               "folders_deferred": getattr(stats, "folders_deferred", 0)}
+    if getattr(stats, "state_refreshed", 0):
+        result["folders_state_refreshed"] = stats.state_refreshed
     if last:
         result["last_background_build"] = last["outcome"]
     if embeddings:
@@ -672,8 +685,9 @@ def search_page(query: str = "", source: str = "local", limit: int = 20,
     fresh = None
     if source == "local" and cursor is None and _index.default_db_path().is_file():
         prefix = _outgoing.account_config(account)["account_prefix"] if account else None
-        folder = filters.get("folder") if isinstance(filters, dict) else None
-        fresh = _refresh_before_search(query, folder, prefix, semantic)
+        chosen = filters if isinstance(filters, dict) else {}
+        fresh = _refresh_before_search(query, chosen.get("folder"), prefix, semantic,
+                                       chosen.get("unread"), chosen.get("starred"))
     result = pagination.search_page(query, source=source, limit=limit, cursor=cursor,
                                     account=account, scopes=scopes, filters=filters,
                                     semantic=semantic, deduplicate_threads=deduplicate_threads)
