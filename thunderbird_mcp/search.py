@@ -543,7 +543,10 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         ranks: dict[str, float] = {}
         rows: dict[str, sqlite3.Row] = {}
 
-        def add(ranked_rows) -> int:
+        def stale_copy(row) -> bool:
+            return bool(re.search(r"-\d+$", row["folder"]))
+
+        def add(ranked_rows, *, described=True) -> int:
             seen_in_list = set()
             for rank, r in enumerate(ranked_rows):
                 k = _messages.key_for_row(r)
@@ -551,8 +554,10 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                     continue
                 seen_in_list.add(k)
                 ranks[k] = ranks.get(k, 0.0) + 1.0 / (RRF_K + rank)
-                # Prefer the copy in a real folder over Thunderbird's stale '-1' dirs.
-                if k not in rows or re.search(r"-\d+$", rows[k]["folder"]):
+                # Prefer the copy in a real folder over Thunderbird's stale '-1'
+                # dirs. Rows that are not ``described`` (no snippet, no hit
+                # columns) never replace one already listed.
+                if k not in rows or described and stale_copy(rows[k]) and not stale_copy(r):
                     rows[k] = r
             return len(seen_in_list)
 
@@ -645,24 +650,28 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                     if len(ordinary) >= STANDOUT_POPULATION:
                         close = max(close, float(ordinary.mean() + SEMANTIC_STANDOUT * ordinary.std()))
                     ranked = [keys[i] for i in np.argsort(-scores)]
+                    eligible = None  # embedding key -> a row that meets the filters and requirements
                     if filt or required:
-                        eligible = set()
+                        eligible = {}
                         table, values = (("emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?",
                                           [" AND ".join(required)]) if required else ("emails e WHERE 1=1", []))
-                        for r in conn.execute(f"SELECT e.stable_key,e.message_id FROM {table}{filt}", [*values, *params]):
-                            eligible.update((r["stable_key"], r["message_id"]))
+                        for r in conn.execute(f"SELECT e.id,e.stable_key,e.message_id FROM {table}{filt}", [*values, *params]):
+                            eligible.setdefault(r["stable_key"], r["id"])
+                            eligible.setdefault(r["message_id"], r["id"])
                         ranked = [key for key in ranked if key in eligible]
                     top = ranked[:max(400, _candidate_limit)]
                     vectors_cut = len(ranked) > len(top) and similarity[top[-1]] >= close
                     if top:
                         ph = ",".join("?" for _ in top)
                         by_key = {}
-                        for r in conn.execute(
-                            f"SELECT {cols},NULL AS snip FROM emails e WHERE "
-                            f"(e.stable_key IN ({ph}) OR e.message_id IN ({ph})){filt}", [*top, *top, *params]):
+                        # A message can have several copies, and not all of them
+                        # need to meet the requirements: fetch the rows found eligible.
+                        chosen = (f"e.stable_key IN ({ph}) OR e.message_id IN ({ph})", [*top, *top]) if eligible is None \
+                            else (f"e.id IN ({ph})", [eligible[key] for key in top])
+                        for r in conn.execute(f"SELECT {cols},NULL AS snip FROM emails e WHERE {chosen[0]}", chosen[1]):
                             by_key.setdefault(_messages.key_for_row(r), r)
                             by_key.setdefault(r["message_id"], r)
-                        add([by_key[k] for k in top if k in by_key])
+                        add([by_key[k] for k in top if k in by_key], described=False)
                     diagnostics["semantic"] = "used"
             except Exception:
                 diagnostics["semantic"] = "unavailable"

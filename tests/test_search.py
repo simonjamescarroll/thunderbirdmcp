@@ -405,6 +405,27 @@ class MatchTests(MailFixture):
         self.assertEqual(self.names(self.find('zeppelin "leaves at noon"', use=("fts", "vec"), match="any")),
                          ["zeppelin0", "zeppelin1", "zeppelin2"])
 
+    def test_semantic_candidate_is_the_copy_that_meets_the_requirements(self):
+        # The same Message-ID twice: a draft without the sentence the sent copy has.
+        self.folder("Drafts", [mail("phrase", subject="Draft", body="Thank you, see you at the depot gate.")])
+        self.refresh()
+        self.vectors(phrase=.9)
+        for query, folder in (('"covering my shift" xylophone', "INBOX"), ('"depot gate" xylophone', "Drafts"),
+                              ("subject:rota xylophone", "INBOX"), ("subject:draft xylophone", "Drafts")):
+            with self.subTest(query=query):
+                found = self.find(query, use=("fts", "vec"))
+                self.assertEqual([(row["folder"], row["match_type"]) for row in found], [(folder, "meaning")])
+
+    def test_semantic_list_does_not_take_the_snippet_from_a_keyword_match(self):
+        report = mail("ledger", subject="Ledger", body="See the attachment.")
+        report.add_attachment(b"quasarbudget costs 42", maintype="text", subtype="plain", filename="ledger.txt")
+        self.folder("Archive-1", [report])  # a name like Thunderbird's stale "-1" directories
+        self.refresh()
+        self.vectors(ledger=.9)
+        found = self.find('"quasarbudget costs"', use=("fts", "vec"))
+        self.assertEqual([(row["folder"], row["match_source"]) for row in found], [("Archive-1", "attachment")])
+        self.assertIn("quasarbudget", found[0]["snippet"])
+
 
 class StandoutTests(MailFixture):
     """A semantic neighbour must be close to the query and stand out from the rest of the mailbox."""
