@@ -1110,12 +1110,13 @@ def reindex(
                 # No baseline: the next full refresh parses it again and extracts.
                 size, mtime = None, None
             tail = (folder.size, *new_anchor, size, mtime) if new_anchor[3] else (None,) * 7
+            # Not named ``state``: that is this run's parameter, read for every folder.
             if state_current:
-                state = (folder.size, folder.mtime)
+                state_baseline = (folder.size, folder.mtime)
             elif folder.keeps_state and prior is not None:
-                state = (prior["state_size"], prior["state_mtime"])
+                state_baseline = (prior["state_size"], prior["state_mtime"])
             else:
-                state = (None, None)
+                state_baseline = (None, None)
             conn.execute(
                 "INSERT INTO folders(folder, path, size, mtime, count, indexed_at, schema_version, dir_mtime,"
                 " tail_size, anchor_id, anchor_offset, anchor_length, anchor_digest, tail_base_size, tail_base_mtime,"
@@ -1130,7 +1131,7 @@ def reindex(
                 " tail_base_mtime=excluded.tail_base_mtime, keeps_state=excluded.keeps_state,"
                 " state_size=excluded.state_size, state_mtime=excluded.state_mtime",
                 (folder.name, str(folder.path), size, mtime, count, int(time.time()), FOLDER_SCHEMA_VERSION,
-                 getattr(folder, "dir_mtime", None), *tail, int(folder.keeps_state), *state),
+                 getattr(folder, "dir_mtime", None), *tail, int(folder.keeps_state), *state_baseline),
             )
             conn.commit()
             stats.folders_indexed += 1
@@ -1159,12 +1160,12 @@ def reindex(
             for folder in repairs:
                 # Tail state lost to an older writer: rebuild it for the file as
                 # indexed. An anchor that cannot be read now is retried next run.
-                state = _anchor_state(conn, folder)
-                if state[3]:
+                rebuilt = _anchor_state(conn, folder)
+                if rebuilt[3]:
                     conn.execute("UPDATE folders SET tail_size=size, anchor_id=?, anchor_offset=?, anchor_length=?,"
                                  " anchor_digest=?, tail_base_size=size, tail_base_mtime=mtime"
                                  " WHERE folder=? AND size=? AND mtime=?",
-                                 (*state, folder.name, folder.size, folder.mtime))
+                                 (*rebuilt, folder.name, folder.size, folder.mtime))
             conn.executemany("UPDATE folders SET count=(SELECT count(*) FROM emails WHERE emails.folder=folders.folder)"
                              " WHERE folder=?", [(f.name,) for f in selected])
             if not (stats.folders_deferred or stats.unrefreshed or scoped or only is not None):

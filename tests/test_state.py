@@ -68,6 +68,22 @@ class StateFixture(MailFixture):
         later = time.time() + seconds
         os.utime(path, (later, later))
 
+    def maildir(self, name, statuses):
+        """A Maildir folder of the POP3 account with one message per id and status."""
+        box = self.profile / "Mail" / "pop.example.test" / name
+        for directory in ("cur", "tmp"):
+            (box / directory).mkdir(parents=True)
+        for mid, status in statuses.items():
+            (box / "cur" / mid).write_bytes(stored(mid, status, subject="Numbat").split(b"\n", 1)[1])
+        return box
+
+    def arrive(self, path, mid):
+        """Thunderbird appends a message to an mbox."""
+        with open(path, "ab") as stream:
+            stream.write(stored(mid, 0, subject="Platypus invoice"))
+        later = time.time() + 20
+        os.utime(path, (later, later))
+
     def state(self):
         return {row["message_id"]: (row["unread"], row["starred"]) for row in self.rows()}
 
@@ -210,8 +226,46 @@ class StatusParsingTests(StateFixture):
         self.assertEqual(self.found(result), ["<one@example.test>", "<two@example.test>"])
         self.assertTrue(result["freshness"]["current"])
 
+    def test_ordinary_search_refreshing_several_maildirs_does_no_state_work_in_any(self):
+        boxes = [self.maildir(name, {f"{name}-one": 0, f"{name}-two": READ}) for name in ("Inbox", "Kept")]
+        self.refresh()
+        self.downgrade_to_version_5()
+        for box in boxes:
+            (box / "cur" / "new").write_bytes(stored(f"{box.name}-new", 0, subject="Numbat").split(b"\n", 1)[1])
+            later = time.time() + 10
+            os.utime(box / "cur", (later, later))
+        with patch.object(maildir, "read_entry", wraps=maildir.read_entry) as read:
+            self.assertEqual(self.find("numbat", deduplicate_threads=False)["count"], 6)
+        # The new file of each folder, and no unchanged one for its state.
+        self.assertEqual(sorted(call.args[1].relative for call in read.call_args_list), ["cur/new", "cur/new"])
+        self.assertEqual(self.state()["<Kept-one@example.test>"], (None, None))
+        self.assertEqual(self.state()["<Inbox-one@example.test>"], (None, None))
+        result = self.find("numbat", unread=True, deduplicate_threads=False)
+        self.assertEqual(len(self.found(result)), 4)
+        self.assertTrue(result["freshness"]["current"])
+
 
 class StateRefreshTests(StateFixture):
+    def test_ordinary_search_refreshing_several_folders_does_no_state_work_in_any(self):
+        other = self.store("Mail/Local Folders/Other", stored("other-unread", 0), stored("other-read", READ))
+        third = self.store("Mail/pop.example.test/Inbox", stored("pop-unread", 0), stored("pop-read", READ))
+        self.refresh()
+        for path, mid in ((self.local, "unread"), (other, "other-unread"), (third, "pop-unread")):
+            self.patch_status(path, mid, READ)
+            self.arrive(path, f"arrived-{path.name}")
+        with patch.object(index, "_refresh_state", wraps=index._refresh_state) as passed:
+            result = self.find("platypus", deduplicate_threads=False)
+        self.assertEqual(result["count"], 3)
+        passed.assert_not_called()
+        self.assertTrue(result["freshness"]["current"])
+        for mid in ("unread", "other-unread", "pop-unread"):
+            self.assertEqual(self.state()[f"<{mid}@example.test>"], (1, 0), mid)  # As it was: not looked at.
+        # Every baseline still says so, and a search by state catches up in each folder.
+        by_state = self.find(unread=True, deduplicate_threads=False)
+        self.assertEqual(by_state["freshness"]["state_refreshed"], 3)
+        self.assertEqual(self.found(by_state), ["<arrived-Inbox@example.test>", "<arrived-Other@example.test>",
+                                                "<arrived-Saved@example.test>", "<both@example.test>"])
+
     def test_version_5_index_gets_state_without_parsing_a_message(self):
         self.refresh()
         ids = {row["message_id"]: row["id"] for row in self.rows()}
