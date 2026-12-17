@@ -56,7 +56,7 @@ def _signature(state) -> str:
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
 
 
-def snapshot(path: Path, name: str = "") -> MaildirFolder:
+def snapshot(path: Path, name: str = "", keeps_state: bool = False) -> MaildirFolder:
     path = Path(path)
     # Read before listing, so a change made during the listing is seen next time.
     stamp = directory_mtime(path)
@@ -81,7 +81,7 @@ def snapshot(path: Path, name: str = "") -> MaildirFolder:
     fingerprint = hashlib.sha256(json.dumps([(e.relative, e.signature) for e in entries], separators=(",", ":")).encode()).hexdigest()
     return MaildirFolder(name=name, path=path, size=sum(e.size for e in entries),
                          mtime=max((e.mtime_ns for e in entries), default=0) / 1_000_000_000,
-                         entries=tuple(entries), fingerprint=fingerprint, dir_mtime=stamp)
+                         keeps_state=keeps_state, entries=tuple(entries), fingerprint=fingerprint, dir_mtime=stamp)
 
 
 def discover(profile: Path, stores: list[tuple[Path, str]] | None = None, *,
@@ -124,7 +124,8 @@ def fingerprint_matches(conn, folder: MaildirFolder) -> bool:
     return row is not None and row[0] == folder.fingerprint
 
 
-def read_entry(folder: Path, entry: Entry) -> bytes:
+def read_entry(folder: Path, entry: Entry, *, head: int | None = None) -> bytes:
+    """The bytes of a message file as snapshotted, or only its first ``head`` bytes."""
     folder = Path(folder).resolve()
     parts = entry.relative.split("/")
     if len(parts) != 2 or parts[0] not in {"cur", "new"} or parts[1] in {"", ".", ".."} or "\\" in parts[1]:
@@ -140,10 +141,10 @@ def read_entry(folder: Path, entry: Entry) -> bytes:
             before = os.fstat(stream.fileno())
             if not stat.S_ISREG(before.st_mode) or _signature(before) != entry.signature:
                 raise SnapshotChanged("Maildir message changed before reading")
-            raw = stream.read(MAX_MESSAGE_BYTES + 1)
+            raw = stream.read(MAX_MESSAGE_BYTES + 1 if head is None else head)
             if len(raw) > MAX_MESSAGE_BYTES:
                 raise ValueError("Maildir message exceeds the 100 MiB limit")
-            if _signature(os.fstat(stream.fileno())) != entry.signature or len(raw) != entry.size:
+            if _signature(os.fstat(stream.fileno())) != entry.signature or (head is None and len(raw) != entry.size):
                 raise SnapshotChanged("Maildir message changed while reading")
         return raw
     except FileNotFoundError as exc:
@@ -163,6 +164,10 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False):
             cached = conn.execute("SELECT * FROM emails WHERE id=? AND folder=?", (old["email_id"], folder.name)).fetchone()
         if cached is not None:
             parsed = index.ParsedMessage(**{field: cached[field] for field in fields})
+            if folder.keeps_state and parsed.unread is None:
+                # Indexed before state was recorded: its first bytes hold it.
+                state = index.message_state(read_entry(folder.path, entry, head=index.STATUS_WINDOW))
+                parsed.unread, parsed.starred = state["unread"], state["starred"]
         else:
             raw = read_entry(folder.path, entry)
             message = email.message_from_bytes(raw, policy=email.policy.default)
@@ -172,7 +177,8 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False):
                 expunged = False
             if expunged:
                 continue
-            parsed = index.parse_message(message, source_length=len(raw))
+            parsed = index.parse_message(message, source_length=len(raw),
+                                         **(index.message_state(raw) if folder.keeps_state else {}))
         parsed._maildir_entry = entry
         parsed._maildir_previous_id = old["email_id"] if old is not None else None
         yield parsed
