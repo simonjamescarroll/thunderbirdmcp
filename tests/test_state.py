@@ -163,6 +163,20 @@ class StatusParsingTests(StateFixture):
         (self.profile / "prefs.js").unlink()
         self.assertFalse(any(folder.keeps_state for folder in profile.discover_folders(self.profile)))
 
+    def test_unexpected_server_preferences_never_claim_state(self):
+        with open(self.profile / "prefs.js", "a", encoding="utf-8") as prefs:
+            prefs.write(
+                # A nested preference that ends in ".type", for a server without a type of its own.
+                'user_pref("mail.server.server99.auth.type", "none");\n'
+                'user_pref("mail.server.server99.directory-rel", "[ProfD]Mail/Local Folders/Untyped");\n'
+                'user_pref("mail.server.server98.type", 3);\n'
+                'user_pref("mail.server.server98.directory-rel", "[ProfD]Mail/Local Folders/Numbered");\n')
+        for name in ("Untyped", "Numbered"):
+            self.store(f"Mail/Local Folders/{name}/Inbox", stored(name, 0))
+        kept = {folder.name: folder.keeps_state for folder in profile.discover_folders(self.profile)}
+        self.assertEqual(kept, {"imap.example.test-1/INBOX": False, "Local Folders/Saved": True,
+                                "Local Folders/Untyped/Inbox": False, "Local Folders/Numbered/Inbox": False})
+
     def test_maildir_store_records_state_and_fills_it_for_an_older_index(self):
         box = self.profile / "Mail" / "pop.example.test" / "Inbox"
         for name in ("cur", "tmp"):

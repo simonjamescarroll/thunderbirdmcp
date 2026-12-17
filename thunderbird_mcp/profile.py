@@ -203,12 +203,18 @@ _STATE_IN_FILES = frozenset({"none", "pop3", "rss"})
 def state_directories(profile: Path, prefs: dict) -> dict[Path, bool]:
     """Each account's mail directory, and whether read/starred state is kept in its files."""
     kept = {}
-    for server in sorted({key.split(".")[2] for key in prefs
-                          if key.startswith("mail.server.") and key.endswith(".type")}, key=_server_order):
+    # Only mail.server.<id>.<name>: a longer key such as mail.server.<id>.auth.type
+    # is another preference, and says nothing about the account's type.
+    servers = {parts[2] for parts in (key.split(".") for key in prefs)
+               if len(parts) == 4 and parts[:2] == ["mail", "server"]
+               and parts[3] in ("type", "directory", "directory-rel")}
+    for server in sorted(servers, key=_server_order):
         directory = _server_directory(profile, prefs, server)
         if directory is not None:
+            kind = prefs.get(f"mail.server.{server}.type")
             # Two accounts sharing a directory: trust it only if both keep state.
-            kept[directory] = kept.get(directory, True) and prefs[f"mail.server.{server}.type"] in _STATE_IN_FILES
+            # An account whose type is missing or not a known string keeps none.
+            kept[directory] = kept.get(directory, True) and isinstance(kind, str) and kind in _STATE_IN_FILES
     return kept
 
 
