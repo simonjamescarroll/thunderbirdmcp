@@ -193,6 +193,19 @@ class LiveTests(unittest.TestCase):
         call = next(call for call in self.connection.calls if call[0] == "SEARCH")
         self.assertEqual(call[-6:], ("TEXT", b'"notes"', "SUBJECT", b'"budget"', "SUBJECT", b'"third quarter"'))
 
+    def test_operators_inside_a_quoted_phrase_are_literal_text(self):
+        def criteria(query):
+            self.connection.calls.clear()
+            live.search_email(query)
+            return next(call for call in self.connection.calls if call[0] == "SEARCH")[3:]
+        self.assertEqual(criteria('"note to: all staff"'), ("TEXT", b'"note to: all staff"'))
+        self.assertEqual(criteria('"status is:unread now"'), ("TEXT", b'"status is:unread now"'))
+        self.assertEqual(criteria('budget "status is:read now" is:unread don\'t'),
+                         ("TEXT", b'"budget"', "TEXT", b'"don\'t"', "TEXT", b'"status is:read now"', "UNSEEN"))
+        for query in ('"unclosed phrase', '""', "from:"):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                live.search_email(query)
+
     def test_wrong_uid_does_not_return_someone_elses_message(self):
         self.connection.wrong_uid = True
         with self.assertRaises(LookupError):

@@ -41,10 +41,14 @@ def _schema(table: str) -> str:
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
         raise ValueError("Invalid embedding table name")
     return f"CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, vec BLOB NOT NULL, doc_hash TEXT, model TEXT)"
-_FILTER = re.compile(r'(?<!\S)(from|to|folder|after|before|has|attachment|subject|is):("[^"]*"|\S+)', re.I)
+_OPERATORS = "from|to|folder|after|before|has|attachment|subject|is"
+# A run of spaces, or one token: an operator with its value, a quoted phrase,
+# or a plain word. A quote runs to the next quote and is consumed with the
+# token it opened, so the closing quote of a filter value can never pair with
+# the quote that opens a later phrase.
+_TOKEN = re.compile(rf'\s+|(?:({_OPERATORS}):)?(?:"([^"]*)("?)|(\S*))', re.I)
 _STATES = {"unread": ("unread", True), "read": ("unread", False),
            "starred": ("starred", True), "unstarred": ("starred", False)}
-_PHRASE = re.compile(r'(?<!\S)"([^"]*)"')
 
 MATCH_MODES = ("auto", "all", "any")
 # What a message that lacks some query terms needs to be shown as related.
@@ -231,29 +235,42 @@ def _database_token(conn, table="emails"):
 _cache = _VectorCache()
 
 
-def _parse(raw: str) -> tuple[str, dict]:
-    filters = {}
-    for m in _FILTER.finditer(raw):
-        quoted = m.group(2)
-        if quoted.startswith('"') and not quoted.endswith('"'):
-            raise ValueError(f"Unclosed quote in {m.group(1)}: filter")
-        name, value = m.group(1).lower(), quoted.strip('"')
+def parse_query(raw: str) -> tuple[str, list[str], dict]:
+    """The plain text, quoted phrases and filters of a query, read left to right.
+
+    Local search, its freshness check and live search all read a query through
+    this one function, so they agree on what it asks for. An operator inside a
+    quoted phrase is part of the phrase.
+    """
+    kept, phrases, filters = [], [], {}
+    for m in _TOKEN.finditer(raw):
+        name, quoted, closed, bare = m.groups()
+        name = name and name.lower()
+        # "is:" with nothing after it is prose ("what the status is: ...").
+        if quoted is None and (name is None or name == "is" and not bare):
+            kept.append(m.group())
+            continue
+        kept.append(" ")
+        if quoted is not None and not closed:
+            raise ValueError(f"Unclosed quote in {name}: filter" if name else "Unclosed quote in the search text")
+        if name is None:
+            phrases.append(quoted)
+            continue
+        value = bare if quoted is None else quoted
+        if not bare and quoted is None:
+            raise ValueError("A mail filter is missing a value or closing quote")
         if not value or '"' in value:
             raise ValueError(f"Invalid {name}: filter")
         if name == "is":
             # Unlike the other filters, states combine: is:unread is:starred.
             filters.setdefault("is", []).append(value.lower())
-            continue
-        if name == "subject":  # repeatable; the quotes are kept, they make it a phrase
-            filters.setdefault(name, []).append(quoted)
-            continue
-        if name in filters:
+        elif name == "subject":  # repeatable; the quotes are kept, they make it a phrase
+            filters.setdefault(name, []).append(value if quoted is None else f'"{value}"')
+        elif name in filters:
             raise ValueError(f"Duplicate {name}: filter")
-        filters[name] = value
-    text = _FILTER.sub(" ", raw).strip()
-    if re.search(r"(?<!\S)(from|to|folder|after|before|has|attachment|subject):", text, re.I):
-        raise ValueError("A mail filter is missing a value or closing quote")
-    return text, filters
+        else:
+            filters[name] = value
+    return "".join(kept).strip(), phrases, filters
 
 
 def _state_filters(filters: dict, unread: bool | None, starred: bool | None) -> dict[str, bool]:
@@ -439,11 +456,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         raise ValueError("Candidate limit must be between 1 and 5000")
     if match not in MATCH_MODES:
         raise ValueError("match must be auto, all or any")
-    # Phrases come out first, so that a colon inside one is not read as a filter.
-    quoted = _PHRASE.findall(raw)
-    text, f = _parse(_PHRASE.sub(" ", raw))
-    if re.search(r'(?<!\S)"', text):
-        raise ValueError("Unclosed quote in the search text")
+    text, quoted, f = parse_query(raw)
     # Requirements that hold in every tier, as FTS5 expressions.
     required, subject_words = [], []
     for phrase in map(_words, quoted):

@@ -77,10 +77,10 @@ def check(query: str = "", *, folder: str | None = None, account_prefix: str | N
 
 
 def _check(query, folder, account_prefix, semantic, blocked, unread, starred) -> dict:
-    from .search import _parse, _state_filters
+    from .search import _state_filters, parse_query
     by_state = unread is not None or starred is not None
     try:
-        filters = _parse(query)[1]
+        filters = parse_query(query)[2]
         folder = folder or filters.get("folder")
         by_state = bool(_state_filters(filters, unread, starred))
     except ValueError:
@@ -194,9 +194,9 @@ def live_inbox(query: str = "", *, account: str | None = None, sender: str | Non
                recipient: str | None = None, since: str | None = None, until: str | None = None,
                unread: bool | None = None, starred: bool | None = None, limit: int = LIVE_LIMIT) -> dict:
     """Live INBOX matches newer than each account's newest indexed message; never raises."""
-    from .search import _epoch, _parse
+    from .search import _epoch, parse_query
     try:
-        after = _parse(query)[1].get("after")
+        after = parse_query(query)[2].get("after")
         lower_bounds = [_epoch(value) for value in (since, after) if value]
         allowed = policy.current().accounts
         if account:

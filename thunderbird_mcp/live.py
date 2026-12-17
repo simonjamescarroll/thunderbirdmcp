@@ -14,7 +14,6 @@ import hashlib
 import imaplib
 import json
 import re
-import shlex
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -286,7 +285,8 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
                  _snapshot_limit: int | None = None, _deadline: float | None = None) -> dict:
     """Search one live folder, returning headers without marking messages read.
 
-    Words/quoted phrases are literal IMAP TEXT matches joined with AND. Supports
+    Words and "quoted phrases" are literal IMAP TEXT matches joined with AND; the
+    query is read as local search reads it, so an operator inside a phrase is text. Supports
     from:, to:, subject:, folder:, after:, before:; before is exclusive, until inclusive.
     Date filters use the Date header's calendar day. No semantic ranking occurs.
     unread/starred (or is:unread, is:read, is:starred, is:unstarred) match the
@@ -297,8 +297,8 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
     if _snapshot_limit is not None and not 1 <= _snapshot_limit <= 5000:
         raise ValueError("snapshot limit must be between 1 and 5000")
     _text(query, "Query", empty=True)
-    from .search import _parse, _state_filters
-    text, filters = _parse(query)
+    from .search import _state_filters, parse_query
+    text, phrases, filters = parse_query(query)
     state = _state_filters(filters, unread, starred)
     if set(filters) - {"from", "to", "folder", "after", "before", "subject", "is"}:
         raise ValueError("Live search does not support attachment filters; use local search")
@@ -316,10 +316,7 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
             raise ValueError("until must be earlier than 9999-12-31") from exc
     if lower is not None and upper is not None and lower >= upper:
         raise ValueError("The lower date bound must be earlier than the upper date bound")
-    try:
-        words = shlex.split(text)
-    except ValueError as exc:
-        raise ValueError("Unclosed quote in live search query") from exc
+    words = [*text.split(), *phrases]
     if len(words) > 30:
         raise ValueError("Live search accepts at most 30 words or quoted phrases")
     criteria = []

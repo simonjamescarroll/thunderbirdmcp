@@ -132,6 +132,11 @@
   none; quotes, which were ignored, now require the phrase. Use `match="any"`
   to see related messages next to exact ones. `diagnostics.keyword_matched`
   now counts the messages matched by keywords in the returned tiers.
+- `search_live_email` reads its query with the parser local search uses. An
+  operator inside a `"quoted phrase"` is now text (it used to be applied, or
+  rejected as a malformed filter), only double quotes make a phrase (single
+  quotes and backslash escapes no longer do), and a word with an apostrophe no
+  longer fails as an unclosed quote.
 - A search word that differs from an indexed word only by accents is no longer
   handled as a misspelling.
 - Spelling correction also reaches words that occur in only one or two

@@ -226,6 +226,26 @@ class MatchTests(MailFixture):
                 self.find(query)
         self.assertEqual(self.find('15" zeppelin "leaves at noon"').diagnostics["phrases"], ["leaves at noon"])
 
+    def test_query_is_read_left_to_right_so_each_quote_closes_what_opened_it(self):
+        parse = search.parse_query
+        self.assertEqual(parse('subject:"Re: " from:"alice"'), ("", [], {"subject": ['"Re: "'], "from": "alice"}))
+        self.assertEqual(parse('subject:"Re: " "please review" rota'),
+                         ("rota", ["please review"], {"subject": ['"Re: "']}))
+        # An operator inside a phrase is part of the phrase.
+        self.assertEqual(parse('"note to: all staff" is:unread'), ("", ["note to: all staff"], {"is": ["unread"]}))
+        self.assertEqual(parse('"see folder:Saved today" "status is:read now"'),
+                         ("", ["see folder:Saved today", "status is:read now"], {}))
+        self.assertEqual(parse('the budget is: 15" wide from:"a b"'), ('the budget is: 15" wide', [], {"from": "a b"}))
+        self.account = self.profile / "ImapMail" / "other.test"
+        self.account.mkdir()
+        self.folder("INBOX", [
+            mail("bob", subject="Re:  alice", body="A note from: bob", From="Bob <bob@example.test>"),
+            mail("alice", subject="Re: rota", body="Please review the rota", From="Alice <alice@example.test>")])
+        self.refresh()
+        self.assertEqual(self.names(self.find('subject:"Re: " from:"alice"')), ["alice"])
+        self.assertEqual(self.names(self.find('subject:"Re: " "please review"')), ["alice"])
+        self.assertEqual(self.names(self.find('"note from: bob"')), ["bob"])
+
     def test_subject_operator_requires_the_words_in_the_subject(self):
         self.assertEqual(self.names(self.find("parking permit renewal")), ["body", "subject"])
         found = self.find("subject:parking subject:permit")

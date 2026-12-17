@@ -272,6 +272,19 @@ class StateRefreshTests(StateFixture):
         self.assertEqual(self.refresh().folders_indexed, 1)
         self.assertEqual(self.state()["<read@example.test>"], (1, 1))
 
+    def test_operator_inside_a_quoted_phrase_does_not_stop_the_state_refresh(self):
+        for name, query in (("memo", '"note to: all staff" is:unread'), ("status", '"status is:read today" is:unread')):
+            with self.subTest(query=query):
+                path = self.store(f"Mail/Local Folders/{name.title()}", stored(
+                    name, 0, body="Send the note to: all staff. The status is:read today."))
+                self.refresh()
+                self.assertEqual(self.found(self.find(query)), [f"<{name}@example.test>"])
+                self.patch_status(path, name, READ)
+                result = self.find(query)
+                self.assertEqual(result["count"], 0)
+                self.assertEqual(result["freshness"]["state_refreshed"], 1)
+                self.assertTrue(result["freshness"]["current"])
+
     def test_spent_budget_leaves_state_untouched_and_says_so(self):
         self.refresh()
         self.patch_status(self.local, "unread", READ)

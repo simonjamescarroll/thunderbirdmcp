@@ -93,6 +93,16 @@ class FreshnessTests(MailFixture):
         semantic = server.search_email("wombat")
         self.assertTrue(semantic["freshness"]["current"])
 
+    def test_folder_operator_inside_a_quoted_phrase_does_not_narrow_the_refresh(self):
+        result = server.search_email('"see folder:Archive today"', semantic=False)
+        self.assertEqual(result["freshness"]["refreshed"], 1)
+        self.assertTrue(result["freshness"]["current"])
+        # The same reading for the live top-up: a phrase is not a malformed filter.
+        with patch.object(live, "search_email", return_value={"results": []}) as asked:
+            inbox = freshness.live_inbox('"note to: all staff" after:2026-12-01', account="account1")
+        self.assertNotIn("error", inbox)
+        self.assertEqual(asked.call_args.kwargs["since"], "2026-12-15")
+
     def test_semantic_search_says_new_mail_needs_embeddings(self):
         result = server.search_email("platypus")
         self.assertIn("thunderbird-mcp-embed", result["freshness"]["note"])

@@ -378,7 +378,8 @@ A search returns the messages that match the whole query and does not pad the
 list, so it can return fewer results than the limit, or none.
 
 - `"a quoted phrase"` must occur word for word, in one field. No word endings
-  or spelling corrections are tried inside quotes.
+  or spelling corrections are tried inside quotes, and an operator inside them
+  (`"note to: all staff"`) is part of the phrase.
 - `subject:word` requires the word in the subject; repeat it for several words.
   A bare word is matched like any other search word (also as the start of a
   longer word when it has four or more letters, and with its spelling
@@ -510,7 +511,9 @@ Export original `.eml` files for complete local content. Exports do not overwrit
 existing files or write inside Thunderbird mail storage.
 
 `search_live_email` / `tbmail search --live` searches one server folder, default
-INBOX. Words and quoted phrases use IMAP text matching and combine with AND;
+INBOX. Words and `"quoted phrases"` use IMAP text matching and combine with AND
+(the query is read as local search reads it: double quotes only, and an operator
+inside them is text);
 header/date filters, `--unread`/`--read` and `--starred`/`--unstarred` (also
 `is:unread` and the other `is:` operators) are supported. Live dates require
 `YYYY-MM-DD` and use the message header's calendar day; timestamps are rejected.
