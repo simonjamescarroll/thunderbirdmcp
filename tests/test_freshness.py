@@ -176,7 +176,10 @@ class FreshnessTests(MailFixture):
         first = server.search_page("wombat", limit=1)
         self.assertTrue(first["freshness"]["current"])
         self.assertEqual(first["freshness"]["refreshed"], 1)
-        self.assertNotIn("freshness", server.search_page(cursor=first["next_cursor"], limit=1))
+        # A later page reports the snapshot's freshness; it does not refresh or check again.
+        self.arrive()
+        with patch.object(freshness, "check", side_effect=AssertionError("must not check")):
+            self.assertEqual(server.search_page(cursor=first["next_cursor"], limit=1)["freshness"], first["freshness"])
 
     def test_cli_mirrors_freshness_in_one_line_and_json(self):
         args = cli.parser().parse_args(["search", "platypus", "--keyword"])

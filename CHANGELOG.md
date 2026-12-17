@@ -31,7 +31,8 @@
   notice; `tbmail search` prints it) and in `diagnostics.state`, and returns an
   error instead of an empty list when nothing it searched keeps the state; use
   `search_live_email` there. Messages whose header Thunderbird could not have
-  rewritten are left out and counted. Before such a search a changed mail file
+  rewritten are left out and counted. `search_page` then also reports
+  `coverage_complete: false`. Before such a search a changed mail file
   has only the status headers of its indexed messages re-read, within
   `TB_SEARCH_REFRESH_SECONDS`; `freshness.state_stale` says where that could
   not finish. Searches without a state filter do none of this work. The index
@@ -92,7 +93,8 @@
   busy index once the budget is spent waiting for it (all lock waits together),
   and never fail because of the refresh.
   Responses carry a compact `freshness` block (also one line in `tbmail
-  search`). The index schema gains `folders` columns, added in place without
+  search`); every page of a `search_page` snapshot repeats the block of the
+  search that made it. The index schema gains `folders` columns, added in place without
   re-parsing mail.
 - **Opt-in live INBOX top-up.** `search_email(live_inbox=true)` / `tbmail search
   --live-inbox` lists matching server INBOX mail newer than that account's
@@ -137,6 +139,9 @@
   rejected as a malformed filter), only double quotes make a phrase (single
   quotes and backslash escapes no longer do), and a word with an apostrophe no
   longer fails as an unclosed quote.
+- `search_page`: `known_matching_messages` also counts results found by
+  meaning, and a local snapshot that could not hold every ranked result says so
+  in `omitted_before_snapshot` and `coverage_complete`.
 - A search word that differs from an indexed word only by accents is no longer
   handled as a misspelling.
 - Spelling correction also reaches words that occur in only one or two

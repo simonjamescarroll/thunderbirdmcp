@@ -696,6 +696,10 @@ def search_page(query: str = "", source: str = "local", limit: int = 20,
     work as in search_email. Live searches accept up to
     ten explicit {account, folder} scopes and return partial failures. New mail
     does not shift pages; moved/deleted live messages appear in page_errors.
+    coverage_complete is false when matches were left out of the snapshot, or
+    when an unread/starred filter could not answer for some accounts or
+    messages; error is set when it could answer for none of those searched.
+    freshness describes the index when the snapshot was made, on every page.
     """
     from . import pagination
     fresh = None
@@ -707,12 +711,14 @@ def search_page(query: str = "", source: str = "local", limit: int = 20,
     result = pagination.search_page(query, source=source, limit=limit, cursor=cursor,
                                     account=account, scopes=scopes, filters=filters,
                                     semantic=semantic, deduplicate_threads=deduplicate_threads,
-                                    match=match)
+                                    match=match, freshness=fresh)
     state = (result.get("diagnostics") or {}).get("state", {})
     if state.get("unavailable") or "notice" in state:
         # Accounts a read/starred filter left out, on every page of the snapshot.
-        result["notice"] = " ".join(state[key] for key in ("notice", "note") if key in state)
-    return {**result, "freshness": fresh} if fresh is not None else result
+        # As in search_email, it is an error when nothing searched keeps this state.
+        result["error" if state.get("unavailable") else "notice"] = " ".join(
+            state[key] for key in ("notice", "note") if key in state)
+    return result
 
 
 @mcp.tool(annotations=WRITE_LOCAL, capability="file-write")

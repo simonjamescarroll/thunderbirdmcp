@@ -524,7 +524,11 @@ thread, including attachments, are capped at 25 MiB. Live search does not provid
 semantic ranking or extracted document text search; those use the local index.
 For pagination and bounded searches across multiple account/folder scopes, use
 `search_page`. Its cursor identifies a frozen result selection; responses report
-coverage, omitted matches and partial scope failures. Native API searches expose
+coverage, omitted matches and partial scope failures. `coverage_complete` is
+false when matches did not fit the snapshot (`omitted_before_snapshot`) and
+when an unread/starred filter left accounts or messages out; a local snapshot's
+`freshness` is that of the search that made it and repeats on every page.
+Native API searches expose
 their provider's query semantics and continuation.
 
 Attachment text search supports TXT/CSV/JSON and other text formats, HTML/XML,
