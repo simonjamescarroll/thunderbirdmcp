@@ -482,16 +482,21 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             strict = conn.execute(f"{listed}{best_first} LIMIT {_candidate_limit}", every).fetchall() if "fts" in use else []
             enough_listed = add(strict)
             if len(groups) > 1:
-                # Then the messages with enough of the terms: bm25 rewards matching
-                # more of them, and one missing word does not lose the message. The
-                # floor is applied before the cut, so weak matches cannot crowd out
-                # a strong one.
-                passing = [r for r in conn.execute(f"SELECT e.id, e.stable_key {source}{best_first}", [expression("OR"), *params])
-                           if share.get(r[0], 0.0) >= enough]
+                # Then the messages with any term: bm25 rewards matching more of
+                # them, which also ranks the semantic neighbours that share a word
+                # with the query. Messages with enough of the terms to be related
+                # are listed even beyond the cut, so weaker matches cannot crowd
+                # them out.
+                ordered = conn.execute(f"SELECT e.id, e.stable_key {source}{best_first}", [expression("OR"), *params]).fetchall()
+                passing = [r for r in ordered if share.get(r[0], 0.0) >= enough]
                 matched_enough = len({r[1] for r in passing})
-                ids = [r[0] for r in passing[:_candidate_limit]] if "fts" in use else []
-                enough_listed = add(conn.execute(
-                    f"{listed} AND e.id IN ({','.join('?' * len(ids))}){best_first}", [expression("OR"), *params, *ids]).fetchall()) if ids else 0
+                enough_listed = 0
+                if "fts" in use and ordered:
+                    kept = passing[:_candidate_limit]
+                    enough_listed = len({r[1] for r in kept})
+                    ids = {r[0] for r in (*ordered[:_candidate_limit], *kept)}
+                    add(conn.execute(f"{listed} AND e.id IN ({','.join('?' * len(ids))}){best_first}",
+                                     [expression("OR"), *params, *ids]).fetchall())
             else:
                 add(strict)  # the same list again, so keywords keep their weight against the semantic list
 

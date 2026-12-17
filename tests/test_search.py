@@ -319,6 +319,24 @@ class MatchTests(MailFixture):
         self.assertEqual((found.diagnostics["tier"], found.diagnostics["semantic"]), ("related", "used"))
         self.assertEqual(self.find("icy mountain walk", use=("fts", "vec"), match="all"), [])
 
+    def test_a_shared_word_ranks_a_semantic_neighbour_first(self):
+        # "licence" alone is too little of the query to make the message related by
+        # keywords, but among the neighbours by meaning it puts that message first.
+        self.vectors(phrase=.9, glacier=.6, zeppelin0=.2)
+        found = self.find("licence xylophone marimba", use=("fts", "vec"))
+        self.assertEqual([row["message_id"] for row in found], ["<glacier@example.test>", "<phrase@example.test>"])
+        self.assertEqual({row["match_type"] for row in found}, {"meaning"})
+        self.assertIn("licence", found[0]["snippet"])
+        self.assertEqual(self.find("licence xylophone marimba"), [])
+
+    def test_related_messages_are_listed_beyond_the_candidate_cut(self):
+        # Seven messages have the commoner word; the one with the rarer word is
+        # the related one, and a cut of two keyword candidates must not lose it.
+        found = self.find("weekly licence", _candidate_limit=2)
+        self.assertEqual(self.names(found), ["glacier"])
+        self.assertEqual((found.diagnostics["tier"], found.diagnostics["keyword_matched"]), ("related", 1))
+        self.assertFalse(found.diagnostics["candidate_coverage_limited"])
+
     def test_semantic_search_returns_nothing_for_what_is_not_there(self):
         self.vectors(glacier=.4, phrase=.3, zeppelin0=.2)
         for query in ("zxqvlorptk", "icy mountain walk", "weekly xylophone"):
