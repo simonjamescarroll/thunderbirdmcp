@@ -536,6 +536,11 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                    "keyword_matched": 0, "candidate_limit": _candidate_limit, "match": match}
     conn = _index.connect(db_path, read_only=True)
     try:
+        # One read transaction, so every statement below sees the same index: a
+        # refresh that commits meanwhile gives rows new ids, and the ids collected
+        # for a term must still be those of the candidates fetched after it. The
+        # index is in WAL mode, where this does not hold up the writer.
+        conn.execute("BEGIN")
         if state:
             clause, diagnostics["state"] = _state_scope(
                 conn, state, "".join(" AND " + term for term in folder_where), folder_params)

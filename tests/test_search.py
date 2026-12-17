@@ -426,6 +426,38 @@ class MatchTests(MailFixture):
         self.assertEqual([(row["folder"], row["match_source"]) for row in found], [("Archive-1", "attachment")])
         self.assertIn("quasarbudget", found[0]["snippet"])
 
+    def test_reindex_during_a_search_does_not_change_what_the_search_reads(self):
+        def reindex_folder():
+            # What a refresh of the folder does to a message: the same content under a new row id.
+            conn = index.connect(self.db)
+            columns = ",".join(row[1] for row in conn.execute("PRAGMA table_info(emails)") if row[1] != "id")
+            old = conn.execute("SELECT id FROM emails WHERE message_id='<both@example.test>'").fetchone()[0]
+            conn.execute(f"INSERT INTO emails({columns}) SELECT {columns} FROM emails WHERE id=?", (old,))
+            conn.execute("DELETE FROM emails WHERE id=?", (old,))
+            conn.commit()
+            conn.close()
+
+        class Interleaved:
+            """The search's connection, with a reindex committed just before it counts the matches."""
+            def __init__(self, conn):
+                self.conn, self.pending = conn, True
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def execute(self, sql, *args):
+                if self.pending and "COUNT(DISTINCT e.stable_key)" in sql:
+                    self.pending = False
+                    reindex_folder()
+                return self.conn.execute(sql, *args)
+
+        connect = index.connect
+        with patch.object(search._index, "connect", side_effect=lambda *args, **kwargs: Interleaved(connect(*args, **kwargs))):
+            found = self.find("zeppelin weekly")
+        self.assertEqual([(row["message_id"], row["match_type"]) for row in found], [("<both@example.test>", "all_terms")])
+        self.assertEqual(found.diagnostics["keyword_matched"], 1)
+        self.assertEqual(self.names(self.find("zeppelin weekly")), ["both"])
+
 
 class StandoutTests(MailFixture):
     """A semantic neighbour must be close to the query and stand out from the rest of the mailbox."""
