@@ -105,6 +105,8 @@
   none; quotes, which were ignored, now require the phrase. Use `match="any"`
   to see related messages next to exact ones. `diagnostics.keyword_matched`
   now counts the messages matched by keywords in the returned tiers.
+- A search word that differs from an indexed word only by accents is no longer
+  handled as a misspelling.
 - Event edits and deletions and task reads no longer need the native companion;
   task changes still do.
 - `create_event` limits the description to what fits one iCalendar line after

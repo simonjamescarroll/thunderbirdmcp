@@ -180,6 +180,7 @@ class MatchTests(MailFixture):
             mail("both", subject="Airship", body="The weekly zeppelin report is late."),
             *[mail(f"zeppelin{i}", subject=f"Flight {i}", body="The zeppelin leaves at noon.") for i in range(3)],
             *[mail(f"report{i}", subject=f"Bulletin {i}", body="The weekly bulletin is attached.") for i in range(6)],
+            *[mail(f"acta{i}", subject=f"Acta {i}", body="Acta de la reunión del martes.") for i in range(3)],
         ])
         self.refresh()
 
@@ -293,6 +294,15 @@ class MatchTests(MailFixture):
         self.assertEqual(found.diagnostics["tier"], "exact")
         self.assertEqual(self.find("zeppelin noon").diagnostics["spelling_corrections"], {})
 
+    def test_accents_are_not_misspellings(self):
+        for query in ("reunión martes", "reunion martes", "REUNIÓN"):
+            with self.subTest(query=query):
+                found = self.find(query)
+                self.assertEqual(self.names(found), ["acta0", "acta1", "acta2"])
+                self.assertEqual(found.diagnostics["spelling_corrections"], {})
+                self.assertEqual(found.diagnostics["unmatchable_keyword_terms"], [])
+        self.assertEqual(self.find("reunóin").diagnostics["spelling_corrections"], {"reunóin": "reunion"})
+
     def test_account_scope_keeps_corrections_and_statistics_inside_the_account(self):
         home, self.account = self.account, self.profile / "ImapMail" / "other.test"
         self.account.mkdir()
@@ -356,3 +366,4 @@ class MatchTests(MailFixture):
         # A requirement the neighbour does not meet keeps it out altogether.
         self.assertEqual(self.names(self.find('zeppelin "leaves at noon"', use=("fts", "vec"), match="any")),
                          ["zeppelin0", "zeppelin1", "zeppelin2"])
+

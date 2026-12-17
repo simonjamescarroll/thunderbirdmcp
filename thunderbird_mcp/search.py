@@ -21,6 +21,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 import numpy as np
@@ -278,8 +279,14 @@ def _vocab(conn) -> tuple[list[str], dict[str, int]]:
     return _vocab_cache["terms"], _vocab_cache["doc"]
 
 
+def _plain(word: str) -> str:
+    """The word as the index stores it: without diacritics."""
+    return "".join(c for c in unicodedata.normalize("NFKD", word) if not unicodedata.combining(c))
+
+
 def _correct(word: str, conn) -> str | None:
     """Closest common indexed term for a word that looks misspelt, else None."""
+    word = _plain(word)  # a word that differs from an indexed term only by accents is not misspelt
     if len(word) < 5 or any(c.isdigit() for c in word):
         return None
     terms, doc = _vocab(conn)
@@ -547,8 +554,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                     f"SELECT 1 FROM emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?{filt} LIMIT 1",
                     ['"' + w + '"' + ("*" if len(w) >= 4 else ""), *params]).fetchone()]
         else:
-            diagnostics["unmatchable_keyword_terms"] = [w for w in groups if w not in fixes
-                and not conn.execute("SELECT 1 FROM emails_vocab WHERE term LIKE ? LIMIT 1", (w + "%" if len(w) >= 4 else w,)).fetchone()]
+            diagnostics["unmatchable_keyword_terms"] = [w for w in groups if not holders[w]]
 
         def match_type(k) -> str | None:
             """How a candidate matches, or None when it is not relevant enough to show."""
