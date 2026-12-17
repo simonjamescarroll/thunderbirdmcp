@@ -630,6 +630,35 @@ class StateRefreshTests(StateFixture):
             with self.subTest(headers=headers[:40], message_id=message_id):
                 self.assertEqual(state(headers, message_id), unread)
 
+    def revision(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            return conn.execute("SELECT value FROM index_meta WHERE key='revision'").fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_state_change_alone_does_not_advance_the_revision_of_the_searchable_text(self):
+        self.refresh()
+        # An index from before state was recorded counted every update of a row.
+        self.downgrade_to_version_5()
+        conn = sqlite3.connect(self.db)
+        conn.execute("DROP TRIGGER emails_revision_au")
+        conn.execute("CREATE TRIGGER emails_revision_au AFTER UPDATE ON emails BEGIN"
+                     " UPDATE index_meta SET value = value + 1 WHERE key = 'revision'; END")
+        conn.commit()
+        conn.close()
+        self.refresh()
+        before = self.revision()
+        self.patch_status(self.local, "unread", READ)
+        self.assertEqual(self.find(unread=True)["freshness"]["state_refreshed"], 1)
+        self.patch_status(self.local, "read", STARRED, seconds=20)
+        self.assertEqual(self.refresh().folders_indexed, 1)  # A full parse that finds only state changed.
+        self.assertEqual(self.state()["<read@example.test>"], (1, 1))
+        self.assertEqual(self.revision(), before)
+        self.arrive(self.local, "arrived")
+        self.assertEqual(self.find("platypus")["count"], 1)
+        self.assertGreater(self.revision(), before)
+
     def test_row_whose_offset_no_longer_starts_a_message_becomes_unknown(self):
         self.refresh()
         conn = sqlite3.connect(self.db)

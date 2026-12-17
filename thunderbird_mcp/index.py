@@ -150,7 +150,12 @@ INSERT OR IGNORE INTO index_meta(key, value) VALUES ('revision', 0);
 CREATE TRIGGER IF NOT EXISTS emails_revision_ai AFTER INSERT ON emails BEGIN
     UPDATE index_meta SET value = value + 1 WHERE key = 'revision';
 END;
-CREATE TRIGGER IF NOT EXISTS emails_revision_au AFTER UPDATE ON emails BEGIN
+-- The revision tells search when what it derived from the indexed text is out
+-- of date. A change of read/starred state alone leaves that text as it was.
+-- Replaced, not kept: an index from before state was recorded counts every update.
+DROP TRIGGER IF EXISTS emails_revision_au;
+CREATE TRIGGER emails_revision_au
+AFTER UPDATE OF subject, sender, recipients, body, attachment_text, attachment_names ON emails BEGIN
     UPDATE index_meta SET value = value + 1 WHERE key = 'revision';
 END;
 CREATE TRIGGER IF NOT EXISTS emails_revision_ad AFTER DELETE ON emails BEGIN
