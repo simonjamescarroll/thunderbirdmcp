@@ -172,6 +172,9 @@ async function opSearch(params) {
   if (typeof params.unread == "boolean") {
     queryInfo.read = !params.unread;
   }
+  if (typeof params.flagged == "boolean") {
+    queryInfo.flagged = params.flagged;
+  }
   if (params.sender) {
     queryInfo.author = params.sender;
   }

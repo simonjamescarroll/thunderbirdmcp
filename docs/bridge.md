@@ -18,7 +18,7 @@ the `bridge` toolset, which is off by default:
 | Tool | Capability | What it does |
 | --- | --- | --- |
 | `bridge_status` | read | Whether the add-on is connected, Thunderbird and add-on versions, visible accounts and identities. |
-| `bridge_search` | read | Header rows for messages Thunderbird lists, newest first, filtered by words, account, folder, dates, unread, sender or recipient. |
+| `bridge_search` | read | Header rows for messages Thunderbird lists, newest first, filtered by words, account, folder, dates, unread, flagged (starred), sender or recipient. |
 | `bridge_get_message` | read | One message: headers, plain-text body and attachment list. Does not mark it read. |
 | `bridge_compose` | draft | Opens a compose window (new, reply, reply all, forward) for the user to review, or saves it as a draft. |
 

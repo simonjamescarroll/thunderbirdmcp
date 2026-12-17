@@ -594,7 +594,8 @@ def status() -> dict:
 
 def search(query: str = "", limit: int = 20, account: str | None = None, folder: str | None = None,
            since: str | None = None, until: str | None = None, unread: bool | None = None,
-           sender: str | None = None, recipient: str | None = None, body: bool = False) -> dict:
+           sender: str | None = None, recipient: str | None = None, body: bool = False,
+           flagged: bool | None = None) -> dict:
     """Search the messages Thunderbird knows about and return header rows."""
     from . import policy
     if not 1 <= limit <= MAX_RESULTS:
@@ -616,7 +617,7 @@ def search(query: str = "", limit: int = 20, account: str | None = None, folder:
     policy.require("read", tool="bridge_search", account=account)
     params = {"query": query, "limit": limit, "account_id": account, "folder_id": folder_id,
               "folder_path": folder_path, "from_ms": _epoch_ms(since, end_of_day=False),
-              "to_ms": _epoch_ms(until, end_of_day=True), "unread": unread, "sender": sender,
+              "to_ms": _epoch_ms(until, end_of_day=True), "unread": unread, "flagged": flagged, "sender": sender,
               "recipient": recipient, "body": bool(body), "time_limit_ms": int(SEARCH_TIME_LIMIT * 1000)}
     try:
         result, _ = call("search", params, timeout=SEARCH_TIME_LIMIT + 15.0)
@@ -625,6 +626,12 @@ def search(query: str = "", limit: int = 20, account: str | None = None, folder:
     session = str(result.get("session") or "")
     allowed = _allowed_accounts()
     rows = [_row(row, session) for row in result.get("messages") or [] if isinstance(row, dict)]
+    if flagged is not None and any(row["flagged"] is not flagged for row in rows):
+        # An add-on installed before this filter existed ignores it; its
+        # unfiltered answer must not pass for the starred messages.
+        return {**_failure(BridgeError("addon_outdated", "The installed bridge add-on does not filter by flagged; "
+                                       "update it with thunderbird-mcp-setup --bridge --apply.")),
+                "results": [], "count": 0}
     # The add-on is asked for one account, but its answer is not trusted to
     # have honoured that: rows from any other account are dropped here.
     rows = [row for row in rows if row["reference"] and (account is None or row["account"] == account)
