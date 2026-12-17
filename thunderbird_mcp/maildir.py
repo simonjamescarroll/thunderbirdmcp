@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,8 +57,12 @@ def _signature(state) -> str:
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
 
 
-def snapshot(path: Path, name: str = "", keeps_state: bool = False) -> MaildirFolder:
+def snapshot(path: Path, name: str = "", keeps_state: bool = False, *,
+             deadline: float | None = None) -> MaildirFolder:
+    """List a Maildir's message files; TimeoutError if ``deadline`` (time.monotonic()) comes first."""
     path = Path(path)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("No time left to list the Maildir")
     # Read before listing, so a change made during the listing is seen next time.
     stamp = directory_mtime(path)
     entries = []
@@ -69,6 +74,8 @@ def snapshot(path: Path, name: str = "", keeps_state: bool = False) -> MaildirFo
             raise ValueError("Maildir cur/new directories must not be symlinks")
         try:
             for candidate in directory.iterdir():
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("Maildir listing ran out of time")
                 if candidate.name.startswith("."):
                     continue
                 state = candidate.lstat()

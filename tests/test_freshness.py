@@ -482,6 +482,44 @@ class FreshnessTests(MailFixture):
         parsed.assert_not_called()
         self.assertEqual(result["freshness"]["stale"]["reason"], "needs_background_refresh")
 
+    def test_planning_a_search_time_refresh_stops_at_the_deadline(self):
+        self.search()
+        self.append(mail("more", subject="More", body="Dingo"))
+        archive = self.account / "Archive"
+        box = mailbox.mbox(archive)
+        box.add(mail("later", subject="Later", body="Quokka"))
+        box.close()
+        self.touch(archive)
+        notes = self.make_maildir()
+        self.refresh()
+        self.append(mail("again", subject="Again", body="Dingo"))
+        box = mailbox.mbox(archive)
+        box.add(mail("latest", subject="Latest", body="Quokka"))
+        box.close()
+        self.touch(archive, 10)
+        real = index._tail_anchor
+
+        def slow(*args):
+            time.sleep(0.3)
+            return real(*args)
+        with patch.object(index, "_tail_anchor", side_effect=slow) as anchors:
+            stats = self.refresh(deadline=time.monotonic() + 0.2)
+        self.assertEqual(anchors.call_count, 1)  # No second anchor is hashed after the deadline.
+        # The unchanged Maildir too: without a listing nothing says it is unchanged.
+        self.assertEqual(sorted(stats.unrefreshed), ["imap.example.test-1/Archive", "imap.example.test-1/INBOX",
+                                                     "imap.example.test-1/Notes"])
+        # A Maildir listing that runs out of time is unrefreshed, not "changed while read".
+        (notes / "cur" / "extra").write_bytes(mail("extra", subject="Extra", body="Wallaby").as_bytes())
+        real_signature = maildir._signature
+
+        def slow_signature(state):
+            time.sleep(0.05)
+            return real_signature(state)
+        with patch.object(maildir, "_signature", side_effect=slow_signature):
+            stats = self.refresh(deadline=time.monotonic() + 0.2, only={"imap.example.test-1/Notes"})
+        self.assertEqual((stats.unrefreshed, stats.folders_deferred), (["imap.example.test-1/Notes"], 0))
+        self.assertEqual(self.refresh(deadline=time.monotonic() + 5).unrefreshed, [])
+
     def test_tail_scan_stops_at_the_deadline(self):
         with open(self.inbox, "rb") as source, self.assertRaises(index._DeadlineReached):
             index._toc_from(source, 0, 0, time.monotonic() - 1)

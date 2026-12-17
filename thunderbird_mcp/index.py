@@ -643,14 +643,19 @@ def _state_due(prior, folder: Folder) -> bool:
     return (prior["state_size"], prior["state_mtime"]) != (folder.size, folder.mtime)
 
 
-def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder]) -> tuple[list[Folder], list[Folder]]:
+def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder], deadline: float | None = None,
+                  listed: Collection[str] = ()) -> tuple[list[Folder], list[Folder]]:
     """Split indexed folders whose read/starred state is not current into (due, unrecorded).
 
     ``due`` folders keep state in their files, which changed since it was read:
     a refresh re-reads it. ``unrecorded`` folders have no current note of
     whether they keep state at all; any refresh writes it. Stats only for an
     mbox; a Maildir that keeps state costs one lstat per message, because
-    Thunderbird patches a message file without touching its directory.
+    Thunderbird patches a message file without touching its directory. No
+    such listing starts or goes on after ``deadline`` (time.monotonic()): a
+    Maildir not listed in full counts as due, since nothing says its state is
+    current. ``listed`` names Maildir folders already known to be current,
+    which are not listed again.
     """
     from . import maildir
     seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
@@ -666,10 +671,16 @@ def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder]) -> tuple[
         if not folder.keeps_state:
             continue
         if isinstance(folder, maildir.MaildirFolder) and prior["state_mtime"] is not None:
-            try:
-                current = maildir.fingerprint_matches(conn, maildir.snapshot(folder.path, folder.name))
-            except (OSError, ValueError, sqlite3.OperationalError):
-                current = False
+            if folder.name in listed:
+                continue
+            current = False
+            # A changed directory is due without a listing: the refresh makes its own.
+            if prior["dir_mtime"] == folder.dir_mtime and (deadline is None or time.monotonic() < deadline):
+                try:
+                    current = maildir.fingerprint_matches(
+                        conn, maildir.snapshot(folder.path, folder.name, deadline=deadline))
+                except (OSError, ValueError, sqlite3.OperationalError):  # Includes the deadline.
+                    pass
             if not current:
                 due.append(folder)
         elif _state_due(prior, folder):
@@ -882,13 +893,19 @@ def reindex(
         if deadline is not None:
             snapshots = []
             for folder in selected:
+                # Planning costs a Maildir listing or the hash of an mbox's last
+                # message (up to ANCHOR_MAX_BYTES) per folder: none starts late.
                 if isinstance(folder, maildir.MaildirFolder):
                     try:
-                        folder = maildir.snapshot(folder.path, folder.name, folder.keeps_state)
+                        folder = maildir.snapshot(folder.path, folder.name, folder.keeps_state, deadline=deadline)
+                    except TimeoutError:
+                        # Not listed, so not known to be unchanged.
+                        stats.unrefreshed.append(folder.name)
+                        continue
                     except OSError:  # Includes SnapshotChanged: still being written.
                         stats.folders_deferred += 1
                         continue
-                elif not full:
+                elif not full and time.monotonic() < deadline:
                     prior = seen.get(folder.name)
                     anchors[folder.name] = _tail_anchor(conn, folder, prior)
                     if state_only(prior, folder, _unchanged(conn, prior, folder)):
