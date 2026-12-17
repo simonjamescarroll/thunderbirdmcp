@@ -801,6 +801,7 @@ def reindex(
     folder: str | None = None,
     only: Collection[str] | None = None,
     deadline: float | None = None,
+    state: bool = True,
 ) -> IndexStats:
     """Refresh the index atomically per folder while preserving message IDs.
 
@@ -820,6 +821,9 @@ def reindex(
     An indexed mbox that needs nothing else (its file is as indexed, or, in a
     deadline run, differs by in-place patches alone) has only that state
     re-read at its messages' offsets, without parsing any message.
+    ``state=False`` (a search that does not filter by state) does no work for
+    state alone: messages it parses anyway get theirs, and a folder whose
+    other messages may have changed state keeps a baseline that says so.
     """
     from . import maildir, policy
     policy.require("index", tool="reindex")
@@ -859,8 +863,11 @@ def reindex(
                 wanted == row["folder"] or str(wanted_path) == row["path"] for row in seen.values()):
             raise unknown
 
+        def due(prior, folder) -> bool:
+            return state and _state_due(prior, folder)
+
         def state_only(prior, folder, unchanged: bool) -> bool:
-            return (not full and not isinstance(folder, maildir.MaildirFolder) and _state_due(prior, folder)
+            return (not full and not isinstance(folder, maildir.MaildirFolder) and due(prior, folder)
                     and (unchanged or (deadline is not None and _patched_in_place(prior, folder))))
 
         anchors, state_passes = {}, set()
@@ -888,7 +895,7 @@ def reindex(
             is_maildir = isinstance(folder, maildir.MaildirFolder)
             prior = seen.get(folder.name)
             unchanged = not full and _unchanged(conn, prior, folder)
-            if unchanged and not _state_due(prior, folder):
+            if unchanged and not due(prior, folder):
                 stats.folders_skipped += 1
                 if is_maildir and prior["dir_mtime"] != folder.dir_mtime:
                     stamps.append((folder.dir_mtime, folder.name))
@@ -930,7 +937,7 @@ def reindex(
             if (tuple(current) if current else None) != (tuple(prior) if prior else None):
                 prior = current
                 unchanged = not full and _unchanged(conn, prior, folder)
-                if unchanged and not _state_due(prior, folder):
+                if unchanged and not due(prior, folder):
                     conn.rollback()
                     stats.folders_skipped += 1
                     continue
@@ -983,7 +990,7 @@ def reindex(
             # stale or missing attachment text until a full refresh.
             unextracted = 0
             if is_maildir:
-                iterator = maildir.iter_messages(folder, conn, full=full or prior is None or
+                iterator = maildir.iter_messages(folder, conn, fill_state=state, full=full or prior is None or
                                                  prior["schema_version"] != FOLDER_SCHEMA_VERSION)
             elif anchor:
                 iterator = _iter_messages(folder.path, anchor["from_offset"], anchor["source_key"],
@@ -1045,15 +1052,17 @@ def reindex(
                     stats.interrupted = folder.name
                 stats.unrefreshed.append(folder.name)
                 continue
-            # Every message parsed above carries its state; a tail pass leaves
-            # the rows before its anchor to be re-read here.
-            state_current = folder.keeps_state
-            if anchor and folder.keeps_state:
+            # Every message parsed above carries its state. A tail pass leaves
+            # the rows before its anchor, and a Maildir indexed before state
+            # was recorded its unchanged files: read here only if state matters
+            # to the caller, else the baseline below keeps saying "not current".
+            state_current = folder.keeps_state and (state or not (
+                anchor or (is_maildir and prior is not None and prior["state_mtime"] is None)))
+            if anchor and state_current:
                 try:
                     _refresh_state(conn, folder, deadline, before=anchor["source_offset"])
                 except _DeadlineReached:
-                    # The appended mail is indexed all the same; the baseline
-                    # below keeps saying that the earlier state is not current.
+                    # The appended mail is indexed all the same.
                     state_current = False
                     stats.state_unrefreshed.append(folder.name)
             if not is_maildir:

@@ -171,8 +171,36 @@ class StatusParsingTests(StateFixture):
         self.assertEqual(self.found(result), ["<one@example.test>"])
         self.assertEqual(result["freshness"]["state_refreshed"], 1)
         self.assertTrue(result["freshness"]["current"])
-        with patch.object(maildir, "read_entry", side_effect=AssertionError("unchanged")):
+        with patch.object(maildir, "read_entry", wraps=maildir.read_entry) as read:
             self.assertEqual(self.find("numbat", unread=False)["count"], 1)
+        read.assert_not_called()  # Listed, found unchanged, not opened.
+
+
+    def test_ordinary_search_of_a_maildir_does_no_state_work(self):
+        box = self.profile / "Mail" / "pop.example.test" / "Inbox"
+        for name in ("cur", "tmp"):
+            (box / name).mkdir(parents=True)
+        for name in ("one", "two"):
+            (box / "cur" / name).write_bytes(stored(name, 0, subject="Numbat").split(b"\n", 1)[1])
+        self.refresh()
+        self.downgrade_to_version_5()
+        # A directory that changed without any message changing is not walked for state.
+        later = time.time() + 5
+        os.utime(box / "cur", (later, later))
+        with patch.object(maildir, "iter_messages", wraps=maildir.iter_messages) as walked:
+            self.assertTrue(self.find("numbat", deduplicate_threads=False)["freshness"]["current"])
+        walked.assert_not_called()
+        (box / "cur" / "three").write_bytes(stored("three", READ, subject="Numbat").split(b"\n", 1)[1])
+        later = time.time() + 10
+        os.utime(box / "cur", (later, later))
+        with patch.object(maildir, "read_entry", wraps=maildir.read_entry) as read, \
+                patch.object(index, "state_changes", side_effect=AssertionError("no state filter")):
+            self.assertEqual(self.find("numbat", deduplicate_threads=False)["count"], 3)
+        self.assertEqual([call.args[1].relative for call in read.call_args_list], ["cur/three"])  # The new file only.
+        self.assertEqual(self.state()["<one@example.test>"], (None, None))
+        result = self.find("numbat", unread=True, deduplicate_threads=False)
+        self.assertEqual(self.found(result), ["<one@example.test>", "<two@example.test>"])
+        self.assertTrue(result["freshness"]["current"])
 
 
 class StateRefreshTests(StateFixture):
@@ -226,8 +254,9 @@ class StateRefreshTests(StateFixture):
         self.assertNotIn("state_stale", result["freshness"])
         # Deletions and attachments still wait for the full refresh, which parses the folder.
         self.assertEqual(result["freshness"]["pending_full_refresh"], 1)
-        with patch.object(index, "_refresh_state", side_effect=AssertionError("already current")):
+        with patch.object(index, "_refresh_state", wraps=index._refresh_state) as passed:
             self.assertEqual(self.find(unread=True, deduplicate_threads=False)["count"], 2)
+        passed.assert_not_called()  # Already current.
         self.assertEqual(self.refresh().folders_indexed, 1)
         self.assertEqual(self.state()["<read@example.test>"], (1, 1))
 
@@ -272,7 +301,32 @@ class StateRefreshTests(StateFixture):
         self.assertEqual(self.found(again), ["<arrived@example.test>", "<both@example.test>"])
         self.assertTrue(again["freshness"]["current"])
 
-    def test_tail_refresh_re_reads_state_before_the_anchor(self):
+    def test_tail_refresh_re_reads_state_before_the_anchor_only_for_a_state_search(self):
+        self.refresh()
+        self.patch_status(self.local, "unread", READ | STARRED)
+        with open(self.local, "ab") as stream:
+            stream.write(stored("arrived", 0, subject="Platypus invoice"))
+        later = time.time() + 20
+        os.utime(self.local, (later, later))
+        # An ordinary search indexes the new message and pays for nothing else.
+        with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed, \
+                patch.object(index, "_state_at", wraps=index._state_at) as read, \
+                patch.object(index, "state_changes", side_effect=AssertionError("no state filter")):
+            result = self.find("platypus")
+        self.assertEqual(len(parsed.call_args.args), 3)  # A tail pass.
+        self.assertEqual(result["count"], 1)
+        self.assertLessEqual(read.call_count, 2)  # The anchor and the new message, not the folder.
+        self.assertEqual(self.state()["<arrived@example.test>"], (1, 0))
+        self.assertEqual(self.state()["<unread@example.test>"], (1, 0))  # As it was: not looked at.
+        self.assertTrue(result["freshness"]["current"])
+        # The baseline still says so, and the next search by state catches up without a parse.
+        with patch.object(index, "_iter_messages", side_effect=AssertionError("must not parse")):
+            by_state = self.find(starred=True, deduplicate_threads=False)
+        self.assertEqual(self.found(by_state), ["<both@example.test>", "<starred@example.test>", "<unread@example.test>"])
+        self.assertEqual(by_state["freshness"]["state_refreshed"], 1)
+        self.assertTrue(by_state["freshness"]["current"])
+
+    def test_tail_refresh_for_a_state_search_re_reads_state_before_the_anchor(self):
         self.refresh()
         self.patch_status(self.local, "unread", READ | STARRED)
         with open(self.local, "ab") as stream:
@@ -280,11 +334,11 @@ class StateRefreshTests(StateFixture):
         later = time.time() + 20
         os.utime(self.local, (later, later))
         with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
-            result = self.find("platypus")
-        self.assertEqual(len(parsed.call_args.args), 3)  # A tail pass.
-        self.assertEqual(result["count"], 1)
-        self.assertEqual(self.state()["<unread@example.test>"], (0, 1))
+            result = self.find(starred=True, deduplicate_threads=False)
+        self.assertEqual(len(parsed.call_args.args), 3)  # One refresh: the tail, then the rows before it.
+        self.assertEqual(self.found(result), ["<both@example.test>", "<starred@example.test>", "<unread@example.test>"])
         self.assertEqual(self.state()["<arrived@example.test>"], (1, 0))
+        self.assertTrue(result["freshness"]["current"])
 
     def test_file_changed_during_the_state_pass_is_left_for_the_next_search(self):
         self.refresh()

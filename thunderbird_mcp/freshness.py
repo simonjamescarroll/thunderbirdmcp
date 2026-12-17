@@ -125,7 +125,7 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
             try:
                 # A folder that keeps no state needs no visit: any run notes that
                 # it keeps none.
-                stats = index.reindex(profile=profile, deadline=time.monotonic() + seconds,
+                stats = index.reindex(profile=profile, deadline=time.monotonic() + seconds, state=by_state,
                                       only={f.name for f in attempt} | {f.name for f in state_only if f.keeps_state})
                 if stats.interrupted:
                     state = next(f for f in [*attempt, *state_only] if f.name == stats.interrupted)

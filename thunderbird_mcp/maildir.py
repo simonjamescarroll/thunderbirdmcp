@@ -151,8 +151,12 @@ def read_entry(folder: Path, entry: Entry, *, head: int | None = None) -> bytes:
         raise SnapshotChanged("Maildir message moved while reading") from exc
 
 
-def iter_messages(folder: MaildirFolder, conn, *, full: bool = False):
-    """Reuse unchanged parsed rows; only new/changed files run MIME extraction."""
+def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state: bool = True):
+    """Reuse unchanged parsed rows; only new/changed files run MIME extraction.
+
+    ``fill_state`` also reads the first bytes of an unchanged file whose row has
+    no read/starred state yet.
+    """
     from . import index
     previous = {row["relative"]: row for row in conn.execute(
         "SELECT * FROM maildir_entries WHERE folder=?", (folder.name,))}
@@ -164,7 +168,7 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False):
             cached = conn.execute("SELECT * FROM emails WHERE id=? AND folder=?", (old["email_id"], folder.name)).fetchone()
         if cached is not None:
             parsed = index.ParsedMessage(**{field: cached[field] for field in fields})
-            if folder.keeps_state and parsed.unread is None:
+            if fill_state and folder.keeps_state and parsed.unread is None:
                 # Indexed before state was recorded: its first bytes hold it.
                 state = index.message_state(read_entry(folder.path, entry, head=index.STATUS_WINDOW))
                 parsed.unread, parsed.starred = state["unread"], state["starred"]
