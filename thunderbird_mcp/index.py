@@ -933,22 +933,27 @@ def reindex(
             return (not full and not isinstance(folder, maildir.MaildirFolder) and due(prior, folder)
                     and (unchanged or (deadline is not None and _patched_in_place(prior, folder))))
 
-        anchors, state_passes = {}, set()
+        anchors, state_passes, listing_seconds = {}, set(), {}
         if deadline is not None:
             snapshots = []
             for folder in selected:
                 # Planning costs a Maildir listing or the hash of an mbox's last
                 # message (up to ANCHOR_MAX_BYTES) per folder: none starts late.
                 if isinstance(folder, maildir.MaildirFolder):
+                    listing_started = time.monotonic()
                     try:
                         folder = maildir.snapshot(folder.path, folder.name, folder.keeps_state, deadline=deadline)
                     except TimeoutError:
-                        # Not listed, so not known to be unchanged.
+                        # Not listed, so not known to be unchanged. With (nearly)
+                        # the whole budget gone on it, the next try would end the same.
+                        if deadline - listing_started >= INTERRUPTED_BUDGET_SHARE * budget:
+                            stats.interrupted = folder.name
                         stats.unrefreshed.append(folder.name)
                         continue
                     except OSError:  # Includes SnapshotChanged: still being written.
                         stats.folders_deferred += 1
                         continue
+                    listing_seconds[folder.name] = time.monotonic() - listing_started
                 elif not full and time.monotonic() < deadline:
                     prior = seen.get(folder.name)
                     anchors[folder.name] = _tail_anchor(conn, folder, prior)
@@ -1130,7 +1135,9 @@ def reindex(
                 conn.rollback()
                 # Remembered only if it had (nearly) the whole budget to itself:
                 # connecting, migrating or waiting for the lock does not count.
-                if attempted == 1 and deadline - parse_started >= INTERRUPTED_BUDGET_SHARE * budget:
+                # Listing a Maildir does: every try for the folder pays it again.
+                if attempted == 1 and (deadline - parse_started + listing_seconds.get(folder.name, 0)
+                                       >= INTERRUPTED_BUDGET_SHARE * budget):
                     stats.interrupted = folder.name
                 stats.unrefreshed.append(folder.name)
                 continue

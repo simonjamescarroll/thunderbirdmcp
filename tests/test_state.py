@@ -470,14 +470,42 @@ class StateRefreshTests(StateFixture):
             for parsed in original(*args, **kwargs):
                 time.sleep(0.05)
                 yield parsed
-        original = maildir.iter_messages
+
+        def slow_listing(state):
+            time.sleep(0.01)
+            return signature(state)
+        original, signature = maildir.iter_messages, maildir._signature
         stale = {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"}
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.3"}), \
+        # Listing the folder is part of its pass: a quarter of the budget here.
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.6"}), \
+                patch.object(maildir, "_signature", side_effect=slow_listing), \
                 patch.object(maildir, "iter_messages", side_effect=slow) as walked:
             for _ in range(2):
                 result = self.find("numbat", unread=True)
                 self.assertEqual(walked.call_count, 1)
                 self.assertEqual(result["freshness"]["state_stale"], stale)
+        self.assertEqual(self.find("numbat", unread=False)["count"], 1)
+
+    def test_maildir_that_cannot_even_be_listed_for_its_refresh_is_not_tried_by_every_search(self):
+        box = self.maildir("Inbox", {f"m{number}": 0 for number in range(12)})
+        self.refresh()
+        directory_time = (box / "cur").stat().st_mtime
+        message = box / "cur" / "m3"
+        message.write_bytes(message.read_bytes().replace(b"Status: 0000", b"Status: 0001"))
+        os.utime(box / "cur", (directory_time, directory_time))
+
+        def slow_listing(state):
+            time.sleep(0.02)
+            return signature(state)
+        signature = maildir._signature
+        # Time to see that the folder changed, but not to list it once more for the refresh.
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.4"}), \
+                patch.object(maildir, "_signature", side_effect=slow_listing), \
+                patch.object(index, "reindex", wraps=index.reindex) as refreshed:
+            for _ in range(2):
+                result = self.find("numbat", unread=True)
+                self.assertEqual(refreshed.call_count, 1)
+                self.assertEqual(result["freshness"]["state_stale"]["reason"], "time_budget")
         self.assertEqual(self.find("numbat", unread=False)["count"], 1)
 
     def test_appended_mail_is_indexed_even_if_the_state_pass_runs_out_of_time(self):
