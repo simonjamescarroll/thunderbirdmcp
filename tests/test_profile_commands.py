@@ -87,7 +87,7 @@ class ProfileCommandTests(unittest.TestCase):
 
     def test_snap_profile_is_found_indexed_and_shown(self):
         folder = self.snap_profile()
-        status, text = self.run_cli("reindex")
+        status, text = self.run_cli("reindex", "--json")
         self.assertEqual(status, 0)
         result = json.loads(text)
         self.assertEqual((result["messages_added"], result["profile"]), (1, str(folder)))
@@ -132,7 +132,7 @@ class ProfileCommandTests(unittest.TestCase):
         folder = self.snap_profile()
         self.assertEqual(self.run_cli("reindex")[0], 0)
         (folder / "ImapMail/imap.example.test-1/INBOX").unlink()
-        status, text = self.run_cli("reindex")
+        status, text = self.run_cli("reindex", "--json")
         self.assertEqual((status, json.loads(text)["messages_removed"]), (0, 1))
 
     def classic_profile(self, name: str = "old00000.default") -> Path:
@@ -154,7 +154,7 @@ class ProfileCommandTests(unittest.TestCase):
         self.assertEqual((status["profile"]["path"], status["profile"]["thunderbird_default"]), (str(folder), str(other)))
         for note in (next(warning for warning in status["warnings"] if "default profile" in warning),
                      json.loads(self.run_cli("accounts")[1])["profile_note"],
-                     json.loads(self.run_cli("reindex")[1])["profile_note"]):
+                     json.loads(self.run_cli("reindex", "--json")[1])["profile_note"]):
             self.assertIn(f"Thunderbird's default profile is {other}", note)
             self.assertIn("TB_PROFILE", note)
 
@@ -187,9 +187,9 @@ class ProfileCommandTests(unittest.TestCase):
         self.assertNotIn(str(self.home), str(refused.exception))
         # Either way out works: keep the first profile, or rebuild from the second.
         with patch.dict(os.environ, {"TB_PROFILE": str(first)}):
-            status, text = self.run_cli("reindex")
+            status, text = self.run_cli("reindex", "--json")
         self.assertEqual((status, json.loads(text)["folders_unchanged"]), (0, 1))
-        status, text = self.run_cli("reindex", "--full")
+        status, text = self.run_cli("reindex", "--full", "--json")
         result = json.loads(text)
         self.assertEqual((status, result["messages_added"], result["messages_removed"]), (0, 1, 1))
         self.assertEqual(server.search_email("kept", semantic=False)["count"], 0)
@@ -203,13 +203,13 @@ class ProfileCommandTests(unittest.TestCase):
         # Emptied folders are not found on disk; the index is still this profile's.
         (first / "Mail/Local Folders/Kept").write_bytes(b"")
         mbox(first / "Mail/Local Folders/New", "Arrived later")
-        status, text = self.run_cli("reindex")
+        status, text = self.run_cli("reindex", "--json")
         self.assertEqual((status, json.loads(text)["messages_added"]), (0, 1))
         renamed = first.with_name("renamed.default")
         first.rename(renamed)
         (renamed.parent / "profiles.ini").write_text("[Profile0]\nName=default\nIsRelative=1\nPath=renamed.default\n",
                                                      encoding="utf-8")
-        status, text = self.run_cli("reindex")
+        status, text = self.run_cli("reindex", "--json")
         self.assertEqual((status, json.loads(text)["profile"]), (0, str(renamed)))
         if sys.platform != "win32":  # Symbolic links need a privilege on Windows.
             link = self.home / "linked"
@@ -218,7 +218,7 @@ class ProfileCommandTests(unittest.TestCase):
             (renamed / "Mail/Local Folders/New").unlink()
             mbox(renamed / "Mail/Local Folders/Newer", "Arrived last")
             with patch.dict(os.environ, {"TB_PROFILE": str(link)}):
-                status, text = self.run_cli("reindex")
+                status, text = self.run_cli("reindex", "--json")
             self.assertEqual((status, json.loads(text)["messages_added"]), (0, 1))
 
     def test_remote_principals_receive_no_profile_path(self):
