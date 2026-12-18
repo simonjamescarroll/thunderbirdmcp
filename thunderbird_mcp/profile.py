@@ -188,6 +188,15 @@ def _last_used(profile: Path) -> float:
     return newest
 
 
+def _identity(path: Path):
+    """What makes two paths the same directory, whatever they are spelled like."""
+    try:
+        status = path.stat()
+        return status.st_dev, status.st_ino
+    except OSError:
+        return path.resolve()
+
+
 def locate_profile(home: Path | None = None, env: Mapping[str, str] | None = None) -> ProfileChoice:
     """Choose the Thunderbird profile to read, and report how it was chosen.
 
@@ -230,8 +239,10 @@ def locate_profile(home: Path | None = None, env: Mapping[str, str] | None = Non
         chosen = candidates[0] if len(candidates) == 1 else max(candidates, key=_mail_footprint)
         if default is not None and default.resolve() == chosen.resolve():
             default = None
-        # One profile reached through two locations (a symlinked ~/.thunderbird) is one profile.
-        found.setdefault(chosen.resolve(), (chosen, ini, default))
+        # One profile reached through two locations is one profile: a symlinked
+        # ~/.thunderbird, or two names that differ only by case on a file system
+        # that ignores case, which resolve() does not fold.
+        found.setdefault(_identity(chosen), (chosen, ini, default))
 
     if not found:
         message = ("No Thunderbird profile was found. Looked for profiles.ini in: "

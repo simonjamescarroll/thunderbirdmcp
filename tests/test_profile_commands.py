@@ -19,7 +19,8 @@ class ProfileCommandTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.home = Path(self.temporary.name) / "home"
+        # Resolved, as the index records a profile: macOS temp directories are symlinked.
+        self.home = Path(self.temporary.name).resolve() / "home"
         self.home.mkdir()
         self.index = Path(self.temporary.name) / "index.sqlite"
         environment = {"TB_MAIL_INDEX_DB": str(self.index), "TB_OUTBOX_DB": str(self.index.with_name("outbox.sqlite"))}

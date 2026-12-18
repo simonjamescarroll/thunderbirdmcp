@@ -53,7 +53,8 @@ class MailFixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        # Resolved, as the index records a profile: macOS temp directories are symlinked.
+        self.root = Path(self.temporary.name).resolve()
         self.profile = self.root / "profile"
         self.account = self.profile / "ImapMail" / "example.test"
         self.account.mkdir(parents=True)

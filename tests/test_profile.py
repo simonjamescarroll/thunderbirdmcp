@@ -64,8 +64,10 @@ class ProfileTests(unittest.TestCase):
                 with patch.object(Path, "home", return_value=self.home):
                     selected = self.tree(location)
                     choice = profile.locate_profile()
-                self.assertEqual(choice.path, selected)
-                self.assertEqual(choice.source, str(self.home / location / "profiles.ini"))
+                # Same file, not same spelling: two of the Flatpak names differ only by
+                # case, which is one directory on macOS and Windows.
+                self.assertTrue(os.path.samefile(choice.path, selected))
+                self.assertTrue(os.path.samefile(choice.source, self.home / location / "profiles.ini"))
                 self.assertEqual((choice.others, choice.unreadable, choice.note()), ((), (), None))
 
     def test_xdg_config_home_is_used_only_when_absolute(self):
