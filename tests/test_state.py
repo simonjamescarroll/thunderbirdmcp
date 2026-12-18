@@ -283,6 +283,30 @@ class StatusParsingTests(StateFixture):
                          {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"})
         self.assertFalse(result["freshness"]["current"])
 
+    def test_maildir_whose_listing_for_state_took_a_whole_budget_is_not_listed_by_every_search(self):
+        box = self.maildir("Inbox", {f"m{number}": 0 for number in range(40)})
+        self.refresh()
+
+        def slow(state):
+            time.sleep(0.05)
+            return original(state)
+        original = maildir._signature
+        stale = {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"}
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.2"}), \
+                patch.object(maildir, "_signature", side_effect=slow), \
+                patch.object(maildir, "snapshot", wraps=maildir.snapshot) as listed:
+            for _ in range(2):
+                result = self.find("numbat", unread=True)
+                self.assertEqual(listed.call_count, 1)  # The second search does not spend its budget again.
+                self.assertEqual(result["freshness"]["state_stale"], stale)
+            # New mail changes the directory: the folder is tried again.
+            (box / "cur" / "new").write_bytes(stored("new", 0, subject="Numbat").split(b"\n", 1)[1])
+            later = time.time() + 10
+            os.utime(box / "cur", (later, later))
+            self.find("numbat", unread=True)
+            self.assertGreater(listed.call_count, 1)
+        self.assertEqual({key[2] for key in freshness._interrupted}, {"pop.example.test/Inbox"})
+
     def test_maildir_found_current_is_not_listed_again_after_a_refresh_that_ran_out_of_time(self):
         self.maildir("Inbox", {"one": 0})
         self.refresh()
@@ -644,6 +668,24 @@ class StateRefreshTests(StateFixture):
         state = self.state()
         self.assertEqual((state["<aaaa@example.test>"], state["<bbbb@example.test>"]), ((1, 0), (0, 1)))
 
+    def test_message_moved_with_headers_too_long_to_verify_gets_unknown_state(self):
+        def long(mid, status):
+            return stored(mid, status).replace(b"X-Mozilla-Status2: 00000000\n",
+                                               b"X-Mozilla-Status2: 00000000\nX-Filler: " + b"x" * 300000 + b"\n")
+        first, second, last = long("aaaa", 0), long("bbbb", READ | STARRED), stored("last", READ)
+        self.assertEqual(len(first), len(second))
+        self.store("Mail/Local Folders/Saved", first, second, last)
+        self.refresh()
+        self.local.write_bytes(second + first + last)
+        later = time.time() + 10
+        os.utime(self.local, (later, later))
+        with patch.object(index, "_iter_messages", side_effect=AssertionError("must not parse")):
+            result = self.find(starred=True, deduplicate_threads=False)
+        self.assertEqual(self.found(result), [])
+        state = self.state()
+        self.assertEqual((state["<aaaa@example.test>"], state["<bbbb@example.test>"]), ((None, None), (None, None)))
+        self.assertEqual(result["freshness"]["pending_full_refresh"], 1)
+
     def test_identity_check_reads_the_message_id_the_way_the_index_does(self):
         def state(headers, message_id):
             path = self.root / "probe"
@@ -666,8 +708,9 @@ class StateRefreshTests(StateFixture):
                 (b"Message-ID: <caf\xc3\xa9@example.test>\n", "<cafe@example.test>", None),
                 # No Message-ID was indexed: nothing to compare, the offset is trusted.
                 (b"Subject: none\n", "", 1),
-                # Headers too long to read through: not known to be another message.
-                (b"X-Filler: " + b"x" * 300000 + b"\nMessage-ID: <two@example.test>\n", "<one@example.test>", 1)):
+                # Headers too long to read through: not known to be this message.
+                (b"X-Filler: " + b"x" * 300000 + b"\nMessage-ID: <two@example.test>\n", "<one@example.test>", None),
+                (b"X-Filler: " + b"x" * 300000 + b"\nMessage-ID: <one@example.test>\n", "<one@example.test>", None)):
             with self.subTest(headers=headers[:40], message_id=message_id):
                 self.assertEqual(state(headers, message_id), unread)
 

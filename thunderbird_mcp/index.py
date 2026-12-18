@@ -153,6 +153,8 @@ END;
 -- The revision tells search when what it derived from the indexed text is out
 -- of date. A change of read/starred state alone leaves that text as it was.
 -- Replaced, not kept: an index from before state was recorded counts every update.
+-- Only unreleased development builds had schema version 6 with the older
+-- trigger, so no version-6 index in use needs it replaced: no migration step.
 DROP TRIGGER IF EXISTS emails_revision_au;
 CREATE TRIGGER emails_revision_au
 AFTER UPDATE OF subject, sender, recipients, body, attachment_text, attachment_names ON emails BEGIN
@@ -461,7 +463,8 @@ def _state_at(source, offset: int | None, message_id: str = "") -> dict:
     ``message_id`` is that of the indexed row the offset was recorded for. A
     file rewritten by something other than Thunderbird can hold another
     message there with every size and offset still fitting; if the headers
-    name another Message-ID, the row's state is unknown, not that message's.
+    name another Message-ID, or run past _IDENTITY_MAX_BYTES unchecked, the
+    row's state is unknown, not that message's.
     A row indexed without a Message-ID is taken to be where it was.
     """
     if offset is None:
@@ -477,14 +480,17 @@ def _state_at(source, offset: int | None, message_id: str = "") -> dict:
     if message_id:
         # From the line break that ends the "From " line: a message without
         # headers has its blank line right there.
-        start = offset - begin - 1
+        start, stop = offset - begin - 1, None
         while not (end := _HEADERS_END.search(data, start)) and len(data) - start < _IDENTITY_MAX_BYTES:
             more = source.read(_IDENTITY_CHUNK)
             if not more:
+                stop = len(data)  # The file ends inside the headers: they are all there is.
                 break
             data += more
-        # Headers not read to their end cannot show that this is another message.
-        if end and not _has_message_id(data[start:end.end()], message_id):
+        if end:
+            stop = end.end()
+        # Headers not read to their end cannot show that this is the indexed message.
+        if stop is None or not _has_message_id(data[start:stop], message_id):
             return message_state(b"")
     return message_state(data[line:line + STATUS_WINDOW])
 
@@ -688,7 +694,8 @@ def _state_due(prior, folder: Folder) -> bool:
 
 
 def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder], deadline: float | None = None,
-                  listed: Collection[str] = ()) -> tuple[list[Folder], list[Folder]]:
+                  listed: Collection[str] = (), unlisted: Collection[str] = (),
+                  timed_out: dict[str, float] | None = None) -> tuple[list[Folder], list[Folder]]:
     """Split indexed folders whose read/starred state is not current into (due, unrecorded).
 
     ``due`` folders keep state in their files, which changed since it was read:
@@ -699,7 +706,9 @@ def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder], deadline:
     such listing starts or goes on after ``deadline`` (time.monotonic()): a
     Maildir not listed in full counts as due, since nothing says its state is
     current. ``listed`` names Maildir folders already known to be current,
-    which are not listed again.
+    which are not listed again; ``unlisted`` names ones not to list, which
+    count as due. A listing cut off by the deadline is added to ``timed_out``
+    with the seconds it had.
     """
     from . import maildir
     seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
@@ -719,11 +728,16 @@ def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder], deadline:
                 continue
             current = False
             # A changed directory is due without a listing: the refresh makes its own.
-            if prior["dir_mtime"] == folder.dir_mtime and (deadline is None or time.monotonic() < deadline):
+            if (prior["dir_mtime"] == folder.dir_mtime and folder.name not in unlisted
+                    and (deadline is None or time.monotonic() < deadline)):
+                listing_started = time.monotonic()
                 try:
                     current = maildir.fingerprint_matches(
                         conn, maildir.snapshot(folder.path, folder.name, deadline=deadline))
-                except (OSError, ValueError, sqlite3.OperationalError):  # Includes the deadline.
+                except TimeoutError:
+                    if timed_out is not None:
+                        timed_out[folder.name] = deadline - listing_started
+                except (OSError, ValueError, sqlite3.OperationalError):
                     pass
             if not current:
                 due.append(folder)
@@ -934,6 +948,16 @@ def reindex(
                     and (unchanged or (deadline is not None and _patched_in_place(prior, folder))))
 
         anchors, state_passes, listing_seconds = {}, set(), {}
+
+        def parse_interrupted(folder, parse_started) -> None:
+            conn.rollback()
+            # Remembered only if it had (nearly) the whole budget to itself:
+            # connecting, migrating or waiting for the lock does not count.
+            # Listing a Maildir does: every try for the folder pays it again.
+            if attempted == 1 and (deadline - parse_started + listing_seconds.get(folder.name, 0)
+                                   >= INTERRUPTED_BUDGET_SHARE * budget):
+                stats.interrupted = folder.name
+            stats.unrefreshed.append(folder.name)
         if deadline is not None:
             snapshots = []
             for folder in selected:
@@ -1024,14 +1048,18 @@ def reindex(
                     continue
                 if deadline is not None and not is_maildir and not full:
                     anchor = _tail_anchor(conn, folder, prior)
-                    if (anchor is None and not only_state
-                            and folder.size > remaining * SEARCH_PARSE_BYTES_PER_SECOND):
-                        # Planned as a tail pass; the full parse it now needs
-                        # is held to the same limit as one planned from the start.
-                        conn.rollback()
+            if deadline is not None and not is_maildir and not full and not only_state and anchor is None:
+                # The lock wait (and any new anchor read) came out of the budget,
+                # and a full parse cannot stop partway through scanning the file.
+                # This also holds a pass planned as a tail, now needing a full
+                # parse, to the same limit as one planned from the start.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or folder.size > remaining * SEARCH_PARSE_BYTES_PER_SECOND:
+                    conn.rollback()
+                    if remaining > 0:
                         stats.too_large.append(folder.name)
-                        stats.unrefreshed.append(folder.name)
-                        continue
+                    stats.unrefreshed.append(folder.name)
+                    continue
             if only_state:
                 # No row is added, removed or moved, so the folder stays as
                 # unreconciled as it was: only its state baseline advances.
@@ -1132,14 +1160,7 @@ def reindex(
                 changed_during_read = True
             except _DeadlineReached:
                 iterator.close()
-                conn.rollback()
-                # Remembered only if it had (nearly) the whole budget to itself:
-                # connecting, migrating or waiting for the lock does not count.
-                # Listing a Maildir does: every try for the folder pays it again.
-                if attempted == 1 and (deadline - parse_started + listing_seconds.get(folder.name, 0)
-                                       >= INTERRUPTED_BUDGET_SHARE * budget):
-                    stats.interrupted = folder.name
-                stats.unrefreshed.append(folder.name)
+                parse_interrupted(folder, parse_started)
                 continue
             # Every message parsed above carries its state. A tail pass leaves
             # the rows before its anchor, and a Maildir indexed before state
@@ -1161,9 +1182,12 @@ def reindex(
                 conn.executemany("DELETE FROM emails WHERE id=?", [(i,) for i in ids])
             if is_maildir and not changed_during_read:
                 try:
-                    changed_during_read = not maildir.finish_folder(conn, folder)
+                    changed_during_read = not maildir.finish_folder(conn, folder, deadline)
                 except maildir.SnapshotChanged:
                     changed_during_read = True
+                except TimeoutError:  # Not validated in time: not committed either.
+                    parse_interrupted(folder, parse_started)
+                    continue
             if changed_during_read:
                 conn.rollback()
                 stats.folders_deferred += 1

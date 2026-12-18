@@ -799,8 +799,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 # Shown only by a search that had this state checked for currency.
                 returned[-1].update(unread=bool(rows[k]["unread"]), starred=bool(rows[k]["starred"]))
         # Both describe the answer as returned, after the limit.
-        diagnostics["tier"] = "+".join(name for name, part in (
-            ("exact", exact), ("related", len(returned) > len(exact))) if part) or "none"
+        diagnostics["tier"] = tier(returned)
         if match != "all":
             room = len(related) if _return_all else max(0, limit - len(exact))
             diagnostics["related_withheld"] = 0 if with_related else min(len(related), room)
@@ -813,6 +812,13 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         return SearchResults(returned, diagnostics=diagnostics)
     finally:
         conn.close()
+
+
+def tier(results) -> str:
+    """The tiers among ``results``: "exact", "related", "exact+related" or "none"."""
+    return "+".join(name for name, part in (
+        ("exact", any(r["match_type"] == "all_terms" for r in results)),
+        ("related", any(r["match_type"] != "all_terms" for r in results))) if part) or "none"
 
 
 def _conversation(row, key: str) -> str:

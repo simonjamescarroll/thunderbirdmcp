@@ -24,9 +24,11 @@ LIVE_SECONDS = 20
 # had a whole budget to itself and still did not finish. Retrying it unchanged
 # would spend that budget on every search. A Maildir is known here by its
 # directory time, which a flag patched into a message file does not change:
-# its state then waits for new mail or a full refresh. Shared by the HTTP
-# server's threads; kept small.
-_interrupted: dict[tuple[str, float, str], tuple[int, float]] = {}
+# its state then waits for new mail or a full refresh. The last value says
+# whether listing a Maildir for its state took that budget: then it is not
+# listed again either, since a full refresh would not make the listing faster.
+# Shared by the HTTP server's threads; kept small.
+_interrupted: dict[tuple[str, float, str], tuple[int, float, bool]] = {}
 _interrupted_lock = threading.Lock()
 MAX_INTERRUPTED = 256
 # Without TB_PROFILE, choosing among several profiles sizes every mail file;
@@ -104,8 +106,9 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
         conn = index.connect(read_only=True)
         try:
             unindexed, patched = index.folder_changes(conn, on_disk)
-            limits = (deadline,) if settled is None else (float("-inf"), settled)
-            due, unrecorded = index.state_changes(conn, on_disk, *limits) if by_state else ([], [])
+            limits = ({"deadline": deadline, "unlisted": unlisted, "timed_out": timed_out} if settled is None
+                      else {"deadline": float("-inf"), "listed": settled})
+            due, unrecorded = index.state_changes(conn, on_disk, **limits) if by_state else ([], [])
             return unindexed, patched, due + [f for f in unrecorded if f not in due]
         finally:
             conn.close()
@@ -123,17 +126,29 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
     # The budget starts here: looking at state can mean listing a whole Maildir,
     # which a search that must not or cannot refresh does not do at all.
     deadline = time.monotonic() + (0 if blocked else seconds)
+    database = str(index.default_db_path())
+
+    def remember(folder, listing: bool = False) -> None:
+        with _interrupted_lock:
+            _interrupted[(database, seconds, folder.name)] = (folder.size, folder.mtime, listing)
+            while len(_interrupted) > MAX_INTERRUPTED:
+                del _interrupted[next(iter(_interrupted))]
+
+    with _interrupted_lock:
+        recorded = {f.name: value[2] for f in on_disk
+                    if (value := _interrupted.get((database, seconds, f.name))) and value[:2] == (f.size, f.mtime)}
+    waiting, unlisted, timed_out = set(recorded), {name for name, listing in recorded.items() if listing}, {}
     stale, reconcile, state_stale = changed()
+    for f in on_disk:
+        if f.name in timed_out and timed_out[f.name] >= index.INTERRUPTED_BUDGET_SHARE * seconds:
+            remember(f, listing=True)
+            waiting.add(f.name)
     stale_before, state_before = {f.name for f in stale}, {f.name for f in state_stale}
     if stale or state_stale:
         if invalid:
             result["error"] = invalid
-        database = str(index.default_db_path())
         # Folders with unindexed mail are refreshed, state included, as ``attempt`` decides.
         state_alone = [f for f in state_stale if f.name not in stale_before]
-        with _interrupted_lock:
-            waiting = {f.name for f in (*stale, *state_alone)
-                       if _interrupted.get((database, seconds, f.name)) == (f.size, f.mtime)}
         attempt = [f for f in stale if f.name not in waiting]
         state_only = [f for f in state_alone if f.name not in waiting]
         if blocked or not seconds:
@@ -152,11 +167,7 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
                     # stay "not current" until the next search lists them.
                     settled |= only - set(stats.unrefreshed)
                 if stats.interrupted:
-                    state = next(f for f in [*attempt, *state_only] if f.name == stats.interrupted)
-                    with _interrupted_lock:
-                        _interrupted[(database, seconds, state.name)] = (state.size, state.mtime)
-                        while len(_interrupted) > MAX_INTERRUPTED:
-                            del _interrupted[next(iter(_interrupted))]
+                    remember(next(f for f in [*attempt, *state_only] if f.name == stats.interrupted))
                 reason = ("index_busy" if stats.index_busy else "needs_background_refresh" if stats.too_large
                           else "time_budget" if stats.unrefreshed or stats.state_unrefreshed
                           or len(attempt) < len(stale) or len(state_only) < len(state_alone)

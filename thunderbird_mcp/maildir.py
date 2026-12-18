@@ -203,9 +203,12 @@ def record_entry(conn, folder: MaildirFolder, parsed, email_id: int) -> None:
                  (folder.name, entry.relative, entry.signature, email_id))
 
 
-def finish_folder(conn, folder: MaildirFolder) -> bool:
-    """Validate the entire snapshot before the surrounding transaction commits."""
-    if snapshot(folder.path, folder.name).fingerprint != folder.fingerprint:
+def finish_folder(conn, folder: MaildirFolder, deadline: float | None = None) -> bool:
+    """Validate the entire snapshot before the surrounding transaction commits.
+
+    TimeoutError if ``deadline`` (time.monotonic()) comes first; nothing is recorded then.
+    """
+    if snapshot(folder.path, folder.name, deadline=deadline).fingerprint != folder.fingerprint:
         return False
     active = {entry.relative for entry in folder.entries}
     for row in conn.execute("SELECT relative,email_id FROM maildir_entries WHERE folder=?", (folder.name,)).fetchall():

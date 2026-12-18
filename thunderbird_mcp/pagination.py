@@ -93,10 +93,12 @@ def search_page(query: str = "", *, source: str = "local", limit: int = 20,
                                    deduplicate_threads=deduplicate_threads, _candidate_limit=MAX_SNAPSHOT_RESULTS,
                                    _return_all=True, match=match, **filters)
             results = list(values)[:MAX_SNAPSHOT_RESULTS]
-            diagnostics = values.diagnostics
-            # Results found by meaning are matches too, and the snapshot may
-            # hold fewer results than the search ranked.
-            known_matches = max(diagnostics["keyword_matched"], len(values))
+            # The search describes every result it ranked; the snapshot may hold fewer.
+            diagnostics = {**values.diagnostics, "tier": search.tier(results)}
+            # Results found by meaning are matches no keyword count includes,
+            # and keyword matches can be more than were ranked.
+            known_matches = max(diagnostics["keyword_matched"] + sum(r["match_type"] == "meaning" for r in values),
+                                len(values))
             state = diagnostics.get("state", {})
             # A read/starred filter cannot answer for accounts and messages
             # whose state the index does not have.
