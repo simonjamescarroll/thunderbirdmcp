@@ -11,6 +11,7 @@ import mailbox
 import os
 import re
 import sqlite3
+import stat
 import sys
 import time
 from dataclasses import dataclass, field
@@ -22,8 +23,8 @@ from pathlib import Path
 from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
-from .profile import (Folder, discover_folders, find_profile, is_directory, locate_profile, mail_directories,
-                      mail_stores)
+from .profile import (Folder, _folder_name, discover_folders, find_profile, is_directory, locate_profile,
+                      mail_directories, mail_stores)
 
 # Cap stored body length so the index stays manageable on huge newsletters.
 MAX_BODY_CHARS = 50_000
@@ -752,10 +753,11 @@ def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path,
     directory like any other; a full rebuild takes it over.
 
     An index from before the record is taken over only by the profile that
-    would read the very files it was built from: at least one indexed folder
-    is, by file identity, a folder found for ``profile``, and every other one
-    lies in a mail directory of ``profile`` (deleted or emptied since). Then a
-    refresh reads what was indexed, whichever profile wrote the index.
+    would read the very files it was built from, judged folder by folder: at
+    least one indexed folder is, by file identity, the folder ``profile`` finds
+    under that name, and every other one is either that too, or gone from
+    disk, or the empty file ``profile`` would find under that name if it held
+    mail. A directory prefs.js names but discovery does not use says nothing.
     """
     rows = list(rows)
     recorded = built_from(conn)
@@ -764,23 +766,41 @@ def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path,
         return None if _same_place(recorded, profile) else profile_changed(Path(recorded), profile)
     if not rows:
         return None  # Nothing indexed and nobody's: nothing to protect.
-    found = {_identity(folder.path) for folder in folders} - {None}
-    stores, accounts = mail_directories(profile)
-    directories = [os.path.realpath(directory) for directory in (*stores, *accounts)]
-
-    def in_mail_directory(path: str) -> bool:
-        # A Maildir account directory can be the folder itself.
-        real = os.path.realpath(path)
-        return any(real == directory or real.startswith(directory + os.sep) for directory in directories)
-
+    found = {folder.name: _identity(folder.path) for folder in folders}
+    stores = mail_stores(profile)
     corresponding = 0
     for row in rows:
         path = row["path"]
-        if path and _identity(path) in found:
+        identity = _identity(path) if path else None
+        if path and identity is None:
+            continue  # Deleted since, wherever it was.
+        if identity is not None and found.get(row["folder"]) == identity:
             corresponding += 1
-        elif not path or not in_mail_directory(path):
+        elif identity is None or not _empty_folder_of(profile, stores, Path(path), row["folder"]):
             return profile_changed(None, profile, Path(path) if path else None)
     return None if corresponding else profile_changed(None, profile, Path(rows[0]["path"]))
+
+
+def _empty_folder_of(profile: Path, stores: list[tuple[Path, str]], path: Path, name: str) -> bool:
+    """Whether ``path`` is an empty file that ``profile`` would find as folder ``name`` if it held mail.
+
+    Discovery leaves out a folder Thunderbird has emptied. The path is placed
+    in a mail store by the identity of its directories, not by its spelling:
+    on a file system that ignores case the index may have written another.
+    """
+    try:
+        status = os.stat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(status.st_mode) or status.st_size:
+        return False
+    roots = {_identity(root): root for root, _ in stores}
+    roots.pop(None, None)  # a store that is not there holds no file
+    for parent in path.parents:
+        root = roots.get(_identity(parent))
+        if root is not None:
+            return _folder_name(profile, root / path.relative_to(parent), stores) == name
+    return False
 
 
 def profile_changed(origin: Path | None, profile: Path, example: Path | None = None) -> ProfileChanged:

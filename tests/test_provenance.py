@@ -264,6 +264,51 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual((stats.messages_removed, stats.folders_kept, self.origin()), (0, 1, str(self.a)))
         self.assertIn("On the volume", self.subjects())
 
+    def test_index_without_a_record_is_judged_folder_by_folder_not_by_directory(self):
+        # Two profiles share an account directory. The second also names the first one's Local Folders
+        # in its prefs.js, which discovery ignores because it has a Local Folders of its own.
+        first, second, shared = self.root / "first.default", self.root / "second.default", self.root / "data" / "shared"
+        mbox(shared / "Archive", "Shared archive")
+        mbox(first / "Mail/Local Folders/Notes", "First note")
+        mbox(second / "Mail/Local Folders/Notes", "Second note")
+        write_prefs(first, {"mail.server.server9.directory": str(shared)})
+        write_prefs(second, {"mail.server.server9.directory": str(shared),
+                             "mail.server.server8.directory": str(first / "Mail/Local Folders")})
+        self.db.unlink(missing_ok=True)
+        self.build(first)
+        self.forget_origin(schema_3=True)
+        self.assertEqual([f.name for f in index.discover_folders(second)], ["Local Folders/Notes", "shared/Archive"])
+        self.assertIn(str(first / "Mail/Local Folders/Notes"), self.refused(second))
+        self.refused(second, deadline=time.monotonic() + 30, only={"Local Folders/Notes"})
+        self.assertEqual((self.subjects(), self.origin()), (["First note", "Shared archive"], None))
+        self.assertEqual(self.build(first).messages_removed, 0)  # the first reads its own files: adopted
+
+    def test_upgraded_index_is_adopted_where_the_file_system_ignores_case(self):
+        mbox(self.a / "ImapMail/work.test/Trash", "Binned")
+        mbox(self.a / "ImapMail/work.test/Archive", "Archived")
+        self.build()
+        self.forget_origin(schema_3=True)
+        # The index wrote the profile's path in another letter case than the one now in use.
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE folders SET path=replace(path, 'aaaa.default', 'AAAA.Default')")
+        conn.commit()
+        conn.close()
+        (self.a / "ImapMail/work.test/Archive").unlink()            # deleted since
+        (self.a / "ImapMail/work.test/Trash").write_bytes(b"")      # emptied since
+        real_identity, real_stat = index._identity, os.stat
+
+        def folded(path):
+            return str(path).replace("AAAA.Default", "aaaa.default")
+        with patch.object(index, "_identity", side_effect=lambda path: real_identity(folded(path))), \
+                patch.object(index.os, "stat", side_effect=lambda path, *a, **k: real_stat(folded(path), *a, **k)):
+            rows = sqlite3.connect(self.db)
+            rows.row_factory = sqlite3.Row
+            try:
+                self.assertIsNone(index.other_profile(rows, rows.execute("SELECT * FROM folders").fetchall(),
+                                                      self.a, index.discover_folders(self.a)))
+            finally:
+                rows.close()
+
     def test_index_without_a_record_is_not_adopted_where_its_files_are_not_this_profiles(self):
         # Two profiles whose mail is all in account directories of their own, with the same folder names.
         profiles = {}
