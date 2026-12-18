@@ -1386,7 +1386,7 @@ def reindex(
             stale = [] if deadline is not None else sorted(
                 {*seen, *(row[0] for row in conn.execute("SELECT DISTINCT folder FROM emails"))} - live)
             # A full rebuild is the request to make the index match the profile as it is now.
-            kept = set() if full else _store_absent(profile, stale, seen, bool(folders))
+            kept = set() if full else store_absent(profile, stale, seen, bool(folders))
             for name in stale:
                 if name in kept:
                     stats.messages_kept += conn.execute("SELECT count(*) FROM emails WHERE folder = ?", (name,)).fetchone()[0]
@@ -1431,7 +1431,7 @@ def reindex(
     return stats
 
 
-def _store_absent(profile: Path, missing: list[str], recorded: dict, profile_has_mail: bool) -> set[str]:
+def store_absent(profile: Path, missing: Iterable[str], recorded: dict, profile_has_mail: bool) -> set[str]:
     """The folders among ``missing`` whose mail store is not there to say that they are gone.
 
     A folder's file can be missing because Thunderbird deleted the folder, or
@@ -1441,6 +1441,7 @@ def _store_absent(profile: Path, missing: list[str], recorded: dict, profile_has
     stops the run before this). Dropping the rows then would empty a good
     index, embeddings included.
     """
+    missing = list(missing)
     if not missing:
         return set()
 
@@ -1450,8 +1451,12 @@ def _store_absent(profile: Path, missing: list[str], recorded: dict, profile_has
         except (OSError, RuntimeError):  # A symlink loop, or a path that cannot be read: compare it as written.
             return path
 
-    homes = [resolved(directory) for directory in mail_directories(profile)]
-    absent = [directory for directory in homes if not is_directory(directory)]
+    stores, accounts = mail_directories(profile)
+    homes = [resolved(directory) for directory in (*stores, *accounts)]
+    # Thunderbird keeps files of its own in every account directory, so one that is
+    # there but holds nothing at all is a mount point without its volume.
+    absent = [resolved(directory) for directory in stores if not is_directory(directory)]
+    absent += [resolved(directory) for directory in accounts if not is_directory(directory, with_content=True)]
 
     def within(path: Path, directories: list[Path]) -> bool:
         return any(directory in path.parents for directory in directories)

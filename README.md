@@ -551,7 +551,8 @@ error when the index was built from another profile that is still on disk (see
 [which profile is read](docs/installation.md#which-thunderbird-profile-is-read)),
 as happens when `TB_PROFILE` was set in the shell that built the index but not
 for the MCP client. It drops nothing for a folder indexed from a mail directory
-of the profile that is missing now (unmounted or moved), nor when the profile
+of the profile that is missing now (unmounted or moved) or from an account's
+own directory that is there but empty (a mount point), nor when the profile
 in use has no mail folders and the indexed one is no longer on disk: those rows
 stay, and the result reports `folders_kept`, `messages_kept` and a `notice`.
 Only `tbmail reindex --full` (the `reindex` tool with `full=true`) makes the

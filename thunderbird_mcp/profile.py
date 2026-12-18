@@ -300,24 +300,27 @@ def _declared_directories(profile: Path, prefs: dict, server: str) -> list[Path]
     return candidates
 
 
-def mail_directories(profile: Path) -> list[Path]:
-    """Every directory the profile keeps mail in, present or not: ImapMail, Mail and each account's own."""
+def mail_directories(profile: Path) -> tuple[list[Path], list[Path]]:
+    """Where the profile keeps mail, present or not: ImapMail and Mail, and each account's own directory."""
     prefs = _readable_prefs(profile)
     servers = {parts[2] for parts in (key.split(".") for key in prefs)
                if len(parts) == 4 and parts[:2] == ["mail", "server"] and parts[3] in ("directory", "directory-rel")}
-    directories = [profile / "ImapMail", profile / "Mail"]
+    accounts = []
     for server in sorted(servers):
         declared = _declared_directories(profile, prefs, server)
         # After a profile is moved the absolute entry can still name the old place: where
         # one entry is there, that is the account's directory, as _server_directory has it.
-        directories.extend(next(([candidate] for candidate in declared if is_directory(candidate)), declared))
-    return directories
+        accounts.extend(next(([candidate] for candidate in declared if is_directory(candidate)), declared))
+    return [profile / "ImapMail", profile / "Mail"], accounts
 
 
-def is_directory(path: Path) -> bool:
-    """Whether a directory is there; one that cannot be looked at (no permission, a dead mount) is not."""
+def is_directory(path: Path, *, with_content: bool = False) -> bool:
+    """Whether a directory is there, and on request holds anything at all.
+
+    One that cannot be looked at (no permission, a dead mount) is not there.
+    """
     try:
-        return path.is_dir()
+        return path.is_dir() and (not with_content or any(path.iterdir()))
     except OSError:
         return False
 

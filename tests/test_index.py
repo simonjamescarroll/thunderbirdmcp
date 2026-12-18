@@ -575,6 +575,28 @@ class AbsentStoreTests(MailFixture):
             self.assertEqual(self.outcome(self.refresh()), (1, 1, 0, 0))
         self.assertFalse(index.build_incomplete(self.db))
 
+    def test_account_directory_that_is_an_empty_mount_point_keeps_its_folders(self):
+        # An account with its own directory on another volume (Server Settings > Local Directory).
+        mount = self.root / "volume" / "acct"
+        self.account = mount
+        mount.mkdir(parents=True)
+        self.folder("INBOX", [mail("ext", "On the other volume")])
+        (mount / "msgFilterRules.dat").touch()
+        prefs = self.profile / "prefs.js"
+        prefs.write_text(f'user_pref("mail.server.server5.directory", "{mount}");\n')
+        self.assertEqual(self.refresh().messages_added, 1)
+        # Unmounted: the directory is still there, with nothing in it.
+        away = self.root / "volume" / "acct.away"
+        mount.rename(away)
+        mount.mkdir()
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 1, 1))
+        mount.rmdir()
+        away.rename(mount)
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 0, 0))
+        # The folder deleted in Thunderbird while the volume is mounted goes as before.
+        (mount / "INBOX").unlink()
+        self.assertEqual(self.outcome(self.refresh()), (1, 1, 0, 0))
+
     def test_emptied_profile_drops_its_own_folders(self):
         # Every folder of this very profile is gone while its mail directories remain.
         for path in (self.imap / "INBOX", self.imap / "Archive", self.profile / "Mail" / "Local Folders" / "Notes"):
