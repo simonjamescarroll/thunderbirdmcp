@@ -1514,7 +1514,8 @@ def store_absent(profile: Path, missing: Iterable[str], recorded: dict, profile_
     absent += [resolved(directory) for directory in accounts if not is_directory(directory, with_content=True)]
 
     def within(path: Path, directories: list[Path]) -> bool:
-        return any(directory in path.parents for directory in directories)
+        # A Maildir account directory can be the folder itself.
+        return any(directory == path or directory in path.parents for directory in directories)
 
     kept = set()
     for name in missing:

@@ -653,6 +653,34 @@ class AbsentStoreTests(MailFixture):
         (mount / "INBOX").unlink()
         self.assertEqual(self.outcome(self.refresh()), (1, 1, 0, 0))
 
+    def test_folder_that_is_the_unavailable_directory_itself_is_kept(self):
+        # An account directory outside the profile can itself be the folder: a Maildir with no folder above it.
+        volume = self.root / "volume"
+        direct, inner, boxes = volume / "direct", volume / "nested", volume / "boxes"
+        for folder in (direct, inner / "INBOX"):
+            for part in ("cur", "new", "tmp"):
+                (folder / part).mkdir(parents=True)
+            (folder / "cur" / "1.M1.host:2,S").write_bytes(mail(folder.parent.name + folder.name).as_bytes())
+        self.account = boxes
+        boxes.mkdir()
+        self.folder("INBOX", [mail("boxed", "In an mbox on the volume")])
+        (self.profile / "prefs.js").write_text("".join(
+            f'user_pref("mail.server.server{number}.directory", "{directory}");\n'
+            for number, directory in enumerate((direct, inner, boxes), 5)))
+        self.assertEqual(self.refresh().messages_added, 3)
+        external = sorted(name for name in self.folders() if not name.startswith(("example.test", "Local Folders")))
+        self.assertEqual(external, ["boxes/INBOX", "direct", "nested/INBOX"])
+        before = self.rows()
+        away = self.root / "volume.away"
+        volume.rename(away)  # not mounted
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 3, 3))
+        self.assertEqual(self.rows(), before)
+        # Mounted elsewhere, its mount points left empty: the same.
+        for directory in (direct, inner, boxes):
+            directory.mkdir(parents=True)
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 3, 3))
+        self.assertEqual(self.rows(), before)
+
     def test_emptied_profile_drops_its_own_folders(self):
         # Every folder of this very profile is gone while its mail directories remain.
         for path in (self.imap / "INBOX", self.imap / "Archive", self.profile / "Mail" / "Local Folders" / "Notes"):

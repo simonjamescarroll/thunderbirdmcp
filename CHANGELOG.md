@@ -187,7 +187,8 @@
   rows, and reports `folders_kept`, `messages_kept` and a `notice`, when the
   folder was indexed from a mail directory of the profile that is missing now,
   or from an account's own directory that is there but holds nothing at all
-  (the mount point of a volume that is not mounted). Only `tbmail reindex
+  (the mount point of a volume that is not mounted), also when that directory
+  is itself the folder, as a Maildir account directory can be. Only `tbmail reindex
   --full` makes the index match the profile in use whatever it held; in 0.7.1
   it kept such folders too. A search under a profile without mail folders, or
   under another profile than the indexed one, reports that as its one
