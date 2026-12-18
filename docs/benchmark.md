@@ -38,8 +38,10 @@ release:
   reads Thunderbird's files and does not.
 
 First run (16 December 2026), before the search changes: on the same 55
-queries the add-on was also perfect, while this project found 98% of the
-expected messages and only 43% to 50% of what it returned was relevant; it
+queries the add-on was also perfect, while this project found 83 of the 88
+expected messages (94%) and only 22% (default mode) to 26% (keyword mode) of
+the results it returned were relevant. Averaged per query, as in the tables,
+that is recall 0.98 and precision 0.43 to 0.50. It
 returned results for 2 (keyword mode) and 6 (default mode) of the 10 queries
 that should match nothing; it put an exact phrase first in 5 of 10 cases; and
 it found 5 (keyword mode) and 6 (default mode) of the 12 paraphrases. The
@@ -191,6 +193,9 @@ Yes, by four checks, all recorded in the raw results:
 
 ### Metrics
 
+Every score in the tables is the average over the queries of a category, so
+a query with one expected message weighs as much as one with six.
+
 - Recall@10: share of the expected messages among the first 10 results.
 - Precision: share of the returned results (at most 10) that were expected.
 - MRR: 1 / rank of the first expected message, 0 if none.
@@ -246,7 +251,12 @@ Second run, 18 December 2026. Generated from the raw results with
 The "all positive cases" rows average over a category mix that this project
 chose. 34 of the 89 queries are in three categories the add-on has no feature
 for, so those rows say more about the mix than about either tool. Compare
-categories, not totals.
+categories, not totals. Their latency columns, unlike their scores, are over
+all 99 queries, the negative ones included.
+
+One of the 10 negative queries is a lookup of a Message-ID that does not exist.
+This project answers it with a tool error ("Message is not in the local
+index"), the add-on with an empty result; both are counted as no result.
 
 ### Setup cost
 
@@ -330,8 +340,10 @@ difference in the second run:
 - The intervals describe these queries on this mailbox. They do not cover how
   the queries were chosen, or that this project was changed after seeing them,
   which are the larger uncertainties.
-- Latency was measured on a laptop doing other work, and it is noisy. Over the
-  five runs of the add-on its overall median was 3 to 11 ms. Treat latency
+- Latency was measured on a laptop doing other work, and it is noisy. In the
+  five runs of the add-on made while preparing this page its overall median
+  was 3 to 11 ms; only the two published runs have raw data in the repository,
+  and both are at about 4 ms. Treat latency
   differences under a factor of three as noise. The returned results of the
   add-on were identical in every run.
 
@@ -495,7 +507,9 @@ plus versions, hashes, the machine, setup timings and the Gloda checks.
 
 ## Changes after results were seen
 
-No query, expected answer or scored call was changed after the first results.
+Within the first run, no query, expected answer or scored call was changed
+after the first results. The call this project receives did change for the
+second run, as described below.
 Three harness changes were made after the first complete run and do not affect
 scores: a warm-up call so that loading the embedding model is not counted as
 query latency; the wording of the ten Gloda probe phrases; and the unscored
