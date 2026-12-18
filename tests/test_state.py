@@ -821,6 +821,7 @@ class StateSearchTests(StateFixture):
         self.assertEqual(state["excluded_accounts"], ["account1"])
         self.assertEqual((state["excluded_messages"], state["searched_messages"], state["unknown_messages"]), (2, 4, 0))
         self.assertIn("search_live_email(unread=True)", state["notice"])
+        self.assertIn("`tbmail search --live --unread`", state["notice"])  # the terminal's own words
         self.assertNotIn("note", state)
         # The same sentence at the top of the response, where a few local hits cannot hide it.
         self.assertEqual(result["notice"], state["notice"])
@@ -862,6 +863,7 @@ class StateSearchTests(StateFixture):
                 self.assertEqual((result["count"], result["results"]), (0, []))
                 self.assertIn("Not searched: account1", result["error"])
                 self.assertIn("search_live_email(unread=False, starred=True)", result["error"])
+                self.assertIn("`tbmail search --live --read --starred`", result["error"])
         args = cli.parser().parse_args(["search", "--starred", "--keyword", "--folder", "INBOX"])
         self.assertTrue(cli.render(cli.dispatch(args), args).startswith("Error: Not searched: account1"))
         # A scope that holds nothing is simply empty.

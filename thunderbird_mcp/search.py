@@ -359,10 +359,13 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
     if stores:
         info["excluded_accounts"] = sorted(_account_for(store) for store in stores)
         # Short: the server repeats it as the response's top-level notice.
+        flags = " ".join("--" + (name if value else {"unread": "read", "starred": "unstarred"}[name])
+                         for name, value in state.items())
         info["notice"] = (
             f"Not searched: {', '.join(info['excluded_accounts'])}. Thunderbird keeps the read/starred state of "
             "IMAP accounts on the server, not in local mail files; use "
-            f"search_live_email({', '.join(f'{name}={value}' for name, value in state.items())}) for them.")
+            f"search_live_email({', '.join(f'{name}={value}' for name, value in state.items())}), "
+            f"`tbmail search --live {flags}`, for them.")
     if info["unknown_messages"]:
         # Only some of these can get their state: say which, not "reindex fixes it".
         info["note"] = " ".join([

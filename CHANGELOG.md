@@ -43,6 +43,10 @@
   not been made to work with them. The bridge guide says so before its install
   steps instead of after them, and so do the README and the steps
   `bridge_status` returns when the add-on is not connected.
+- `tbmail search --unread` (or `--read`, `--starred`, `--unstarred`) on an IMAP
+  account pointed to the MCP tool call `search_live_email(unread=True)` only;
+  the notice now also gives the terminal command, `tbmail search --live
+  --unread`.
 
 ## 0.7.0 — 2026-12-18
 
