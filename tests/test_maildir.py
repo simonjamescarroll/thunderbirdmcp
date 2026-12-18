@@ -78,6 +78,59 @@ class MaildirTests(unittest.TestCase):
         parse.assert_not_called()
         self.assertEqual(self.rows(), before)
 
+    def test_skipped_message_files_are_counted_and_located_on_every_refresh(self):
+        self.message("good")
+        deleted = self.message("deleted")
+        deleted.write_bytes(b"X-Mozilla-Status: 0009\r\n" + deleted.read_bytes())
+        self.message("huge", body="x" * 4096)
+        self.message("broken")
+        real = index.parse_message
+
+        def parse(message, **options):
+            if message["message-id"] == "<broken@example.test>":
+                raise IndexError("string index out of range")
+            return real(message, **options)
+        for _ in range(2):  # Skipped files have no checkpoint: each refresh that parses the folder finds them again.
+            with patch.object(maildir, "MAX_MESSAGE_BYTES", 2048), patch.object(index, "parse_message", side_effect=parse):
+                audit = self.refresh(full=True).audits["example.test/INBOX"]
+            self.assertEqual([row["message_id"] for row in self.rows()], ["<good@example.test>"])
+            self.assertEqual((audit.found, audit.skipped), (4, {"unparseable": 1, "deleted": 1, "too_large": 1}))
+            self.assertEqual(sorted((item["reason"], item["file"], item.get("error")) for item in audit.examples),
+                             [("too_large", "cur/huge", None), ("unparseable", "cur/broken", "IndexError")])
+
+    def test_trouble_that_is_not_the_message_stops_the_folder_and_loses_nothing(self):
+        path = self.message("good")
+        self.refresh()
+        before = self.rows()
+        path.write_bytes(path.read_bytes() + b"\nMore text.\n")  # changed, so it is parsed again
+        for error in (OSError("extraction could not start"), MemoryError()):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(index, "parse_message", side_effect=error), self.assertRaises(type(error)):
+                    self.refresh()
+                self.assertEqual(self.rows(), before)  # not skipped, not checkpointed
+        # Once it works again the folder is still due, and the message is read.
+        self.assertEqual(self.refresh().messages_added, 1)
+        self.assertIn("More text", self.rows()[0]["body"])
+
+    def test_skipped_files_count_against_the_time_a_search_may_spend(self):
+        from test_index import FakeClock
+        import time
+        self.message("good")
+        self.refresh()
+        before = self.rows()
+        for name in ("bad1", "bad2", "bad3"):
+            self.message(name)
+        clock, real = FakeClock(), index.parse_message
+
+        def slow(message, **options):
+            clock.advance(2)
+            raise IndexError("string index out of range")
+        with patch.object(time, "monotonic", clock), patch.object(index, "parse_message", side_effect=slow) as parsed:
+            stats = self.refresh(deadline=clock() + 3)
+        self.assertEqual((parsed.call_count, stats.unrefreshed), (2, ["example.test/INBOX"]))
+        self.assertEqual(self.rows(), before)
+        self.assertIs(real, index.parse_message)
+
     def test_incremental_refresh_only_parses_changed_message_files(self):
         first = self.message("first")
         self.message("second")

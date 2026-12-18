@@ -5,14 +5,16 @@ import datetime as dt
 import mailbox
 import os
 import shutil
+import sys
 import sqlite3
 import threading
 import time
+import unittest
 from email.utils import format_datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import cli, freshness, imap, index, live, maildir, oauth, outgoing, server
+from thunderbird_mcp import cli, freshness, imap, index, live, maildir, oauth, outgoing, server, status
 from test_accounts import account_prefs
 from test_index import FakeClock, MailFixture, mail
 from test_live import FakeIMAP
@@ -182,6 +184,43 @@ class FreshnessTests(MailFixture):
         with patch.object(freshness, "check", side_effect=AssertionError("must not check")):
             self.assertEqual(server.search_page(cursor=first["next_cursor"], limit=1)["freshness"], first["freshness"])
 
+    def test_indexed_folders_of_a_missing_mail_directory_are_not_called_current(self):
+        def wombat(**scope):
+            return server.search_email("wombat", semantic=False, deduplicate_threads=False, **scope)
+        self.search()  # indexes the mail that arrived
+        self.account = self.profile / "Mail" / "Local Folders"
+        self.account.mkdir(parents=True)
+        self.folder("Notes", [mail("note", subject="Note", body="Wombat note")])
+        self.refresh()
+        away = self.profile / "ImapMail.away"
+        (self.profile / "ImapMail").rename(away)  # unmounted for a moment; Local Folders is still there
+        for scope, count, absent in (({}, 3, 2), ({"folder": "INBOX"}, 1, 1)):
+            with self.subTest(scope=scope):
+                found = wombat(**scope)
+                self.assertEqual(found["count"], count)  # still searched, from the index as it is
+                fresh = found["freshness"]
+                self.assertFalse(fresh["current"])
+                self.assertEqual(fresh["absent"]["count"], absent)
+                self.assertIn("imap.example.test-1/INBOX", fresh["absent"]["folders"])
+                self.assertIsNotNone(fresh["last_indexed"])
+        args = cli.parser().parse_args(["search", "wombat", "--keyword", "--folder", "INBOX"])
+        self.assertIn("\nIndex: the mail directory of 1 indexed folder(s) is missing, so they are searched as last "
+                      "indexed: imap.example.test-1/INBOX · last indexed 2", cli.render(cli.dispatch(args), args))
+        # A search of the folders that are there says nothing of it, and all is well once it is back.
+        self.assertEqual((wombat(folder="Notes")["freshness"]["current"], "absent" in wombat(folder="Notes")["freshness"]),
+                         (True, False))
+        away.rename(self.profile / "ImapMail")
+        self.assertEqual((wombat()["freshness"]["current"], "absent" in wombat()["freshness"]), (True, False))
+
+    def test_filter_that_matches_no_folder_is_not_a_profile_without_mail(self):
+        # The profile has downloaded mail; only this folder or account filter finds none of it.
+        for scope in ({"folder": "NoSuchFolder"}, {"account": "account2"}):
+            with self.subTest(scope=scope):
+                found = server.search_email("platypus", semantic=False, **scope)
+                self.assertEqual(found["count"], 0)
+                self.assertNotIn("error", found["freshness"])
+                self.assertTrue(found["freshness"]["current"])
+
     def test_cli_mirrors_freshness_in_one_line_and_json(self):
         args = cli.parser().parse_args(["search", "platypus", "--keyword"])
         result = cli.dispatch(args)
@@ -239,6 +278,21 @@ class FreshnessTests(MailFixture):
         after = self.search()
         self.assertEqual(after["results"][0]["reference"], reference)
         self.assertNotIn("pending_full_refresh", after["freshness"])
+
+    def test_a_tail_refresh_drops_the_parse_record_until_the_folder_is_parsed_in_full(self):
+        def recorded():
+            conn = index.connect(self.db, read_only=True)
+            try:
+                return status.folder_audits(conn).get("imap.example.test-1/INBOX")
+            finally:
+                conn.close()
+        self.refresh()
+        self.assertEqual(recorded(), {"in_file": 2})
+        self.append(mail("later", subject="Echidna", body="Echidna"))
+        self.search()  # Indexes the appended message only: the whole file was not read.
+        self.assertIsNone(recorded())
+        self.assertEqual(self.refresh().audits["imap.example.test-1/INBOX"].found, 3)
+        self.assertEqual(recorded(), {"in_file": 3})
 
     def test_status_flag_rewritten_in_place_is_not_reported_stale(self):
         self.refresh()
@@ -771,14 +825,19 @@ class FreshnessTests(MailFixture):
         self.assertEqual(result["count"], 1)
         self.assertTrue(result["freshness"]["current"])
 
-    def test_search_after_the_profile_moved_parses_once_and_leaves_attachments_to_a_full_refresh(self):
+    @unittest.skipIf(sys.platform == "win32", "Symbolic links need a privilege on Windows")
+    def test_search_of_the_profile_by_another_path_parses_once_and_leaves_attachments_to_a_full_refresh(self):
         report = mail("report", subject="Report", body="See the attached report")
         report.add_attachment("Zephyrlattice findings", subtype="plain", filename="findings.txt")
         self.append(report)
-        moved = self.root / "moved-profile"
-        shutil.copytree(self.profile, moved)
-        shutil.rmtree(self.profile)
-        self.profile = moved
+        # An index that wrote the profile's folders under another path than the one they are found
+        # under now, as an earlier version did for a profile reached through a link.
+        moved = self.root / "linked-profile"
+        moved.symlink_to(self.profile, target_is_directory=True)
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE folders SET path=replace(path, ?, ?)", (str(self.profile), str(moved)))
+        conn.commit()
+        conn.close()
         with patch.dict(os.environ, {"TB_PROFILE": str(moved)}):
             with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
                 first = self.search()
@@ -870,8 +929,9 @@ class FreshnessTests(MailFixture):
             return real_anchor(*args)
 
         def traced(sql):
-            # Called as the statement starts, before SQLite waits for the lock.
-            if sql.startswith("BEGIN IMMEDIATE"):
+            # Called as the statement starts, before SQLite waits for the lock. The run's
+            # first transaction, which settles whose index this is, is over by then.
+            if sql.startswith("BEGIN IMMEDIATE") and locked:
                 waits.append(sql)
                 waiting.set()
 
@@ -898,7 +958,7 @@ class FreshnessTests(MailFixture):
             waiting.set()
             releaser.join()
             writer.close()
-        self.assertEqual(waits, ["BEGIN IMMEDIATE"])
+        self.assertEqual(waits, ["BEGIN IMMEDIATE"] * 2)  # the folder's, which waited, and the housekeeping after it
         parsed.assert_not_called()  # Its row did not change; the wait still spent the budget.
         self.assertEqual((stats.unrefreshed, stats.too_large, stats.folders_indexed),
                          (["imap.example.test-1/INBOX"], ["imap.example.test-1/INBOX"], 0))

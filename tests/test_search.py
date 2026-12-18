@@ -1,5 +1,12 @@
 """Search filtering, vector cache invalidation, and model failure recovery."""
 
+import json
+import shutil
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
 import numpy as np
 from unittest.mock import patch
 
@@ -41,6 +48,63 @@ class SearchTests(MailFixture):
                 self.find(query)
         with self.assertRaises(ValueError):
             self.find("has:attachment", has_attachment=False)
+
+    def conversation(self):
+        """Five messages in three conversations: a starter with two replies, and two on their own."""
+        reply = {"In-Reply-To": "<start@example.test>", "References": "<start@example.test>"}
+        self.folder("INBOX", [
+            mail("start", subject="Budget", body="pangolin figures", Date="Mon, 02 Nov 2026 10:00:00 +0000"),
+            mail("reply1", subject="Re: Budget", body="pangolin reply", Date="Tue, 03 Nov 2026 10:00:00 +0000", **reply),
+            mail("reply2", subject="Re: Budget", body="pangolin again", Date="Wed, 04 Nov 2026 10:00:00 +0000", **reply),
+            mail("alone", subject="Lunch", body="pangolin lunch", Date="Thu, 05 Nov 2026 10:00:00 +0000"),
+            mail("other", subject="Rota", body="nothing to see", Date="Fri, 06 Nov 2026 10:00:00 +0000")])
+        self.refresh()
+
+    def test_a_plain_listing_shows_every_message_and_a_ranked_search_counts_what_it_folds(self):
+        self.conversation()
+        listed = self.find("", folder="INBOX")
+        # No search words: someone listing a folder expects each of its messages.
+        self.assertEqual(len(listed), 5)
+        self.assertEqual(listed.diagnostics["grouping"], {"by": "message", "folded_messages": 0})
+        self.assertTrue(listed.diagnostics["listing"])
+        ranked = self.find("pangolin")
+        # Whichever message ranks first stands for its conversation.
+        self.assertEqual(sorted(row.get("more_in_conversation", 0) for row in ranked), [0, 2])
+        self.assertEqual([row["message_id"] for row in ranked if "more_in_conversation" not in row],
+                         ["<alone@example.test>"])
+        grouping = ranked.diagnostics["grouping"]
+        self.assertEqual((grouping["by"], grouping["folded_messages"]), ("conversation", 2))
+        self.assertIn("deduplicate_threads=false", grouping["note"])
+        self.assertFalse(ranked.diagnostics["listing"])
+
+    def test_grouping_can_be_forced_either_way(self):
+        self.conversation()
+        grouped = self.find("folder:INBOX", deduplicate_threads=True)
+        self.assertEqual((len(grouped), grouped.diagnostics["grouping"]["folded_messages"]), (3, 2))
+        every = self.find("pangolin", deduplicate_threads=False)
+        self.assertEqual(len(every), 4)
+        self.assertNotIn("more_in_conversation", every[0])
+        self.assertEqual(every.diagnostics["grouping"], {"by": "message", "folded_messages": 0})
+
+    def test_folding_counts_only_the_results_returned(self):
+        self.conversation()
+        first = self.find("pangolin", limit=1)
+        self.assertEqual(first.diagnostics["grouping"]["folded_messages"], first[0].get("more_in_conversation", 0))
+
+    def test_a_folder_filter_says_which_folders_it_matched_and_counts_copies(self):
+        self.folder("INBOX", [mail("one"), mail("two"), mail("two")])
+        self.folder("INBOX.sbd/Receipts", [mail("three")])
+        self.folder("Archive", [mail("four")])
+        self.refresh()
+        listed = self.find("", folder="inbox")
+        self.assertEqual(listed.diagnostics["folders_searched"], {"count": 2, "folders": [
+            {"folder": "example.test/INBOX", "messages": 3}, {"folder": "example.test/INBOX/Receipts", "messages": 1}]})
+        # Two copies with one Message-ID are one result; the count says so.
+        self.assertEqual((len(listed), listed.diagnostics["duplicate_copies"]), (3, 1))
+        self.assertNotIn("folders_searched", self.find("").diagnostics)
+        with patch.object(search, "FOLDERS_LISTED", 1):
+            capped = self.find("", folder="inbox").diagnostics["folders_searched"]
+        self.assertEqual((capped["count"], len(capped["folders"])), (2, 1))
 
     def test_account_prefix_is_exact_and_wildcards_are_literal(self):
         self.folder("INBOX", [mail("one", body="scopequasar")])
@@ -153,6 +217,123 @@ class SearchTests(MailFixture):
         conn.execute("UPDATE emails SET body='revised synthetic body' WHERE stable_key=?", (key,))
         self.assertEqual(conn.execute("SELECT count(*) FROM embeddings").fetchone()[0], 0)
         conn.close()
+
+
+class ModelCacheTests(unittest.TestCase):
+    """Where models are kept: decided in one place, and never downloaded here."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.persistent = self.root / "cache" / "thunderbird-mcp" / "models"
+        self.earlier = self.root / "tmp" / "fastembed_cache"
+        for context in (patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root / "cache"), "HOME": str(self.root)}, clear=True),
+                        patch.object(search.tempfile, "gettempdir", return_value=str(self.root / "tmp")),
+                        patch.object(search.sys, "platform", "linux")):
+            context.start()
+            self.addCleanup(context.stop)
+
+    def model(self, cache, repository=None, *, complete=True, metadata=True):
+        """A model as fastembed lays it out: files under snapshots/<revision>, listed with sizes in files_metadata.json."""
+        directory = cache / ("models--" + (repository or search.MODEL_REPOSITORY).replace("/", "--"))
+        snapshot = directory / "snapshots" / "0123abcd"
+        (snapshot / "onnx").mkdir(parents=True, exist_ok=True)
+        files = {"onnx/model.onnx": b"weights" * 200_000, "tokenizer.json": b"{}", "config.json": b"{}"}
+        for name, data in files.items():
+            (snapshot / name).write_bytes(data if complete or name != "onnx/model.onnx" else data[:5])  # cut off
+        if metadata:
+            (directory / "files_metadata.json").write_text(json.dumps(
+                {f"snapshots/0123abcd/{name}": {"size": len(data), "blob_id": "x"} for name, data in files.items()}))
+        return directory
+
+    def test_per_user_directory_unless_only_the_temp_directory_holds_the_model(self):
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.persistent, False))
+        self.assertFalse(self.persistent.exists())  # asking where creates nothing
+        # A model an earlier version downloaded is not downloaded again.
+        self.model(self.earlier)
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.earlier, True))
+        # Once the per-user directory has it, that is the place, whatever the temp directory holds.
+        self.model(self.persistent)
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.persistent, True))
+        with patch.dict(os.environ, {"FASTEMBED_CACHE_PATH": str(self.root / "chosen")}):
+            self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.root / "chosen", False))
+
+    def test_only_the_complete_files_of_the_requested_model_make_a_directory_the_place(self):
+        whole = self.model(self.earlier)
+        # In the per-user directory: nothing usable, in each of the ways a download can leave it.
+        for name, leftover in (
+                ("an empty entry", lambda: (self.persistent / whole.name).mkdir(parents=True)),
+                ("another model", lambda: self.model(self.persistent, "qdrant/some-other-model")),
+                ("a file cut off", lambda: self.model(self.persistent, complete=False)),
+                ("a listed file missing", lambda: (self.model(self.persistent) / "snapshots/0123abcd/tokenizer.json").unlink()),
+                ("no listing and no weights", lambda: (self.model(self.persistent, metadata=False)
+                                                       / "snapshots/0123abcd/onnx/model.onnx").unlink()),
+                ("a listing that is not one", lambda: (self.model(self.persistent) / "files_metadata.json").write_text("[1"))):
+            with self.subTest(leftover=name):
+                shutil.rmtree(self.persistent, ignore_errors=True)
+                leftover()
+                # The earlier version loaded the model from the temp directory offline: so does this one.
+                self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.earlier, True))
+        # Each model is looked for by itself: the reranker is not there, so it goes to the per-user directory.
+        self.assertEqual(search.model_cache_dir(search.RERANK_REPOSITORY), self.persistent)
+        self.model(self.earlier, search.RERANK_REPOSITORY)
+        self.assertEqual(search.model_cache_dir(search.RERANK_REPOSITORY), self.earlier)
+
+    def test_without_fastembeds_listing_only_an_older_cache_in_the_temp_directory_counts(self):
+        # The per-user directory is only ever written by a fastembed that lists what it downloaded:
+        # files without the listing there are a download that did not finish, whatever they look like.
+        whole = self.model(self.earlier)
+        cut = self.model(self.persistent, metadata=False)
+        (cut / "snapshots/0123abcd/onnx/model.onnx").write_bytes(b"x")
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.earlier, True))
+        shutil.rmtree(self.persistent)
+        self.model(self.persistent, metadata=False)  # even with every file at full size
+        self.assertEqual(search.model_cache_dir(), self.earlier)
+        # In the temp directory a cache from before the listing still counts, so that it is not downloaded again...
+        (whole / "files_metadata.json").unlink()
+        shutil.rmtree(self.persistent)
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.earlier, True))
+        # ...unless it shows the marks of an interrupted download: a blob still being written, or weights cut short.
+        (whole / "blobs").mkdir()
+        (whole / "blobs" / "0a7abaa9.incomplete").write_bytes(b"part")
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.persistent, False))
+        (whole / "blobs" / "0a7abaa9.incomplete").unlink()
+        self.assertEqual(search.model_cache_dir(), self.earlier)
+        (whole / "snapshots/0123abcd/onnx/model.onnx").write_bytes(b"x")
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.persistent, False))
+
+    def test_repository_names_are_those_fastembed_stores_the_models_under(self):
+        from fastembed import TextEmbedding
+        from fastembed.rerank.cross_encoder import TextCrossEncoder
+        self.assertEqual(TextEmbedding._get_model_description(search.MODEL).sources.hf, search.MODEL_REPOSITORY)
+        self.assertEqual(TextCrossEncoder._get_model_description(search.RERANK_MODEL).sources.hf, search.RERANK_REPOSITORY)
+
+    def test_other_systems_and_a_home_without_xdg(self):
+        del os.environ["XDG_CACHE_HOME"]
+        self.assertEqual(search.model_cache_dir(), self.root / ".cache/thunderbird-mcp/models")
+        with patch.object(search.sys, "platform", "darwin"):
+            self.assertEqual(search.model_cache_dir(), self.root / "Library/Caches/thunderbird-mcp/models")
+        with patch.object(search.sys, "platform", "win32"), patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / "Local")}):
+            self.assertEqual(search.model_cache_dir(), self.root / "Local/thunderbird-mcp/models")
+
+    def test_both_models_are_loaded_from_that_directory(self):
+        import fastembed
+        from fastembed.rerank import cross_encoder
+        with patch.object(search, "_model", None), patch.object(search, "_reranker", None), \
+                patch.object(fastembed, "TextEmbedding") as embedding, patch.object(cross_encoder, "TextCrossEncoder") as reranker:
+            search._embedder()
+            search._cross_encoder()
+        for loaded in (embedding, reranker):
+            self.assertEqual(loaded.call_args.kwargs["cache_dir"], str(self.persistent))
+        # Each from where its own files are.
+        self.model(self.earlier, search.RERANK_REPOSITORY)
+        with patch.object(search, "_model", None), patch.object(search, "_reranker", None), \
+                patch.object(fastembed, "TextEmbedding") as embedding, patch.object(cross_encoder, "TextCrossEncoder") as reranker:
+            search._embedder()
+            search._cross_encoder()
+        self.assertEqual((embedding.call_args.kwargs["cache_dir"], reranker.call_args.kwargs["cache_dir"]),
+                         (str(self.persistent), str(self.earlier)))
 
 
 class FakeModel:
@@ -409,14 +590,87 @@ class MatchTests(MailFixture):
         # A phrase that does occur is not what to change when a word occurs nowhere.
         self.assertEqual(why('"covering my shift" xylophone'),
                          ["These search words occur in no searched mail: xylophone. Search again without them."])
-        # Without embeddings a default search compares words only, and says how to change that.
-        self.assertIn("no embeddings are stored", why("zeppelin xylophone", use=("fts", "vec"))[-1])
+        # Where search by meaning could have added nothing, embeddings are not mentioned.
         for query, options in (("xylophone", {}), ("zeppelin xylophone", {"match": "all"}), ('"covering the shift"', {}),
                                ("zeppelin", {"folder": "Sent"})):
-            with self.subTest(query=query):  # nothing that search by meaning could have added
+            with self.subTest(query=query):
                 self.assertNotIn("embeddings", " ".join(why(query, use=("fts", "vec"), **options)))
         # An answer with results needs no explanation.
         self.assertEqual(self.find("zeppelin", use=("fts", "vec")).diagnostics["warnings"], [])
+        # A filter that leaves mail, but none with the word: only words were compared, and it says so.
+        self.folder("Sent", [mail("sent", body="Nothing of note.")])
+        self.refresh()
+        self.assertEqual(why("glacier", use=("fts", "vec"), folder="Sent"), [
+            "No message has the search word within the filters. Try wider filters.",
+            "Search by meaning is off because no embeddings are stored: `tbmail reindex --embeddings` (reindex with "
+            "embeddings=True) builds them, and the first run downloads a local model (about 250 MB); only the words "
+            "were compared."])
+
+    def test_default_search_without_usable_meaning_falls_back_to_messages_sharing_a_word(self):
+        default = ("fts", "vec")
+        # No embeddings are stored, as after setup and a plain reindex: 0.6.0 found these by any word.
+        found = self.find("zeppelin xylophone", use=default)
+        self.assertEqual(self.names(found), ["both", "zeppelin0", "zeppelin1", "zeppelin2"])
+        self.assertEqual({row["match_type"] for row in found}, {"any_term"})
+        self.assertEqual((found.diagnostics["tier"], found.diagnostics["keyword_matched"]), ("last_resort", 4))
+        self.assertEqual(found.diagnostics["warnings"], [
+            "No message has every search word, or enough of them to count as related (xylophone: in no searched "
+            "mail). Search by meaning could not help, because no embeddings are stored: `tbmail reindex --embeddings` "
+            "(reindex with embeddings=True) builds them, and the first run downloads a local model (about 250 MB). "
+            "These are the closest messages that share at least one search word."])
+        # Few, like results by meaning alone, and one per conversation counts once.
+        capped = self.find("weekly xylophone", use=default, limit=50)
+        self.assertEqual((len(capped), capped.diagnostics["keyword_matched"]), (search.MEANING_RESULTS, 7))
+        self.assertEqual(len(search.search("weekly xylophone", use=default, db_path=self.db, _return_all=True)),
+                         search.MEANING_RESULTS)
+        # Filters and phrases still hold, and a query that shares no word with the mail finds nothing.
+        for query, options in (("zeppelin xylophone", {"folder": "Sent"}), ('"weekly bulletin" zeppelin xylophone', {}),
+                               ("xylophone marimba", {}), ("zeppelin xylophone", {"match": "all"})):
+            with self.subTest(query=query, options=options):
+                self.assertEqual(self.find(query, use=default, **options), [])
+        # Explicit keyword search stays strict.
+        strict = self.find("zeppelin xylophone", use=("fts",))
+        self.assertEqual((strict, strict.diagnostics["tier"]), ([], "none"))
+        # Exact and related answers are not diluted.
+        self.assertEqual({row["match_type"] for row in self.find("weekly zeppelin", use=default)}, {"all_terms"})
+        self.assertEqual({row["match_type"] for row in self.find("avalanche hiking licence", use=default, match="any")},
+                         {"some_terms"})
+
+    def test_last_resort_also_covers_a_model_that_cannot_be_loaded_but_not_usable_embeddings(self):
+        keys = [row["stable_key"] for row in self.rows()]
+        with patch.object(search._cache, "get", return_value=(keys, np.ones((len(keys), 2), dtype=np.float32))), \
+                patch.object(search, "_embedder", side_effect=RuntimeError("model missing")):
+            found = self.find("zeppelin xylophone", use=("fts", "vec"))
+        self.assertEqual((len(found), found.diagnostics["semantic"], found.diagnostics["tier"]), (4, "unavailable", "last_resort"))
+        self.assertIn("Semantic search is unavailable", found.diagnostics["warnings"][0])
+        self.assertIn("Search by meaning could not help. These are the closest messages", found.diagnostics["warnings"][1])
+        # With embeddings that work, nothing close in meaning means nothing is returned.
+        self.vectors(both=.2, zeppelin0=.1)
+        usable = self.find("zeppelin xylophone", use=("fts", "vec"))
+        self.assertEqual((usable, usable.diagnostics["semantic"], usable.diagnostics["tier"]), ([], "used", "none"))
+
+    def test_reply_found_by_meaning_alone_is_counted_in_its_conversation(self):
+        reply = {"In-Reply-To": "<pangolin@example.test>", "References": "<pangolin@example.test>"}
+        self.folder("Threads", [mail("pangolin", subject="Pangolin", body="The pangolin census."),
+                                mail("answer", subject="Re: census", body="Counting scaly anteaters went well.", **reply)])
+        self.refresh()
+        self.vectors(answer=.9)
+        every = search.search("pangolin", use=("fts", "vec"), db_path=self.db, match="any", deduplicate_threads=False)
+        self.assertEqual(sorted(row["match_type"] for row in every), ["all_terms", "meaning"])
+        grouped = search.search("pangolin", use=("fts", "vec"), db_path=self.db, match="any", deduplicate_threads=True)
+        self.assertEqual([(row["message_id"], row["match_type"], row.get("more_in_conversation"))
+                          for row in grouped], [("<pangolin@example.test>", "all_terms", 1)])
+        self.assertEqual(grouped.diagnostics["grouping"]["folded_messages"], 1)
+        # match="auto" lists no related results beside an exact one, so none is folded into it.
+        exact = search.search("pangolin", use=("fts", "vec"), db_path=self.db, deduplicate_threads=True)
+        self.assertEqual((len(exact), exact.diagnostics["grouping"]["folded_messages"]), (1, 0))
+
+    def test_a_listing_counts_every_message_in_any_match_mode(self):
+        for match in ("auto", "all", "any"):
+            with self.subTest(match=match):
+                listed = self.find("", match=match, limit=5)
+                self.assertEqual((len(listed), listed.diagnostics["listing"], listed.diagnostics["keyword_matched"]),
+                                 (5, True, len(self.rows())))
 
     def test_message_with_exactly_half_of_the_weight_is_related(self):
         # Two pairs of equally rare words in 100 messages: one message has one word of each pair.

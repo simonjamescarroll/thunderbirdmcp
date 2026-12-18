@@ -1,5 +1,7 @@
 """Client installation tests use isolated homes and never inspect personal config."""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -45,6 +47,11 @@ class IntegrationTests(unittest.TestCase):
         old = {p: p.read_bytes() for p in [claude, codex, opencode]}
         plan = self.plan()
         self.assertNotIn("private-key", json.dumps(plan["report"]))
+        # The last note: what setup does not do, how large it is and where it goes.
+        with patch.dict(os.environ, {"FASTEMBED_CACHE_PATH": str(self.home / "models")}):
+            closing = self.plan()["report"]["notes"][-1]
+        self.assertIn("`tbmail reindex --embeddings`", closing)
+        self.assertIn(f"(about 250 MB) to {self.home / 'models'}", closing)
         self.assertFalse((self.home / ".local/bin/tbmail").exists())
         report = setup.apply_plan(plan)
         self.assertEqual(len(report["backups"]), 3)
@@ -160,6 +167,79 @@ command = "keep"
         self.assertEqual(result["status"], "skipped")
         self.assertIn("tbmail reindex", result["next"])
         self.assertFalse((self.root / "index.sqlite").exists())
+
+    def test_initial_index_reports_folders_kept_for_a_missing_mail_directory(self):
+        profile = self.root / "profile"
+        for store, name in (("ImapMail/imap.example.test", "INBOX"), ("Mail/Local Folders", "Notes")):
+            (profile / store).mkdir(parents=True)
+            (profile / store / name).write_bytes(b"From - Mon Nov 02 10:00:00 2026\nSubject: kept\nMessage-ID: <"
+                                                 + name.encode() + b"@example.test>\n\nBody\n\n")
+            (profile / store / (name + ".msf")).touch()
+        project = Path(__file__).resolve().parents[1]
+        with patch.dict(os.environ, {"TB_PROFILE": str(profile), "TB_MAIL_INDEX_DB": str(self.root / "index.sqlite")}):
+            self.assertEqual(setup.build_initial_index(Path(sys.executable), project)["messages_added"], 2)
+            (profile / "ImapMail").rename(profile / "ImapMail.away")  # unmounted when setup runs again
+            result = setup.build_initial_index(Path(sys.executable), project)
+            self.assertEqual((result["status"], result["folders_kept"], result["messages_kept"]), ("built", 1, 1))
+            self.assertIn("set TB_PROFILE", result["notice"])
+            errors = io.StringIO()
+            with patch.object(setup, "build_initial_index", return_value=result), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(errors):
+                setup.main(["--home", str(self.home), "--project", str(self.project), "--python", sys.executable,
+                            "--clients", "none", "--apply"])
+            self.assertIn("Note: 1 indexed folder(s) with 1 message(s) were not found", errors.getvalue())
+
+    def snap_profile(self):
+        root = self.home / "snap/thunderbird/common/.thunderbird"
+        (root / "abcd1234.default/ImapMail").mkdir(parents=True)
+        (root / "profiles.ini").write_text("[Profile0]\nName=default\nIsRelative=1\nPath=abcd1234.default\n")
+        return root / "abcd1234.default"
+
+    def run_setup(self, *arguments):
+        output, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            status = setup.main(["--home", str(self.home), "--project", str(self.project),
+                                 "--python", sys.executable, "--clients", "claude", *arguments])
+        return status, json.loads(output.getvalue()), errors.getvalue()
+
+    def test_setup_reports_the_profile_it_found_and_records_none_in_client_configuration(self):
+        folder = self.snap_profile()
+        status, report, errors = self.run_setup("--apply", "--no-index")
+        self.assertEqual((status, errors), (0, ""))
+        self.assertEqual(report["profile"], {"path": str(folder), "source": str(folder.parent / "profiles.ini")})
+        self.assertNotIn(str(folder.parent), (self.home / ".claude.json").read_text())
+
+    def test_setup_says_plainly_when_no_profile_is_found(self):
+        # An alternate home is searched on its own: TB_PROFILE of the calling shell is not read.
+        with patch.dict(os.environ, {"TB_PROFILE": str(self.root)}):
+            for arguments in ((), ("--apply", "--no-index")):
+                with self.subTest(arguments=arguments):
+                    status, report, errors = self.run_setup(*arguments)
+                    self.assertEqual(status, 0)
+                    for text in (report["profile"]["error"], errors):
+                        self.assertIn("No Thunderbird profile was found", text)
+                        self.assertIn(str(self.home / "snap/thunderbird/common/.thunderbird"), text)
+                        self.assertIn("Set TB_PROFILE", text)
+                    self.assertTrue(errors.startswith("Warning: "))
+        entry = json.loads((self.home / ".claude.json").read_text())["mcpServers"]["thunderbird"]
+        self.assertEqual(sorted(entry), ["args", "command", "type"])
+
+    def test_setup_notes_a_second_profile_and_a_shell_only_override(self):
+        folder = self.snap_profile()
+        (folder / "prefs.js").write_text("")  # Used since; the other copy has never been.
+        stale = self.home / ".thunderbird/old00000.default"
+        (stale / "Mail").mkdir(parents=True)
+        (stale.parent / "profiles.ini").write_text("[Profile0]\nName=default\nIsRelative=1\nPath=old00000.default\n")
+        status, report, errors = self.run_setup()
+        self.assertEqual((status, report["profile"]["path"]), (0, str(folder)))
+        for text in (report["profile"]["note"], errors):
+            self.assertIn(str(stale), text)
+            self.assertIn("TB_PROFILE", text)
+        environment = {"PATH": os.environ.get("PATH", ""), "TB_PROFILE": str(stale)}
+        with patch.dict(os.environ, environment, clear=True), patch.object(Path, "home", return_value=self.home):
+            report = setup.build_plan(project=self.project, python=Path(sys.executable), clients=["claude"])["report"]
+        self.assertEqual(report["profile"], {"path": str(stale), "source": "TB_PROFILE"})
+        self.assertTrue(any("TB_PROFILE is set in this shell" in note for note in report["notes"]))
 
     def test_installed_package_uses_running_interpreter_without_checkout_venv(self):
         with patch.object(setup, "__file__", str(self.project / "thunderbird_mcp/setup.py")):

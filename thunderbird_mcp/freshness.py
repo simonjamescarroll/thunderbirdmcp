@@ -39,7 +39,8 @@ _profiles: dict[str | None, Path] = {}
 def _profile() -> Path:
     key = os.environ.get("TB_PROFILE")
     if key not in _profiles:
-        _profiles[key] = index.find_profile()
+        # Resolved, as a refresh resolves it: the folders it compares are found under the same paths.
+        _profiles[key] = Path(os.path.realpath(index.find_profile()))
     return _profiles[key]
 
 
@@ -120,8 +121,9 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
         return {"error": "Thunderbird's local mail store is unavailable; set TB_PROFILE."}
     if not on_disk and not index.discover_folders(profile, files=False):
         # Another profile than the indexed one, most likely: "up to date" would mislead.
-        return {"error": "The Thunderbird profile in use has no mail folders, so results come from the index as it "
-                         "is. If that is not your profile, set TB_PROFILE; mail_status (`tbmail status`) shows it."}
+        return {"error": "Thunderbird's profile has no downloaded mail folders, so the index was not checked against "
+                         "it. Run `tbmail status` to see which profile is in use; set TB_PROFILE if Thunderbird uses "
+                         "another."}
     result, reason, invalid = {}, None, None
     try:
         seconds = budget_seconds()
@@ -185,6 +187,10 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
                 reason = "index_busy" if index.is_busy(exc) else "error"
                 if reason == "error":
                     result["error"] = _error(exc)
+            except index.ProfileChanged as exc:
+                # Nothing of this profile is in the index: its folders are not "changed folders",
+                # and the message already says what to do.
+                return {"error": _error(exc) if policy.current().principal is not None else str(exc)}
             except Exception as exc:
                 reason, result["error"] = "error", _error(exc)
             # Stat again: Thunderbird may have appended since the first look,
@@ -198,13 +204,21 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
             reason = "time_budget"
     conn = index.connect(read_only=True)
     try:
-        indexed_at = dict(conn.execute("SELECT folder, indexed_at FROM folders").fetchall())
+        recorded = {row["folder"]: row for row in conn.execute("SELECT folder, path, indexed_at FROM folders")}
     finally:
         conn.close()
-    indexed = max((indexed_at.get(f.name) or 0 for f in on_disk), default=0)
     newest_store = max((f.mtime for f in on_disk), default=0)
-    result = {"current": not stale and not state_stale, "last_indexed": _iso(indexed),
+    # Searched folders that are indexed and not on disk because their mail directory is
+    # not there (unmounted, say): their results cannot be called current.
+    found = {f.name for f in on_disk}
+    absent = sorted(index.store_absent(profile, (
+        name for name in recorded if name not in found and name.startswith(prefix)
+        and (not folder or folder.casefold() in name.casefold())), recorded, True))
+    indexed = max((recorded[name]["indexed_at"] or 0 for name in (*found, *absent) if name in recorded), default=0)
+    result = {"current": not stale and not state_stale and not absent, "last_indexed": _iso(indexed),
               "store_modified": _iso(newest_store), **result}
+    if absent:
+        result["absent"] = {"count": len(absent), "folders": absent[:EXAMPLES]}
     refreshed = len(stale_before - {f.name for f in stale})
     if refreshed:
         result["refreshed"] = refreshed

@@ -21,6 +21,8 @@ import math
 import os
 import re
 import sqlite3
+import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -32,6 +34,10 @@ from . import index as _index
 from . import messages as _messages
 
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+MODEL_DOWNLOAD = "about 250 MB"  # what its first use fetches; said wherever embeddings are suggested
+# The repositories fastembed downloads the two models from, which name their cache directories.
+MODEL_REPOSITORY = "qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q"
+RERANK_REPOSITORY = "jinaai/jina-reranker-v2-base-multilingual"
 EMBED_CHARS = 600  # the model truncates at 128 tokens anyway
 RRF_K = 60
 RECENCY_HALF_LIFE_DAYS = 365
@@ -104,11 +110,87 @@ def _threads() -> int:
         return 2
 
 
+# Without fastembed's listing, weights smaller than this are not a model: the smallest it offers is far larger.
+_LEAST_WEIGHTS_BYTES = 1024 * 1024
+
+
+def _model_complete(cache: Path, repository: str, *, listed_only: bool = True) -> bool:
+    """Whether ``cache`` holds every file of the model, as fastembed checks before it loads one offline.
+
+    fastembed keeps a model in models--<owner>--<name>, its files under
+    snapshots/<revision>, and lists them with their sizes in
+    files_metadata.json once a download is complete: every listed file must be
+    there at its listed size. Files without the listing are an unfinished
+    download, except (``listed_only=False``) in a cache an older fastembed
+    wrote before it kept one: there the tokenizer, the configuration and
+    weights of a plausible size count, unless a blob is still marked as being
+    downloaded.
+    """
+    directory = cache / ("models--" + repository.replace("/", "--"))
+    try:
+        listing = directory / "files_metadata.json"
+        if listing.is_file():
+            listed = json.loads(listing.read_text(encoding="utf-8"))
+            return (isinstance(listed, dict) and any(name.endswith(".onnx") for name in listed)
+                    and all((directory / name).stat().st_size == entry["size"] for name, entry in listed.items()))
+        if listed_only or any((directory / "blobs").glob("*.incomplete")):
+            return False
+        return any(all((snapshot / name).is_file() for name in ("tokenizer.json", "config.json"))
+                   and any(weights.stat().st_size >= _LEAST_WEIGHTS_BYTES for weights in snapshot.rglob("*.onnx"))
+                   for snapshot in (directory / "snapshots").iterdir())
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def _model_caches() -> tuple[Path | None, Path, Path]:
+    """The cache FASTEMBED_CACHE_PATH names (or None), the per-user one, and fastembed's own under the temp directory."""
+    override = os.environ.get("FASTEMBED_CACHE_PATH")
+    root = os.environ.get("XDG_CACHE_HOME")
+    if root and Path(root).expanduser().is_absolute():
+        cache = Path(root).expanduser()
+    elif sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        cache = (Path(local).expanduser() if local and Path(local).expanduser().is_absolute()
+                 else Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        cache = Path.home() / "Library" / "Caches"
+    else:
+        cache = Path.home() / ".cache"
+    return (Path(override).expanduser() if override else None, cache / "thunderbird-mcp" / "models",
+            Path(tempfile.gettempdir()) / "fastembed_cache")
+
+
+def model_cache_dir(repository: str = MODEL_REPOSITORY) -> Path:
+    """Where a model (the embedding model by default) is downloaded to and loaded from.
+
+    FASTEMBED_CACHE_PATH decides when set. Otherwise it is a per-user cache
+    directory: fastembed's own default is under the system temp directory, which
+    a reboot clears, and search by meaning then needs the download again. A
+    model an earlier version left there is used where it is for as long as the
+    per-user directory does not hold all of that model's files, so that nobody
+    who could search offline has to download.
+    """
+    chosen, persistent, earlier = _model_caches()
+    if chosen is not None:
+        return chosen
+    if not _model_complete(persistent, repository) and _model_complete(earlier, repository, listed_only=False):
+        return earlier
+    return persistent
+
+
+def models_cached() -> bool:
+    """Whether the embedding model is complete in the cache directory in use."""
+    chosen, persistent, earlier = _model_caches()
+    directory = model_cache_dir()
+    # Only fastembed's own temp-directory cache can be older than its listing of files.
+    return _model_complete(directory, MODEL_REPOSITORY, listed_only=directory != earlier or chosen is not None)
+
+
 def _cross_encoder():
     global _reranker
     if _reranker is None:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
-        _reranker = TextCrossEncoder(RERANK_MODEL, threads=_threads())
+        _reranker = TextCrossEncoder(RERANK_MODEL, threads=_threads(), cache_dir=str(model_cache_dir(RERANK_REPOSITORY)))
     return _reranker
 
 
@@ -118,7 +200,7 @@ def _embedder():
         with _model_lock:
             if _model is None:
                 from fastembed import TextEmbedding
-                _model = TextEmbedding(MODEL, threads=_threads())
+                _model = TextEmbedding(MODEL, threads=_threads(), cache_dir=str(model_cache_dir()))
     return _model
 
 
@@ -484,6 +566,10 @@ def _term(word: str, conn, corrections: bool) -> tuple[str, str | None]:
     return "(" + " OR ".join(alternatives) + ")", fix
 
 
+# How many of the folders a folder filter matched are named in the diagnostics.
+FOLDERS_LISTED = 20
+
+
 class SearchResults(list):
     """List-compatible results with optional health details for MCP callers."""
     def __init__(self, values=(), *, diagnostics=None):
@@ -496,13 +582,24 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
            recipient: str | None = None, since: str | None = None, until: str | None = None,
            has_attachment: bool | None = None, attachment: str | None = None,
            account_prefix: str | None = None, unread: bool | None = None, starred: bool | None = None, match: str = "auto",
-           deduplicate_threads: bool = True, _candidate_limit: int = 200,
+           deduplicate_threads: bool | None = None, _candidate_limit: int = 200,
            _return_all: bool = False) -> list[dict]:
     """Search the local index.
+
+    deduplicate_threads=True returns one result per conversation, False one per
+    message. None (the default) groups a ranked search and not a plain listing
+    (filters only, no search words): someone listing a folder expects every
+    message in it. A result that stands for more matching messages says how
+    many in ``more_in_conversation``; diagnostics["grouping"] has their sum.
+    diagnostics["folders_searched"] lists what a folder filter matched.
 
     match="auto" returns the exact tier, or the related tier when no message is
     exact; "all" returns only the exact tier; "any" returns both, exact first.
     Filters, quoted phrases and subject: terms hold in every mode.
+    When search by meaning was asked for ("vec" in ``use``) and cannot take part
+    (no embeddings stored, or the model cannot be loaded) and both tiers are
+    empty, "auto" and "any" return up to MEANING_RESULTS messages that share at
+    least one query word, as match_type "any_term" (tier "last_resort").
     diagnostics["tier"] names the tiers among the results returned, and
     diagnostics["related_withheld"] is how many more results match="any" would
     return for the same limit; "all" does not look for related messages and
@@ -638,12 +735,24 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         fixes = {word: fix for word, fix in fixes.items() if fix}
         diagnostics["spelling_corrections"] = fixes
         listing = not (required or groups or meaning)  # filters only
+        diagnostics["listing"] = listing
+        if deduplicate_threads is None:
+            deduplicate_threads = not listing
+        if folder_where:
+            # The folder filter is a substring: "INBOX" also finds another
+            # account's Inbox and every subfolder. Say what it matched. The
+            # folder records are aliased ``e`` so the filter's own terms apply.
+            matched = conn.execute("SELECT e.folder, e.count FROM folders e WHERE " + " AND ".join(folder_where)
+                                   + " ORDER BY e.folder", folder_params).fetchall()
+            diagnostics["folders_searched"] = {
+                "count": len(matched),
+                "folders": [{"folder": row[0], "messages": row[1]} for row in matched[:FOLDERS_LISTED]]}
         holders: dict[str, set] = {}   # typed word -> row ids that have it
         share: dict[int, float] = {}   # row id -> IDF weight of the query terms it has
         enough = 0.0                   # the weight a message needs to count as related
         similarity: dict[str, float] = {}  # embedding key -> cosine to the query
         close = SEMANTIC_FLOOR             # the cosine a message needs to count as related
-        matched_all = matched_enough = enough_listed = 0
+        matched_all = matched_enough = enough_listed = matched_any = 0
         vectors_cut = False
         strict = []
         members = (f"SELECT e.id FROM emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?{scope}"
@@ -696,6 +805,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             # the query. Messages with enough of the terms to be related are
             # listed even beyond the cut, so weaker matches cannot crowd them out.
             ordered = conn.execute(f"SELECT e.id, e.stable_key {source}{best_first}", [expression("OR"), *params]).fetchall()
+            matched_any = len({r[1] for r in ordered})
             passing = [r for r in ordered if share.get(r[0], 0.0) >= enough]
             matched_enough = len({r[1] for r in passing})
             enough_listed = 0
@@ -755,8 +865,11 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 _logger.warning("Semantic search failed; using keyword results", exc_info=False)
         if listing:
             # Filters only: newest first.
-            matched_all = conn.execute(
-                f"SELECT COUNT(DISTINCT e.stable_key) FROM emails e WHERE 1=1{filt}", params).fetchone()[0]
+            copies, matched_all = conn.execute(
+                f"SELECT COUNT(*), COUNT(DISTINCT e.stable_key) FROM emails e WHERE 1=1{filt}", params).fetchone()
+            matched_enough = matched_all  # A listing has no tiers: every match mode counts the same messages.
+            # Copies of one message (same Message-ID) make one result.
+            diagnostics["duplicate_copies"] = copies - matched_all
             add(conn.execute(
                 f"SELECT {cols}, NULL AS snip FROM emails e WHERE 1=1{filt} "
                 f"ORDER BY e.date_ts DESC,e.id DESC LIMIT {_candidate_limit}", params).fetchall())
@@ -803,14 +916,29 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             return _conversation(rows[k], k) if deduplicate_threads else k
         taken = {place(k) for k in ranks if kinds[k] in ("all_terms", "some_terms")}
         by_meaning = set()
+        # Matches by meaning in a conversation a keyword result stands for: not
+        # listed, but counted with that result as other folded matches are.
+        absorbed: dict[str, int] = {}
         for k in sorted((k for k in ranks if kinds[k] == "meaning"), key=cosine, reverse=True):
-            if place(k) in taken or place(k) not in by_meaning and len(by_meaning) >= MEANING_RESULTS:
+            if place(k) in taken:
+                absorbed[place(k)] = absorbed.get(place(k), 0) + 1
+                kinds[k] = None
+            elif place(k) not in by_meaning and len(by_meaning) >= MEANING_RESULTS:
                 kinds[k] = None
             else:
                 by_meaning.add(place(k))
         # Vectors past the candidate cut are farther than every listed one, so
         # they matter only while the cap has places left.
         vectors_cut = vectors_cut and grounded and len(by_meaning) < MEANING_RESULTS
+        # Search by meaning was asked for and could not take part (no embeddings stored, or no
+        # model): a question in other words than the mail's would find nothing at all, where
+        # the default mode promises words or meaning. Then, and only when nothing is exact or
+        # related, the few best messages that share a word are offered under their own label.
+        last_resort = ("vec" in use and diagnostics["semantic"] in ("not_indexed", "unavailable")
+                       and match != "all" and not any(kinds.values()))
+        if last_resort:
+            sharing = set().union(*holders.values())
+            kinds.update((k, "any_term") for k in ranks if rows[k]["id"] in sharing)
         now = time.time()
         def score(k):
             age_days = max(0.0, (now - (rows[k]["date_ts"] or 0)) / 86400)
@@ -828,40 +956,59 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 shown.sort(key=lambda k: kinds[k] != "all_terms")
             except Exception:
                 diagnostics["warnings"].append("Optional reranking is unavailable; keyword and semantic ranking retained.")
-        exact, related, seen = [], [], set()
+        exact, related, seen, folded = [], [], set(), {}
         for k in (*shown, *(k for k in order if not with_related and kinds[k] != "all_terms")):
             # One result per conversation: RT tickets and lists produce dozens of
             # messages per thread that would otherwise fill the whole page.
             sig = _conversation(rows[k], k)
             if deduplicate_threads and sig in seen:
+                if with_related or kinds[k] == "all_terms":  # It would have been listed.
+                    folded[sig] = folded.get(sig, 0) + 1
                 continue
             seen.add(sig)
             (exact if kinds[k] == "all_terms" else related).append(k)
+        if last_resort:
+            del related[MEANING_RESULTS:]
+        if with_related and deduplicate_threads:
+            for sig, more in absorbed.items():
+                folded[sig] = folded.get(sig, 0) + more
         out = exact + (related if with_related else [])
         returned = []
         for k in out if _return_all else out[:limit]:
             returned.append({**_result(rows[k]), "match_type": kinds[k]})
+            if more := folded.get(_conversation(rows[k], k)):
+                returned[-1]["more_in_conversation"] = more
             if state:
                 # Shown only by a search that had this state checked for currency.
                 returned[-1].update(unread=bool(rows[k]["unread"]), starred=bool(rows[k]["starred"]))
-        if not returned and grounded:
-            diagnostics["warnings"].extend(_why_nothing(
-                [word for word in groups if not holders[word]], len(groups), bool(quoted), bool(f.get("subject")),
-                bool(filt), match))
-        # Only where search by meaning could have added something: some message passes the filters.
-        if not returned and groups and grounded and not required and match != "all" \
-                and diagnostics["semantic"] == "not_indexed" \
-                and conn.execute(f"SELECT 1 FROM emails e WHERE 1=1{filt} LIMIT 1", params).fetchone():
+        stored = diagnostics["semantic"] != "not_indexed"
+        embeddings_hint = ("no embeddings are stored: `tbmail reindex --embeddings` (reindex with embeddings=True) "
+                           f"builds them, and the first run downloads a local model ({MODEL_DOWNLOAD})")
+        missing = [word for word in groups if not holders[word]]
+        if returned and last_resort:
             diagnostics["warnings"].append(
-                "Search by meaning is off because no embeddings are stored, so only the words were compared. "
-                "`tbmail reindex --embeddings` (reindex with embeddings=True) builds them; the first run "
-                "downloads a local model.")
+                "No message has every search word, or enough of them to count as related"
+                + (f" ({', '.join(missing)}: in no searched mail)" if missing else "")
+                + ". Search by meaning could not help"
+                + ("" if stored else f", because {embeddings_hint}")
+                + ". These are the closest messages that share at least one search word.")
+        elif not returned and grounded:
+            diagnostics["warnings"].extend(_why_nothing(
+                missing, len(groups), bool(quoted), bool(f.get("subject")), bool(filt), match))
+            # Only where search by meaning could have added something: some message passes the filters.
+            if groups and not required and match != "all" and "vec" in use and not stored \
+                    and conn.execute(f"SELECT 1 FROM emails e WHERE 1=1{filt} LIMIT 1", params).fetchone():
+                diagnostics["warnings"].append(
+                    f"Search by meaning is off because {embeddings_hint}; only the words were compared.")
         # Both describe the answer as returned, after the limit.
         diagnostics["tier"] = tier(returned)
         if match != "all":
             room = len(related) if _return_all else max(0, limit - len(exact))
             diagnostics["related_withheld"] = 0 if with_related else min(len(related), room)
-        diagnostics["keyword_matched"] = matched_enough if with_related else matched_all
+        # A short list must not read as all the matching mail there is.
+        diagnostics["grouping"] = grouping(returned, deduplicate_threads)
+        diagnostics["keyword_matched"] = (matched_any if returned and last_resort
+                                          else matched_enough if with_related else matched_all)
         diagnostics["ranked_candidates"] = len(out)
         diagnostics["candidate_coverage_limited"] = (
             matched_all > list(kinds.values()).count("all_terms")
@@ -901,11 +1048,20 @@ def _why_nothing(missing: list[str], words: int, phrases: bool, subjects: bool, 
             + scope + (f". Try {advice}." if advice else ".")]
 
 
+def grouping(results, deduplicate_threads: bool) -> dict:
+    """What the results fold: said of the results given, so that a part of them describes itself."""
+    hidden = sum(r.get("more_in_conversation", 0) for r in results)
+    return {"by": "conversation" if deduplicate_threads else "message", "folded_messages": hidden,
+            **({"note": f"{hidden} more matching message(s) belong to conversations already listed; "
+                        "deduplicate_threads=false lists every message."} if hidden else {})}
+
+
 def tier(results) -> str:
-    """The tiers among ``results``: "exact", "related", "exact+related" or "none"."""
+    """The tiers among ``results``: "exact", "related", "exact+related", "last_resort" or "none"."""
+    kinds = {r["match_type"] for r in results}
     return "+".join(name for name, part in (
-        ("exact", any(r["match_type"] == "all_terms" for r in results)),
-        ("related", any(r["match_type"] != "all_terms" for r in results))) if part) or "none"
+        ("exact", "all_terms" in kinds), ("related", kinds & {"some_terms", "meaning"}),
+        ("last_resort", "any_term" in kinds)) if part) or "none"
 
 
 def _conversation(row, key: str) -> str:

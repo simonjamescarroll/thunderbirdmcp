@@ -31,6 +31,37 @@ class CliTests(unittest.TestCase):
                          {"full": False, "embeddings": False, "folder": "example.test/INBOX"})
         self.assertEqual(reindex.call_args_list[1].kwargs, {"full": True, "embeddings": False, "folder": None})
 
+    def test_reindex_and_folders_are_readable_and_locate_skipped_messages(self):
+        args = cli.parser().parse_args(["reindex"])
+        result = {"folders_indexed": 2, "folders_unchanged": 3, "messages_added": 7, "seconds": 0.5, "folders_deferred": 1,
+                  "folders_state_refreshed": 1, "folders_removed": 1, "messages_removed": 4,
+                  "deferred_folders": ["example.test/Busy"], "folders": [
+                      {"folder": "example.test/INBOX", "indexed": 5, "in_file": 7, "skipped": {"unparseable": 1, "too_large": 1},
+                       "skipped_at": [{"reason": "unparseable", "offset": 120, "bytes": 300, "error": "IndexError"},
+                                      {"reason": "too_large", "file": "cur/big\x1b[2J", "bytes": 9}]},
+                      {"folder": "example.test/Sent", "indexed": 2, "in_file": 2}]}
+        self.assertEqual(cli.render(result, args).splitlines(), [
+            "Parsed 2 folder(s) (7 messages) in 0.5s; 3 unchanged; read/starred state re-read in 1",
+            "Removed 1 folder(s) no longer on disk (4 messages)",
+            "example.test/INBOX: 5 indexed of 7 in the file",
+            "  1 not indexed: could not be parsed",
+            "  1 not indexed: over the size limit",
+            "    unparseable at byte 120 (300 bytes, IndexError)",
+            "    too_large at cur/big\\x1b[2J (9 bytes)",
+            "example.test/Sent: 2 indexed of 2 in the file",
+            "Changed while being read, previous index kept (run tbmail reindex again): example.test/Busy"])
+        named = cli.render({**result, "folders": [], "deferred_folders": [], "profile": "/home/u/.thunderbird/a.default",
+                            "profile_note": "Another profile also has mail."}, args).splitlines()
+        self.assertEqual(named[-2:], ["Profile: /home/u/.thunderbird/a.default", "Another profile also has mail."])
+        # A background build's answer, and live folders, have no such shape and stay JSON.
+        self.assertEqual(json.loads(cli.render({"status": "started"}, args)), {"status": "started"})
+        folders = cli.parser().parse_args(["folders"])
+        self.assertEqual(json.loads(cli.render({"account_id": "a", "folders": []}, folders))["account_id"], "a")
+        listed = {"folder_count": 1, "total_messages": 3, "folders": [{"folder": "example.test/Old", "messages": 3}]}
+        self.assertEqual(cli.render(listed, folders).splitlines(),
+                         ["1 folders, 3 messages indexed", "example.test/Old: 3 indexed"])
+        self.assertEqual(json.loads(cli.render(listed, cli.parser().parse_args(["--json", "folders"]))), listed)
+
     def test_save_draft_dispatches_without_sending(self):
         with patch("thunderbird_mcp.server.save_draft_to_thunderbird", return_value={"saved": True}) as save, patch("thunderbird_mcp.server.send_draft") as send:
             self.assertTrue(cli.dispatch(cli.parser().parse_args(["save-draft", "abc"]))["saved"])
@@ -77,6 +108,39 @@ class CliTests(unittest.TestCase):
     def test_search_reports_semantic_fallback(self):
         result = {"results": [], "diagnostics": {"warnings": ["Semantic search unavailable"]}}
         self.assertIn("Semantic search unavailable", cli.render(result, cli.parser().parse_args(["search", "test"])))
+
+    def test_grouped_listing_says_what_the_limit_left_out_and_any_mode_does_not_claim_all(self):
+        args = cli.parser().parse_args(["search", "--conversations", "--limit", "2"])
+        row = {"id": 1, "date": "2026-11-05", "subject": "One", "from": "a@example.test", "folder": "INBOX"}
+        grouped = {"count": 2, "results": [row, row], "diagnostics": {
+            "listing": True, "keyword_matched": 50, "omitted_ranked_candidates": 28,
+            "grouping": {"by": "conversation", "folded_messages": 20}}}
+        self.assertEqual(cli.render(grouped, args).splitlines()[0],
+                         "2 matches · one per conversation · 20 more matching message(s) are in these conversations; "
+                         "--all-messages lists each · 28 more not shown; raise --limit")
+        # A listing of messages, cut by the limit, in any match mode.
+        args = cli.parser().parse_args(["search", "--match", "any", "--limit", "2"])
+        listed = {"count": 2, "results": [row, row], "diagnostics": {
+            "listing": True, "keyword_matched": 250, "omitted_ranked_candidates": 198, "grouping": {"by": "message"}}}
+        self.assertEqual(cli.render(listed, args).splitlines()[0],
+                         "2 matches · the newest of 250 messages; raise --limit or narrow with --since/--until")
+
+    def test_reindex_text_shows_the_last_background_build_in_words(self):
+        args = cli.parser().parse_args(["reindex"])
+        result = {"folders_indexed": 0, "messages_added": 0, "seconds": 0.0, "folders_unchanged": 3}
+        done = cli.render({**result, "last_background_build": {"messages_added": 12, "seconds": 3.4}}, args)
+        self.assertEqual(done.splitlines()[-1], "Last background build: 12 messages in 3.4s")
+        failed = cli.render({**result, "last_background_build": {"error": "No mail folders were found"}}, args)
+        self.assertEqual(failed.splitlines()[-1], "Last background build failed: No mail folders were found")
+        self.assertNotIn("{", done + failed)
+
+    def test_live_search_refuses_the_grouping_it_cannot_do(self):
+        with patch("thunderbird_mcp.server.search_live_email", return_value={"results": []}) as live:
+            with self.assertRaisesRegex(ValueError, "--conversations groups a local search; omit --live"):
+                cli.dispatch(cli.parser().parse_args(["search", "--live", "--conversations", "x"]))
+            # Live search lists every message anyway.
+            cli.dispatch(cli.parser().parse_args(["search", "--live", "--all-messages", "x"]))
+        live.assert_called_once()
 
     def test_search_shows_the_spelling_it_also_searched_for(self):
         args = cli.parser().parse_args(["search", "cooking"])
@@ -125,12 +189,45 @@ class CliTests(unittest.TestCase):
         self.assertIn("2 related results not shown; add --match any", withheld)
         self.assertNotIn("these are related", withheld)
 
+    def test_search_grouping_flags_and_default(self):
+        for flags, expected in (([], None), (["--all-messages"], False), (["--conversations"], True)):
+            with self.subTest(flags=flags), \
+                    patch("thunderbird_mcp.server.search_email", return_value={"results": []}) as search:
+                cli.dispatch(cli.parser().parse_args(["search", "report", *flags]))
+                self.assertIs(search.call_args.kwargs["deduplicate_threads"], expected)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            cli.parser().parse_args(["search", "--all-messages", "--conversations"])
+
+    def test_search_heading_says_what_the_count_leaves_out(self):
+        args = cli.parser().parse_args(["search", "report", "--limit", "20"])
+        row = {"id": 1, "subject": "Budget", "more_in_conversation": 2}
+        grouped = cli.render({"count": 1, "results": [row], "diagnostics": {
+            "listing": False, "grouping": {"by": "conversation", "folded_messages": 2},
+            "omitted_ranked_candidates": 3}}, args)
+        self.assertIn("1 matches · one per conversation · 2 more matching message(s) are in these conversations; "
+                      "--all-messages lists each · 3 more not shown; raise --limit", grouped.splitlines()[0])
+        self.assertIn("+2 more matching in this conversation", grouped)
+        listing = {"listing": True, "grouping": {"by": "message", "folded_messages": 0}}
+        whole = cli.render({"count": 45, "results": [], "diagnostics": {
+            **listing, "keyword_matched": 45, "duplicate_copies": 1, "folders_searched": {"count": 3, "folders": [
+                {"folder": "example.test/INBOX", "messages": 46}, {"folder": "Local Folders/Inbox", "messages": 5}]}}}, args)
+        self.assertEqual(whole.splitlines()[:2], [
+            "45 matches · every message, newest first · 1 further copies with the same Message-ID not listed",
+            "In 3 folder(s): example.test/INBOX (46), Local Folders/Inbox (5) and 1 more"])
+        cut = {"count": 20, "results": [], "diagnostics": {**listing, "keyword_matched": 110}}
+        self.assertIn("the newest of 110 messages; raise --limit or narrow with --since/--until", cli.render(cut, args))
+        full = cli.parser().parse_args(["search", "--limit", "100"])
+        self.assertIn("the newest of 110 messages; narrow with", cli.render({**cut, "count": 100}, full))
+        # A live result has no local diagnostics and keeps its own heading.
+        self.assertEqual(cli.render({"count": 0, "results": [], "source": "imap"}, args).splitlines()[0],
+                         "0 matches (live IMAP)")
+
     def test_search_can_list_recent_mail_without_semantics(self):
         with patch("thunderbird_mcp.server.search_email", return_value={"results": []}) as search:
             cli.dispatch(cli.parser().parse_args(["search", "--keyword", "--all-messages", "--sender", "person"]))
         self.assertEqual(search.call_args.args, ("",))
         self.assertFalse(search.call_args.kwargs["semantic"])
-        self.assertFalse(search.call_args.kwargs["deduplicate_threads"])
+        self.assertIs(search.call_args.kwargs["deduplicate_threads"], False)
         self.assertEqual(search.call_args.kwargs["sender"], "person")
 
     def test_live_search_keeps_folder_operator_and_account_selection(self):

@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from . import index, live, outgoing, policy, search
+from . import index, live, outgoing, policy, search, status
 
 TTL_SECONDS = 3600
 MAX_SNAPSHOT_RESULTS = 5000
@@ -36,7 +36,7 @@ def _db():
 def search_page(query: str = "", *, source: str = "local", limit: int = 20,
                 cursor: str | None = None, account: str | None = None,
                 scopes: list[dict] | None = None, filters: dict | None = None,
-                semantic: bool = False, deduplicate_threads: bool = True,
+                semantic: bool = False, deduplicate_threads: bool | None = None,
                 match: str = "auto", freshness: dict | None = None) -> dict:
     """One page of a search snapshot.
 
@@ -94,7 +94,11 @@ def search_page(query: str = "", *, source: str = "local", limit: int = 20,
                                    _return_all=True, match=match, **filters)
             results = list(values)[:MAX_SNAPSHOT_RESULTS]
             # The search describes every result it ranked; the snapshot may hold fewer.
-            diagnostics = {**values.diagnostics, "tier": search.tier(results)}
+            diagnostics = {**values.diagnostics, "tier": search.tier(results),
+                           "grouping": search.grouping(results, values.diagnostics["grouping"]["by"] == "conversation")}
+            # As in search_email: folders of these results that hold mail Thunderbird no longer lists.
+            if stale_mail := status.uncompacted({result["folder_path"] for result in results}):
+                diagnostics["uncompacted"] = stale_mail
             # Results found by meaning are matches no keyword count includes,
             # and keyword matches can be more than were ranked.
             known_matches = max(diagnostics["keyword_matched"] + sum(r["match_type"] == "meaning" for r in values),

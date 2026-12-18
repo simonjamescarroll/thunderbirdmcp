@@ -1,5 +1,262 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Per-folder tally of what was indexed and what was not.** Every message a
+  folder's file holds is now indexed or counted as skipped with its reason:
+  `deleted` (marked deleted by Thunderbird, in the file until the folder is
+  compacted), `unparseable` or `too_large`. `tbmail reindex` prints, for each
+  folder it parsed, `NAME: 45 indexed of 49 in the file` and the skipped
+  counts; `tbmail folders` / `list_folders` report the same record afterwards
+  (`in_file`, `skipped`, `skipped_at`), `tbmail status` totals it in
+  `index.skipped_messages` and warns when a message could not be indexed, and
+  the `reindex` tool returns `folders` and `deferred_folders` (folders that
+  changed while being read, previously only counted). The record lives in a
+  new `folder_audit` table, added in place without a schema migration; a
+  folder gets one when this version parses it in full (`tbmail reindex --full`
+  for folders that have not changed since an earlier version) (#12).
+
+- **Thunderbird's own message count next to the indexed one.** On IMAP
+  accounts Thunderbird leaves a deleted or moved message in the
+  folder's local file, unmarked, until the folder is compacted, so the index
+  holds mail the folder no longer shows (#12). It cannot tell which messages
+  those are, but Thunderbird's `folderCache.json` says how many messages each
+  folder has. `tbmail folders` / `list_folders` and `tbmail reindex` now show
+  that count beside the indexed one with the `cause` of a difference
+  (`awaiting_compaction` or `not_downloaded`), and `tbmail folders` says what
+  to do; `tbmail status` lists the largest differences in
+  `index.thunderbird_counts`, as information, not as a warning; and a search
+  (`search_email`, `search_page`) whose results come from a folder with more
+  messages than Thunderbird lists counts such folders in
+  `diagnostics.uncompacted` (one line in `tbmail search`). Counts are compared
+  only while both describe the same file. README and FAQ have a new section on
+  counts that do not match.
+  A cause is named only where the evidence settles it: for an mbox folder of
+  an account known not to mark deletions in its files, more indexed than
+  listed is `awaiting_compaction`, and fewer is `not_downloaded` only when the
+  last full parse counted fewer messages in the file than Thunderbird lists,
+  so messages this index skipped itself (unparseable, too large) are never
+  called undownloaded. A Maildir folder, a folder of an index that does not
+  record the account kind yet, and a folder whose file is gone get no cause;
+  the two numbers then stand alone. `tbmail folders`/`list_folders` also list
+  a folder none of whose messages could be indexed, with what its file holds.
+- **`index.bodies_truncated` in `tbmail status` / `mail_status`:** how many
+  messages have a body longer than the 50,000 characters that are indexed.
+
+### Changed
+
+- **Profile discovery reads every standard location and no longer takes the
+  first one.** Added: `$XDG_CONFIG_HOME/thunderbird` (Thunderbird 154 and
+  later), `~/snap/thunderbird/current/.config/thunderbird` and the Flatpak IDs
+  `org.mozilla.thunderbird` and `org.mozilla.thunderbird_esr`, beside the
+  classic, Snap and `org.mozilla.Thunderbird` Flatpak locations that were
+  already read. A profile with mail is preferred to one without, and among
+  profiles with mail in different locations the one Thunderbird wrote to most
+  recently is used, so a copy left behind by a move from the `.deb` package
+  to the Snap is not read. Within one location the choice is as before: the
+  profile with the largest mail store. `TB_PROFILE` still overrides all of
+  it. "With mail" means a mail folder that holds something, in the profile's
+  `ImapMail` or `Mail` or in an account directory prefs.js names elsewhere:
+  the empty directories Thunderbird creates at first start are not mail. The
+  choice is made from directory entries at the top of each account directory
+  (bounded, never a folder's messages or subfolders), and stores are sized
+  only when several profiles of one location have mail, once per process;
+  0.7.x walked the whole mail store on every command.
+  See [which profile is read](docs/installation.md#which-thunderbird-profile-is-read).
+- **A refresh no longer replaces the index of another profile.** The index
+  records the profile it was built from (a new `index_origin` table, added in
+  place; no mail is parsed again), and only that record decides whose index it
+  is. When the profile in use is another one, `reindex` (command and tool),
+  `thunderbird-mcp-index`, the refresh at server start and the refresh before
+  a search stop with a message that names both; searches keep reading the
+  existing index and `status` shows `index.built_from`. Set `TB_PROFILE` to
+  the first profile to keep the index, or run `tbmail reindex --full`
+  (`reindex(full=true)`) to rebuild it. This can appear once after upgrading,
+  where the wider discovery above now finds a profile used more recently than
+  the indexed one.
+  - Nothing is inferred from where mail is kept or from folder names: a
+    profile that shares an account directory with the indexed one is refused,
+    a profile on a volume that is not mounted is not replaced by another, and
+    moving an account's own directory is not a change of profile. A profile
+    folder that was moved or renamed is refused like any other directory and
+    needs `tbmail reindex --full` once. The recorded and the current folder
+    are compared as directories, so a link or another letter case of the same
+    path is the same profile.
+  - The check and the record are one transaction, and every later write of a
+    refresh confirms the owner after it holds the write lock, so two processes
+    with different profiles cannot both write and a refresh overtaken by a
+    rebuild stops.
+  - `tbmail reindex --full` for another profile discards the old profile's
+    index and records the new owner in one step before it indexes; interrupted,
+    it leaves an incomplete index of the new profile that a plain refresh
+    completes. Embeddings of the discarded mail are ignored by search and
+    removed at the next embedding run.
+  - An index from 0.7.1 or earlier, which has no record, is taken over at its
+    first refresh by the profile that reads the very files it was built from,
+    judged folder by folder: each indexed folder is, by file identity, the
+    folder that profile finds under that name, or is gone from one of that
+    profile's own mail directories, or is the empty file it would find under
+    that name, and at least one is the first.
+    An unchanged profile is taken over silently; anything else is refused,
+    including an index with messages but no folder records.
+  - A refresh settles the profile's directory once, when it starts, and reads
+    every folder from there.
+  - Not covered, and said so in the installation guide: a refresh does not
+    check again, while it runs, that the directory it started with is still
+    the same profile, and an index file copied to another machine where a
+    different profile has the recorded path is not told apart.
+- **The chosen profile is shown.** `mail_status`/`tbmail status` add
+  `profile.source` and, when another profile was passed over,
+  `profile.also_found` with a warning; `list_accounts`, `reindex` and the
+  setup report add `profile`. When the profile read is not the one
+  Thunderbird opens by default (`[Install…] Default=`, else `Default=1`),
+  status adds `profile.thunderbird_default` and a warning, and
+  `list_accounts`, `reindex` and setup say so in `profile_note` (`note` in
+  the setup report). Remote principals still receive no paths.
+  Setup notes when `TB_PROFILE` is set only in the calling shell.
+- **`tbmail reindex` and `tbmail folders` print a summary, not JSON.** As with
+  every command, `--json` gives the structured result; scripts that read the
+  output of these two without `--json` need to add it.
+- **A folder listing shows every message.** A search without search words
+  (filters only, such as `tbmail search --folder INBOX`) returned one result per
+  conversation, like a ranked search, and said nothing about it: a folder of 45
+  messages in 35 conversations listed as "35 matches" (#12). It now returns one
+  result per message. `deduplicate_threads` (`search_email`, `search_page`)
+  defaults to "conversations for a search with words, messages for a listing";
+  `true`/`false` and `tbmail search --conversations`/`--all-messages` force
+  either.
+- **The embedding model is kept where a reboot does not delete it.** fastembed
+  caches models under the system temp directory by default, so search by
+  meaning could need its download again after every reboot. The models now go
+  to a per-user cache directory (`$XDG_CACHE_HOME/thunderbird-mcp/models` or
+  `~/.cache/thunderbird-mcp/models`; `~/Library/Caches` on macOS,
+  `%LOCALAPPDATA%` on Windows); `FASTEMBED_CACHE_PATH` still decides when set.
+  Nobody who could search offline has to download: each model is taken from
+  the per-user directory only when all of its files are there (as fastembed
+  lists them in `files_metadata.json`), and otherwise from the temp directory
+  when that holds them all; an empty, partial or unrelated entry does not
+  count, and in the per-user directory files without that listing are an
+  unfinished download. `tbmail status` shows
+  `search.model_cache` and `search.model_cached`, and `thunderbird-mcp-setup`
+  ends with the note that search by meaning needs `tbmail reindex
+  --embeddings`, the size of that download (about 250 MB) and where it goes.
+- The `search_email` tool description stays short for clients with small local
+  models: 1,660 characters with everything this release adds to it (grouping,
+  the last-resort tier, uncompacted folders), against 1,328 in 0.7.1 and 1,693
+  in 0.7.0. `diagnostics.folders_searched` is left to the README. No tool,
+  argument or default changed.
+
+### Fixed
+
+- **A missing or empty Thunderbird profile is no longer silent** (#13).
+  `tbmail reindex` built an empty index and reported 0 messages, and
+  `tbmail accounts` listed a blank `environment` account, when the profile in
+  use held no mail: typically an unused `~/.thunderbird` beside the profile of
+  a Snap installation, which was read first. Now `reindex` and
+  `thunderbird-mcp-index` fail with "No mail folders were found in the
+  Thunderbird profile …", `accounts` fails when there is neither a profile
+  account nor a `TB_*` one, and local search reports an empty profile in
+  `freshness`. When no profile is found at all, `accounts`, `reindex`,
+  `status` and the MCP tools list every place that was searched and how to
+  set `TB_PROFILE`; `thunderbird-mcp-setup` prints the same as a warning
+  after its report and still installs the commands and client entries. An
+  unreadable `profiles.ini` no longer stops the search of other locations and
+  is named in the result.
+- **One malformed message no longer stops indexing.** Python's email parser
+  raises on some malformed `Content-Type` and `Content-Disposition` headers.
+  `tbmail reindex` then ended with `Error: string index out of range`, and that
+  folder and every folder after it stayed unindexed on every later run. Such a
+  message is now skipped, counted as `unparseable` and located by byte offset
+  (file name in a Maildir) and error type, and the rest is indexed. A Maildir
+  message over 100 MiB, which stopped the refresh the same way, is skipped and
+  reported as `too_large` (#12).
+  Only what the email parser raises on malformed input skips a message. An
+  I/O error, exhausted memory or a defect stops the folder and leaves it as it
+  was indexed, so it is read again when the cause is gone. Attachments that
+  cannot be read do not cost the message: it is indexed without attachment
+  text, with an attachment entry of status `error` that `mail_status` counts.
+  Skipped messages count against the time a search may spend refreshing.
+- **Search says what its count leaves out.** A result that stands for further
+  matching messages of its conversation has `more_in_conversation`, and
+  `diagnostics.grouping` has the sum and how to list them all. With a folder
+  filter, `diagnostics.folders_searched` names the folders the filter matched
+  (it is a substring, so `INBOX` also takes in other accounts' inboxes and
+  subfolders), and a listing counts copies with the same Message-ID in
+  `diagnostics.duplicate_copies`. `tbmail search` prints all of it in its first
+  lines, and says when a listing shows only the newest of more messages (#12).
+  A reply found by meaning alone in a conversation that a keyword result
+  stands for is counted there too, a listing reports its number of messages
+  in every `match` mode, and a `search_page` snapshot's grouping counts
+  describe the results the snapshot holds, not ones it cut off.
+- **A default search finds mail again when search by meaning cannot take
+  part.** The default mode searches by words and meaning, but setup and a plain
+  `tbmail reindex` store no embeddings, and since 0.7.0 one word that occurs in
+  no mail outweighs the rest of a short query: `dentist appointment` returned
+  nothing where 0.6.0 listed the dentist's message, also when the embedding
+  model could not be loaded ("keyword results are shown", and none were). When
+  search by meaning was asked for and no embeddings are stored or the model
+  cannot be loaded, and no message is exact or related, the search now returns
+  the messages that share at least one search word as a last resort: at most
+  5, ranked like the any-word list, with `match_type: any_term`,
+  `diagnostics.tier: last_resort` and a warning that says so, names the words
+  found nowhere and gives the embeddings command. A query none of whose words
+  occur in the mail still returns nothing. Keyword search (`semantic=False`,
+  `--keyword`), `match="all"`, and a default search with usable embeddings are
+  as strict as before; `search_page(semantic=true)` follows the same rule and
+  reports such a snapshot as incomplete when more messages share a word.
+- **One rule for what a refresh may remove.** 0.7.1 keeps the mail of a folder
+  whose mail store is absent, and this release refuses to refresh an index
+  built from another profile (above). Together: a refresh at server start,
+  before a search or by `tbmail reindex` stops when the index belongs to
+  another profile, and within its own profile drops a folder that is not on
+  disk only if the mail store that held it is there to say so. It keeps the
+  rows, and reports `folders_kept`, `messages_kept` and a `notice`, when the
+  folder was indexed from a mail directory of the profile that is missing now,
+  or from a mail directory (`Mail`, `ImapMail`, or an account's own) that is
+  there but holds nothing at all
+  (the mount point of a volume that is not mounted), also when that directory
+  is itself the folder, as a Maildir account directory can be. Only `tbmail reindex
+  --full` makes the index match the profile in use whatever it held; in 0.7.1
+  it kept such folders too. A search under a profile without mail folders, or
+  under another profile than the indexed one, reports that as its one
+  freshness message instead of "up to date" or a list of "changed folders".
+- `tbmail search --conversations` without search words did not say how many
+  conversations the limit left out; `tbmail reindex` printed the last
+  background build as a raw dictionary; and `tbmail search --live
+  --conversations` ignored the flag, where it now says that grouping applies
+  to a local search.
+- A `profiles.ini` with a repeated key or section, which Thunderbird accepts,
+  was rejected as unreadable, and an `[Install…]` section without a default
+  was ignored when another named one, so that profile was reported as
+  Thunderbird's default although the installations disagree.
+- A `folderCache.json` nested deeper than the JSON parser takes (a few
+  hundred kilobytes of brackets are enough) raised through `search_email`,
+  `mail_status` and `list_folders`. The file is optional: it is now ignored on
+  any such error, as it already was when unreadable, oversized or not JSON.
+- A remote principal (HTTP transport) could read directories of the server in
+  the error of a failed background build, through `search_email` on an index
+  that was never built and through `reindex` (`previous_error`,
+  `last_background_build`), and in a refresh that failed on a file. Those
+  callers now get a message without paths; a local caller reads the error in
+  full.
+- `thunderbird-mcp-setup --apply` reports what its index build kept
+  (`folders_kept`, `messages_kept` and the notice) and repeats the notice
+  after the JSON report, as it does for a profile problem.
+- A search no longer reports "up to date" for indexed folders whose mail
+  directory is missing while another store of the profile has folders: the
+  `freshness` block lists them under `absent`, is not `current`, and `tbmail
+  search` says that they are searched as last indexed.
+- The refresh the MCP server runs at its first start after an upgrade was
+  announced to a search as "The search index is still being built … results
+  may be incomplete". For an index that is already complete the notice now
+  says it is being refreshed and that results come from the index as it was.
+- A live search or a send without a stored password named "its scoped
+  environment variable or system keyring". The error now gives the commands:
+  `tbmail password-set --account ID --protocol imap`, and on Linux `tbmail
+  password-import --from-thunderbird` for the password Thunderbird saved.
+
 ## 0.7.1 — 2026-12-18
 
 Fixes for upgrading from 0.6.0. Most important: starting the MCP server or refreshing

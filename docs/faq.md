@@ -118,6 +118,31 @@ reindexing and folder changes. IMAP references contain account, endpoint,
 folder, UIDVALIDITY and UID; search again after a move or folder replacement.
 References are identifiers, not public links or permission to access mail.
 
+## Why does a folder list more or fewer messages than Thunderbird shows?
+
+Run `tbmail folders`: for each folder it prints what was indexed, what the
+folder's file holds, and Thunderbird's own count, and explains a difference.
+
+- **More messages**, on an IMAP account: mail you deleted or moved
+  in Thunderbird stays in the folder's local file until the folder is
+  compacted, and the index reads that file. Compact the folder in Thunderbird
+  (right-click > Compact), then run `tbmail reindex`. A search also says when
+  its results come from such a folder. The index cannot tell which messages
+  are the deleted ones; the optional add-on's `bridge_search` asks Thunderbird
+  itself and returns only what the folder shows.
+- **Fewer messages**: Thunderbird has not downloaded them for offline use, so
+  they are not in the file. Use `tbmail search --live`.
+- **Fewer rows than messages in a search**: a search with words returns one
+  result per conversation and says how many messages that folds; add
+  `--all-messages` (`deduplicate_threads=false`). A listing without search
+  words, such as `tbmail search --folder INBOX`, shows every message.
+- **Messages from another folder**: the folder filter is a substring, so
+  `INBOX` also matches another account's Inbox and subfolders. The search
+  prints the folders it matched; use the full name from `tbmail folders`.
+- **A message is missing**: `tbmail reindex` and `tbmail folders` count every
+  message that was not indexed, with the reason, and locate one that could not
+  be parsed.
+
 ## Does local indexing support Thunderbird Maildir storage?
 
 Yes. It reads downloaded mbox and Maildir mail beneath the selected profile's

@@ -11,7 +11,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import index, search
+from thunderbird_mcp import index, search, status
 
 
 def mail(mid="one", subject="Project update", body="A synthetic project message.", **headers):
@@ -53,7 +53,8 @@ class MailFixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        # Resolved, as the index records a profile: macOS temp directories are symlinked.
+        self.root = Path(self.temporary.name).resolve()
         self.profile = self.root / "profile"
         self.account = self.profile / "ImapMail" / "example.test"
         self.account.mkdir(parents=True)
@@ -228,8 +229,8 @@ class IndexTests(MailFixture):
         self.refresh()
         original = self.rows()
         parser = index._iter_messages
-        def changing(source):
-            yield from parser(source)
+        def changing(source, **options):
+            yield from parser(source, **options)
             with path.open("ab") as stream:
                 stream.write(b"\n")
         with patch.object(index, "_iter_messages", side_effect=changing):
@@ -240,6 +241,140 @@ class IndexTests(MailFixture):
         self.folder("INBOX", [mail("one"), mail("two", **{"X-Mozilla-Status": "0008"})])
         self.refresh()
         self.assertEqual(len(self.rows()), 1)
+
+    def audits(self):
+        conn = index.connect(self.db, read_only=True)
+        try:
+            return status.folder_audits(conn)
+        finally:
+            conn.close()
+
+    def break_parsing_of(self, subject):
+        """Make the email parser fail on one message, as it does on some malformed headers."""
+        real = index.parse_message
+
+        def parse(message, **options):
+            if message["subject"] == subject:
+                raise IndexError("string index out of range: " + subject)
+            return real(message, **options)
+        return patch.object(index, "parse_message", side_effect=parse)
+
+    def test_each_parsed_folder_reports_what_its_file_holds_and_what_was_skipped(self):
+        self.folder("INBOX", [mail("one"), mail("two", **{"X-Mozilla-Status": "0008"}),
+                              mail("three", **{"X-Mozilla-Status": "0009"})])
+        self.folder("Sent", [mail("four")])
+        stats = self.refresh()
+        inbox = stats.audits["example.test/INBOX"]
+        self.assertEqual((inbox.found, inbox.skipped, inbox.examples), (3, {"deleted": 2}, []))
+        self.assertEqual(self.audits(), {"example.test/INBOX": {"in_file": 3, "skipped": {"deleted": 2}},
+                                         "example.test/Sent": {"in_file": 1}})
+        # An unchanged folder is not parsed again and keeps its record.
+        self.assertEqual(self.refresh().audits, {})
+        self.assertEqual(len(self.audits()), 2)
+
+    def test_a_message_the_parser_fails_on_is_skipped_and_located_without_stopping_the_refresh(self):
+        path = self.folder("INBOX", [mail("one"), mail("bad", subject="Broken"), mail("three")])
+        self.folder("Sent", [mail("four")])
+        with self.break_parsing_of("Broken"):
+            stats = self.refresh()
+        # The folder's other messages and the folders after it are indexed.
+        self.assertEqual(sorted(row["message_id"] for row in self.rows()),
+                         ["<four@example.test>", "<one@example.test>", "<three@example.test>"])
+        audit = stats.audits["example.test/INBOX"]
+        self.assertEqual((audit.found, audit.skipped), (3, {"unparseable": 1}))
+        [where] = audit.examples
+        # Located by position and error type only: an error's text can quote the message.
+        self.assertEqual(set(where), {"reason", "offset", "bytes", "error"})
+        self.assertEqual((where["reason"], where["error"]), ("unparseable", "IndexError"))
+        data = path.read_bytes()
+        self.assertIn(b"Subject: Broken", data[where["offset"]:where["offset"] + where["bytes"]])
+        self.assertNotIn(b"Subject: Project update", data[where["offset"]:where["offset"] + where["bytes"]])
+
+    def test_attachments_that_cannot_be_read_do_not_cost_the_message(self):
+        from thunderbird_mcp import attachments, status
+        message = mail("report", subject="Report", body="Quarterly numbers")
+        message.add_attachment(b"figures", maintype="text", subtype="plain", filename="figures.txt")
+        self.folder("INBOX", [message])
+        # At search time attachments are not extracted, so the message is indexed without them.
+        with patch.object(attachments, "extract_message", side_effect=TypeError("a defect, or a part it cannot describe")):
+            self.refresh(deadline=time.monotonic() + 30)
+            before = self.rows()
+            # The full refresh that follows extracts, and fails: the message stays, marked.
+            stats = self.refresh(full=True)
+        [row] = self.rows()
+        self.assertEqual((row["id"], row["subject"], row["attachment_count"]), (before[0]["id"], "Report", 1))
+        self.assertEqual(stats.audits["example.test/INBOX"].skipped, {})
+        self.assertEqual([entry["status"] for entry in json.loads(row["attachments_json"])], ["error"])
+        with patch.dict(os.environ, {"TB_MAIL_INDEX_DB": str(self.db), "TB_PROFILE": str(self.profile)}):
+            self.assertEqual(status.mail_status()["attachments"]["extraction_statuses"], {"error": 1})
+        # Extraction works again: the next full parse reads the attachment.
+        self.refresh(full=True)
+        self.assertIn("figures", self.rows()[0]["attachment_text"])
+
+    def test_only_what_the_parser_raises_skips_a_message(self):
+        self.folder("INBOX", [mail("one"), mail("two")])
+        self.refresh()
+        before = self.rows()
+        Path(self.account / "INBOX").touch()
+        # Out of memory, a failing disk, a defect: not a property of the message. The folder stops as it was.
+        for error in (MemoryError(), OSError("disk trouble"), RuntimeError("defect"), AssertionError("defect")):
+            with self.subTest(error=type(error).__name__):
+                self.folder("INBOX", [mail("one"), mail("two"), mail("three")])
+                with patch.object(index, "parse_message", side_effect=error), self.assertRaises(type(error)):
+                    self.refresh()
+                self.assertEqual(self.rows(), before)
+        self.assertEqual(self.refresh().messages_added, 3)
+
+    def test_skipped_messages_count_against_the_time_a_search_may_spend(self):
+        self.folder("INBOX", [mail("one")])
+        self.refresh()
+        before = self.rows()
+        self.folder("INBOX", [mail(f"bad{n}", subject="Broken") for n in range(3)])
+        clock = FakeClock()
+        real = index.parse_message
+
+        def slow(message, **options):  # each failing message takes two seconds to fail
+            clock.advance(2)
+            return real(message, **options)
+        with patch.object(time, "monotonic", clock), self.break_parsing_of("Broken"), \
+                patch.object(index, "parse_message", side_effect=slow) as parsed:
+            stats = self.refresh(deadline=clock() + 3)
+        self.assertEqual(parsed.call_count, 2)  # the third is not started after the budget is spent
+        self.assertEqual(stats.unrefreshed, ["example.test/INBOX"])
+        self.assertEqual(self.rows(), before)  # and nothing was committed
+
+    def test_only_the_first_skipped_messages_are_located_and_all_are_counted(self):
+        self.folder("INBOX", [mail(f"bad{n}", subject="Broken") for n in range(4)])
+        with self.break_parsing_of("Broken"), patch.object(index, "SKIP_EXAMPLES", 2):
+            audit = self.refresh().audits["example.test/INBOX"]
+        self.assertEqual((audit.skipped, len(audit.examples)), ({"unparseable": 4}, 2))
+
+    def test_a_file_that_cannot_be_read_still_stops_the_refresh(self):
+        self.folder("INBOX", [mail("one")])
+        with patch.object(index, "parse_message", side_effect=OSError("disk trouble")), self.assertRaises(OSError):
+            self.refresh()
+
+    def test_parse_record_follows_its_folder(self):
+        inbox = self.folder("INBOX", [mail("one")])
+        sent = self.folder("Sent", [mail("two")])
+        self.refresh()
+        # A writer that does not know the record (an older version) re-parses
+        # the folder: the record no longer belongs to the folder's row.
+        conn = index.connect(self.db)
+        try:
+            conn.execute("UPDATE folders SET size=size+1 WHERE folder='example.test/INBOX'")
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(list(self.audits()), ["example.test/Sent"])
+        sent.unlink()
+        self.refresh()
+        conn = index.connect(self.db, read_only=True)
+        try:
+            self.assertEqual([row[0] for row in conn.execute("SELECT folder FROM folder_audit")], ["example.test/INBOX"])
+        finally:
+            conn.close()
+        self.assertEqual(self.audits(), {"example.test/INBOX": {"in_file": 1}})
 
     def test_missing_message_id_fallback_distinguishes_bodies(self):
         self.folder("INBOX", [mail(None, body="first"), mail(None, body="second")])
@@ -282,9 +417,9 @@ class FolderScopedReindexTests(MailFixture):
         parsed = []
         original = index._iter_messages
 
-        def recording(path):
+        def recording(path, **options):
             parsed.append(path)
-            return original(path)
+            return original(path, **options)
 
         with patch.object(index, "_iter_messages", side_effect=recording):
             stats = self.refresh(folder="example.test/INBOX")
@@ -418,18 +553,33 @@ class AbsentStoreTests(MailFixture):
         other = self.root / "stub.default"
         other.mkdir()
         before = self.rows()
-        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=other, full=True)), (0, 0, 3, 4))
+        with self.assertRaisesRegex(index.ProfileChanged, f"TB_PROFILE={self.profile}"):
+            index.reindex(db_path=self.db, profile=other)
+        # The indexed profile is not on disk either (unmounted, say): still not the empty profile's index.
+        away = self.root / "profile.away"
+        self.profile.rename(away)
+        with self.assertRaisesRegex(index.ProfileChanged, "not on disk now"):
+            index.reindex(db_path=self.db, profile=other)
         self.assertEqual(self.rows(), before)
+        away.rename(self.profile)
         # The right profile again: nothing to re-parse, nothing lost.
         stats = self.refresh()
         self.assertEqual((stats.folders_indexed, stats.messages_added, *self.outcome(stats)), (0, 0, 0, 0, 0, 0))
+        # Not even a full rebuild trades the index for a profile without mail.
+        with self.assertRaisesRegex(FileNotFoundError, "No mail folders were found"):
+            index.reindex(db_path=self.db, profile=other, full=True)
+        self.assertEqual(self.rows(), before)
 
-    def test_another_profile_with_mail_replaces_the_index(self):
+    def test_another_profile_with_mail_replaces_the_index_only_in_a_full_rebuild(self):
         other = self.root / "other.default"
         self.account = other / "ImapMail" / "elsewhere.test"
         self.account.mkdir(parents=True)
         self.folder("INBOX", [mail("new", "Other profile")])
-        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=other)), (3, 4, 0, 0))
+        before = self.rows()
+        with self.assertRaises(index.ProfileChanged):
+            index.reindex(db_path=self.db, profile=other)
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=other, full=True)), (3, 4, 0, 0))
         self.assertEqual(self.folders(), ["elsewhere.test/INBOX"])
 
     def test_missing_mail_directory_keeps_its_folders_and_a_deleted_folder_still_goes(self):
@@ -437,6 +587,7 @@ class AbsentStoreTests(MailFixture):
         (self.profile / "ImapMail").rename(away)  # unmounted, or moved for a moment
         self.assertEqual(self.outcome(self.refresh()), (0, 0, 2, 3))
         self.assertEqual(len(self.rows()), 4)
+        self.assertEqual(self.outcome(self.refresh(folder="Local Folders/Notes")), (0, 0, 2, 3))  # a scoped run too
         away.rename(self.profile / "ImapMail")
         self.assertEqual(self.outcome(self.refresh()), (0, 0, 0, 0))
         # Thunderbird deleted the folder: its file is gone, its mail directory is not.
@@ -451,9 +602,18 @@ class AbsentStoreTests(MailFixture):
         self.imap.rename(away)
         self.assertEqual(self.outcome(self.refresh()), (0, 0, 2, 3))
         # The account was removed from Thunderbird, mail included: nothing names its directory any more.
+        # With another account's directory beside it, ImapMail is plainly there and the folders go.
         prefs.write_text("")
+        (self.profile / "ImapMail" / "other.test").mkdir()
         self.assertEqual(self.outcome(self.refresh()), (2, 3, 0, 0))
         self.assertEqual(self.folders(), ["Local Folders/Notes"])
+
+    def test_removing_the_only_account_of_a_store_leaves_what_an_unmounted_volume_leaves(self):
+        # ImapMail is there with nothing in it: the last account removed with its mail, or a mount
+        # point. The index cannot tell, so it keeps the folders and says how to drop them.
+        self.imap.rename(self.profile / "example.test.away")
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 2, 3))
+        self.assertEqual(self.outcome(self.refresh(full=True)), (2, 3, 0, 0))
 
     def test_moved_profile_with_a_stale_absolute_directory_still_drops_a_deleted_folder(self):
         # prefs.js names the account's directory twice; after a move only the relative entry is right.
@@ -462,9 +622,12 @@ class AbsentStoreTests(MailFixture):
             f'user_pref("mail.server.server1.directory", "{self.profile}/ImapMail/example.test");\n')
         moved = self.root / "moved"
         self.profile.rename(moved)
+        with self.assertRaises(index.ProfileChanged):  # a moved profile is another directory
+            index.reindex(db_path=self.db, profile=moved)
+        index.reindex(db_path=self.db, profile=moved, full=True)
+        # The old place in prefs.js is absent for good: it must not hold a deleted folder's rows back.
         (moved / "ImapMail" / "example.test" / "Archive").unlink()
-        stats = index.reindex(db_path=self.db, profile=moved)
-        self.assertEqual(self.outcome(stats), (1, 1, 0, 0))
+        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=moved)), (1, 1, 0, 0))
         self.assertEqual(self.folders(), ["Local Folders/Notes", "example.test/INBOX"])
 
     def test_mail_directory_that_cannot_be_looked_at_counts_as_absent_and_raises_nothing(self):
@@ -480,6 +643,70 @@ class AbsentStoreTests(MailFixture):
         with patch.object(Path, "is_dir", is_dir):
             self.assertEqual(self.outcome(self.refresh()), (1, 1, 0, 0))
         self.assertFalse(index.build_incomplete(self.db))
+
+    def test_account_directory_that_is_an_empty_mount_point_keeps_its_folders(self):
+        # An account with its own directory on another volume (Server Settings > Local Directory).
+        mount = self.root / "volume" / "acct"
+        self.account = mount
+        mount.mkdir(parents=True)
+        self.folder("INBOX", [mail("ext", "On the other volume")])
+        (mount / "msgFilterRules.dat").touch()
+        prefs = self.profile / "prefs.js"
+        prefs.write_text(f'user_pref("mail.server.server5.directory", "{mount}");\n')
+        self.assertEqual(self.refresh().messages_added, 1)
+        # Unmounted: the directory is still there, with nothing in it.
+        away = self.root / "volume" / "acct.away"
+        mount.rename(away)
+        mount.mkdir()
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 1, 1))
+        mount.rmdir()
+        away.rename(mount)
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 0, 0))
+        # The folder deleted in Thunderbird while the volume is mounted goes as before.
+        (mount / "INBOX").unlink()
+        self.assertEqual(self.outcome(self.refresh()), (1, 1, 0, 0))
+
+    def test_folder_that_is_the_unavailable_directory_itself_is_kept(self):
+        # An account directory outside the profile can itself be the folder: a Maildir with no folder above it.
+        volume = self.root / "volume"
+        direct, inner, boxes = volume / "direct", volume / "nested", volume / "boxes"
+        for folder in (direct, inner / "INBOX"):
+            for part in ("cur", "new", "tmp"):
+                (folder / part).mkdir(parents=True)
+            (folder / "cur" / "1.M1.host:2,S").write_bytes(mail(folder.parent.name + folder.name).as_bytes())
+        self.account = boxes
+        boxes.mkdir()
+        self.folder("INBOX", [mail("boxed", "In an mbox on the volume")])
+        (self.profile / "prefs.js").write_text("".join(
+            f'user_pref("mail.server.server{number}.directory", "{directory}");\n'
+            for number, directory in enumerate((direct, inner, boxes), 5)))
+        self.assertEqual(self.refresh().messages_added, 3)
+        external = sorted(name for name in self.folders() if not name.startswith(("example.test", "Local Folders")))
+        self.assertEqual(external, ["boxes/INBOX", "direct", "nested/INBOX"])
+        before = self.rows()
+        away = self.root / "volume.away"
+        volume.rename(away)  # not mounted
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 3, 3))
+        self.assertEqual(self.rows(), before)
+        # Mounted elsewhere, its mount points left empty: the same.
+        for directory in (direct, inner, boxes):
+            directory.mkdir(parents=True)
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 3, 3))
+        self.assertEqual(self.rows(), before)
+
+    def test_profiles_own_mail_root_that_is_an_empty_mount_point_keeps_its_folders(self):
+        # Mail is a volume of its own; its account directory there is named by no preference.
+        self.account = self.profile / "Mail" / "old"
+        self.account.mkdir()
+        self.folder("INBOX", [mail("old", "On the Mail volume")])
+        self.refresh()
+        mail_root, away = self.profile / "Mail", self.profile / "Mail.away"
+        mail_root.rename(away)
+        mail_root.mkdir()  # the mount point, with the volume not mounted
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 2, 2))
+        mail_root.rmdir()
+        away.rename(mail_root)
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 0, 0))
 
     def test_emptied_profile_drops_its_own_folders(self):
         # Every folder of this very profile is gone while its mail directories remain.

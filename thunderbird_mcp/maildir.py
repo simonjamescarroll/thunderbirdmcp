@@ -159,17 +159,21 @@ def read_entry(folder: Path, entry: Entry, *, head: int | None = None) -> bytes:
         raise SnapshotChanged("Maildir message moved while reading") from exc
 
 
-def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state: bool = True):
+def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state: bool = True, audit=None,
+                  deadline: float | None = None):
     """Reuse unchanged parsed rows; only new/changed files run MIME extraction.
 
     ``fill_state`` also reads the first bytes of an unchanged file whose row has
-    no read/starred state yet.
+    no read/starred state yet. Every message file is counted in ``audit`` (an
+    index.FolderAudit), and one that is not yielded is recorded there.
     """
     from . import index
+    audit = index.FolderAudit() if audit is None else audit
     previous = {row["relative"]: row for row in conn.execute(
         "SELECT * FROM maildir_entries WHERE folder=?", (folder.name,))}
     fields = tuple(index.ParsedMessage.__dataclass_fields__)
     for entry in folder.entries:
+        audit.found += 1
         old = previous.get(entry.relative)
         cached = None
         if old is not None and old["signature"] == entry.signature and not full:
@@ -181,16 +185,30 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state
                 state = index.message_state(read_entry(folder.path, entry, head=index.STATUS_WINDOW))
                 parsed.unread, parsed.starred = state["unread"], state["starred"]
         else:
-            raw = read_entry(folder.path, entry)
-            message = email.message_from_bytes(raw, policy=email.policy.default)
-            try:
-                expunged = int(index._header(message, "x-mozilla-status") or "0", 16) & 0x0008
-            except ValueError:
-                expunged = False
-            if expunged:
+            if entry.size > MAX_MESSAGE_BYTES:
+                # Not read at all: one oversized file must not stop the refresh.
+                audit.skip("too_large", file=entry.relative, bytes=entry.size)
+                index._in_time(deadline)
                 continue
-            parsed = index.parse_message(message, source_length=len(raw),
-                                         **(index.message_state(raw) if folder.keeps_state else {}))
+            raw = read_entry(folder.path, entry)
+            try:
+                message = email.message_from_bytes(raw, policy=email.policy.default)
+                try:
+                    expunged = int(index._header(message, "x-mozilla-status") or "0", 16) & 0x0008
+                except ValueError:
+                    expunged = False
+                if expunged:
+                    audit.skip("deleted")
+                    index._in_time(deadline)
+                    continue
+                parsed = index.parse_message(message, source_length=len(raw),
+                                             **(index.message_state(raw) if folder.keeps_state else {}))
+            except index.PARSER_ERRORS as error:
+                # As for an mbox: the parser raises on some malformed headers,
+                # and nothing else is taken for a property of the message.
+                audit.skip("unparseable", file=entry.relative, bytes=entry.size, error=type(error).__name__)
+                index._in_time(deadline)
+                continue
         parsed._maildir_entry = entry
         parsed._maildir_previous_id = old["email_id"] if old is not None else None
         yield parsed

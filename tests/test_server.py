@@ -174,6 +174,46 @@ class BackgroundIndexTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     server.reindex(folder="mail.example.test/Missing")
 
+    def test_reindex_folders_and_status_report_what_each_file_holds(self):
+        from thunderbird_mcp import cli, server
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "profile" / "Mail" / "Local Folders"
+            folder.mkdir(parents=True)
+            box = mailbox.mbox(folder / "Inbox")
+            for name, status in (("kept", "0001"), ("gone", "0009")):
+                message = EmailMessage()
+                message["X-Mozilla-Status"] = status
+                message["Subject"], message["Message-ID"] = name, f"<{name}@example.test>"
+                message.set_content("Quokka")
+                box.add(message)
+            box.close()
+            (folder / "Inbox.msf").touch()
+            env = {key: value for key, value in os.environ.items() if not key.startswith("TB_")}
+            env.update(TB_PROFILE=str(root / "profile"), TB_MAIL_INDEX_DB=str(root / "index.sqlite"))
+            # In the foreground, as tbmail runs it: the result then describes the folders parsed.
+            with patch.dict(os.environ, env, clear=True), patch.dict(server._build, clear=True), \
+                    patch.object(server, "_background_builds", False):
+                expected = {"folder": "Local Folders/Inbox", "in_file": 2, "skipped": {"deleted": 1}}
+                built = server.reindex()
+                self.assertEqual(built["folders"], [{**expected, "indexed": 1}])
+                # Status says where search by meaning keeps its model; nothing is downloaded to say so.
+                with patch.dict(os.environ, {"FASTEMBED_CACHE_PATH": str(root / "models")}):
+                    shown = server.mail_status()["search"]
+                self.assertEqual((shown["model_cache"], shown["model_cached"]), (str(root / "models"), False))
+                listed = server.list_folders()["folders"]
+                self.assertEqual([{key: row[key] for key in (*expected, "messages")} for row in listed],
+                                 [{**expected, "messages": 1}])
+                self.assertEqual(server.mail_status()["index"]["skipped_messages"], {"folders_checked": 1, "deleted": 1})
+                self.assertNotIn("folders", server.reindex())  # Nothing changed, nothing parsed.
+                shown = cli.render(built, cli.parser().parse_args(["reindex"])).splitlines()
+                self.assertEqual(shown[1:3], [
+                    "Local Folders/Inbox: 1 indexed of 2 in the file",
+                    "  1 not indexed: deleted in Thunderbird, in the file until the folder is compacted"])
+                self.assertTrue(shown[0].startswith("Parsed 1 folder(s) (1 messages) in "))
+                self.assertEqual(cli.render(server.list_folders(), cli.parser().parse_args(["folders"])).splitlines()[:2],
+                                 ["1 folders, 1 messages indexed", "Local Folders/Inbox: 1 indexed of 2 in the file"])
+
     def test_scoped_reindex_during_a_build_says_the_folder_was_not_refreshed(self):
         from thunderbird_mcp import server
         with patch.dict(server._build, {"started": time.time(), "folders_started": 0}, clear=True), \

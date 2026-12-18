@@ -1665,7 +1665,10 @@ class SetupTests(unittest.TestCase):
             # Ordinary setup happens alongside only when it is asked for as well.
             index.return_value = {"status": "built"}
             self.assertEqual(setup.main([*arguments, "--bridge", "--clients", "claude", "--apply"]), 0)
-            report = json.loads(printed.call_args.args[0])
+            # Ordinary setup also warns on stderr that this home has no Thunderbird profile.
+            report = json.loads(next(call.args[0] for call in reversed(printed.call_args_list)
+                                     if "file" not in call.kwargs))
+            self.assertIn("No Thunderbird profile was found", printed.call_args.args[0])
             self.assertEqual([client["name"] for client in report["clients"]], ["claude"])
             self.assertTrue((self.home / ".local/bin/thunderbird-mcp").exists())
             self.assertIn("thunderbird", json.loads(claude.read_text())["mcpServers"])
