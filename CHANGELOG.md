@@ -192,6 +192,9 @@
   state note no longer says a reindex reads their state: it says which unknown
   messages are in folders not visited yet and which in folders the index has no
   record of.
+- `list_calendars` gives a calendar read from a local `.ics` file, with no
+  copy in Thunderbird's calendar store, its own reason instead of "no offline
+  copy of this network calendar".
 
 ## 0.6.0 — 2026-12-14
 
