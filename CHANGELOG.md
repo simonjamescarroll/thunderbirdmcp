@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 — 2026-12-18
+
+Thunderbird profiles are found wherever a Snap, Flatpak or classic install keeps them;
+an index belongs to the profile it was built from and is never replaced without
+`--full`; folder counts, listings and skipped messages are reported; and search
+still answers when no embeddings are stored.
 
 ### Added
 

@@ -1,6 +1,6 @@
 [project]
 name = "thunderbird-mcp"
-version = "0.7.1"
+version = "0.7.2"
 description = "Thunderbird mail MCP server: search by meaning and inside PDF/Office attachment text, with no add-on and Thunderbird closed; draft, send and organize"
 readme = "README.md"
 requires-python = ">=3.10"
