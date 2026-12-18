@@ -378,7 +378,8 @@ A search returns the messages that match the whole query and does not pad the
 list, so it can return fewer results than the limit, or none.
 
 - `"a quoted phrase"` must occur word for word, in one field. No word endings
-  or spelling corrections are tried inside quotes.
+  or spelling corrections are tried inside quotes, and an operator inside them
+  (`"note to: all staff"`) is part of the phrase.
 - `subject:word` requires the word in the subject; repeat it for several words.
   A bare word is matched like any other search word (also as the start of a
   longer word when it has four or more letters, and with its spelling
@@ -399,9 +400,10 @@ list, so it can return fewer results than the limit, or none.
 - `match` (`--match`) selects the tiers: `auto` (default) as above; `all` only
   messages with every word, never related ones; `any` both, exact first.
 - Each result has `match_type`: `all_terms`, `some_terms` or `meaning`.
-  `diagnostics.tier` says which tiers were returned and
+  `diagnostics.tier` says which tiers the returned results come from and
   `diagnostics.related_withheld` how many related results `match="any"` would
-  add.
+  add at the same limit (none when exact matches already fill it; absent with
+  `match="all"`, which does not look for related messages).
 
 The separate `since`/`until` parameters accept dates, with `until` including that
 whole day. Empty search lists recent mail. `semantic=False`/`--keyword` uses only
@@ -520,7 +522,9 @@ Export original `.eml` files for complete local content. Exports do not overwrit
 existing files or write inside Thunderbird mail storage.
 
 `search_live_email` / `tbmail search --live` searches one server folder, default
-INBOX. Words and quoted phrases use IMAP text matching and combine with AND;
+INBOX. Words and `"quoted phrases"` use IMAP text matching and combine with AND
+(the query is read as local search reads it: double quotes only, and an operator
+inside them is text);
 header/date filters, `--unread`/`--read` and `--starred`/`--unstarred` (also
 `is:unread` and the other `is:` operators) are supported. Live dates require
 `YYYY-MM-DD` and use the message header's calendar day; timestamps are rejected.
@@ -531,7 +535,11 @@ thread, including attachments, are capped at 25 MiB. Live search does not provid
 semantic ranking or extracted document text search; those use the local index.
 For pagination and bounded searches across multiple account/folder scopes, use
 `search_page`. Its cursor identifies a frozen result selection; responses report
-coverage, omitted matches and partial scope failures. Native API searches expose
+coverage, omitted matches and partial scope failures. `coverage_complete` is
+false when matches did not fit the snapshot (`omitted_before_snapshot`) and
+when an unread/starred filter left accounts or messages out; a local snapshot's
+`freshness` is that of the search that made it and repeats on every page.
+Native API searches expose
 their provider's query semantics and continuation.
 
 Attachment text search supports TXT/CSV/JSON and other text formats, HTML/XML,

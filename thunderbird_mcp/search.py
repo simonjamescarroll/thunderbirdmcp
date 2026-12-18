@@ -41,10 +41,14 @@ def _schema(table: str) -> str:
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
         raise ValueError("Invalid embedding table name")
     return f"CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, vec BLOB NOT NULL, doc_hash TEXT, model TEXT)"
-_FILTER = re.compile(r'(?<!\S)(from|to|folder|after|before|has|attachment|subject|is):("[^"]*"|\S+)', re.I)
+_OPERATORS = "from|to|folder|after|before|has|attachment|subject|is"
+# A run of spaces, or one token: an operator with its value, a quoted phrase,
+# or a plain word. A quote runs to the next quote and is consumed with the
+# token it opened, so the closing quote of a filter value can never pair with
+# the quote that opens a later phrase.
+_TOKEN = re.compile(rf'\s+|(?:({_OPERATORS}):)?(?:"([^"]*)("?)|(\S*))', re.I)
 _STATES = {"unread": ("unread", True), "read": ("unread", False),
            "starred": ("starred", True), "unstarred": ("starred", False)}
-_PHRASE = re.compile(r'(?<!\S)"([^"]*)"')
 
 MATCH_MODES = ("auto", "all", "any")
 # What a message that lacks some query terms needs to be shown as related.
@@ -188,6 +192,8 @@ class _VectorCache:
         self.token = None
         self.keys: list[str] = []
         self.matrix = np.zeros((0, 384), dtype=np.float32)
+        self.live_for = None
+        self.live_keys = np.zeros(0, dtype=bool)
 
     def get(self, conn: sqlite3.Connection):
         with self.lock:
@@ -212,6 +218,23 @@ class _VectorCache:
             self.token = token
         return self.keys, self.matrix
 
+    def live(self, conn: sqlite3.Connection, keys: list[str], scope: str = "", scope_params=()) -> np.ndarray:
+        """Which of ``keys`` belong to a message that is indexed (and inside ``scope``).
+
+        A vector stays behind when its message is deleted, until embeddings are
+        next built. Listing the indexed messages takes about 70 ms per 100,000,
+        so the answer is kept until the index or the vectors change.
+        """
+        token = _database_token(conn), tuple(scope_params)
+        with self.lock:
+            if self.live_for is None or self.live_for[0] != token or self.live_for[1] is not keys:
+                indexed = set()
+                for row in conn.execute(f"SELECT e.stable_key,e.message_id FROM emails e WHERE 1=1{scope}", scope_params):
+                    indexed.update(row)
+                self.live_keys = np.fromiter((key in indexed for key in keys), dtype=bool, count=len(keys))
+                self.live_for = token, keys
+            return self.live_keys
+
 
 def _database_token(conn, table="emails"):
     path = conn.execute("PRAGMA database_list").fetchone()[2]
@@ -231,29 +254,42 @@ def _database_token(conn, table="emails"):
 _cache = _VectorCache()
 
 
-def _parse(raw: str) -> tuple[str, dict]:
-    filters = {}
-    for m in _FILTER.finditer(raw):
-        quoted = m.group(2)
-        if quoted.startswith('"') and not quoted.endswith('"'):
-            raise ValueError(f"Unclosed quote in {m.group(1)}: filter")
-        name, value = m.group(1).lower(), quoted.strip('"')
+def parse_query(raw: str) -> tuple[str, list[str], dict]:
+    """The plain text, quoted phrases and filters of a query, read left to right.
+
+    Local search, its freshness check and live search all read a query through
+    this one function, so they agree on what it asks for. An operator inside a
+    quoted phrase is part of the phrase.
+    """
+    kept, phrases, filters = [], [], {}
+    for m in _TOKEN.finditer(raw):
+        name, quoted, closed, bare = m.groups()
+        name = name and name.lower()
+        # "is:" with nothing after it is prose ("what the status is: ...").
+        if quoted is None and (name is None or name == "is" and not bare):
+            kept.append(m.group())
+            continue
+        kept.append(" ")
+        if quoted is not None and not closed:
+            raise ValueError(f"Unclosed quote in {name}: filter" if name else "Unclosed quote in the search text")
+        if name is None:
+            phrases.append(quoted)
+            continue
+        value = bare if quoted is None else quoted
+        if not bare and quoted is None:
+            raise ValueError("A mail filter is missing a value or closing quote")
         if not value or '"' in value:
             raise ValueError(f"Invalid {name}: filter")
         if name == "is":
             # Unlike the other filters, states combine: is:unread is:starred.
             filters.setdefault("is", []).append(value.lower())
-            continue
-        if name == "subject":  # repeatable; the quotes are kept, they make it a phrase
-            filters.setdefault(name, []).append(quoted)
-            continue
-        if name in filters:
+        elif name == "subject":  # repeatable; the quotes are kept, they make it a phrase
+            filters.setdefault(name, []).append(value if quoted is None else f'"{value}"')
+        elif name in filters:
             raise ValueError(f"Duplicate {name}: filter")
-        filters[name] = value
-    text = _FILTER.sub(" ", raw).strip()
-    if re.search(r"(?<!\S)(from|to|folder|after|before|has|attachment|subject):", text, re.I):
-        raise ValueError("A mail filter is missing a value or closing quote")
-    return text, filters
+        else:
+            filters[name] = value
+    return "".join(kept).strip(), phrases, filters
 
 
 def _state_filters(filters: dict, unread: bool | None, starred: bool | None) -> dict[str, bool]:
@@ -349,21 +385,39 @@ els les i amb per dels una uns es pel
 """.split())
 
 _vocab_cache: dict = {"token": None, "common": {}, "rare": {}, "doc": {}}
+_vocab_lock = threading.Lock()  # the HTTP server searches from several threads
+
+
+def _vocabulary_token(conn):
+    """What the vocabulary cache is valid for: this index file at this revision.
+
+    Unlike _database_token it leaves out the file times, which also change when
+    a search re-reads read and starred state or a refresh only updates its
+    folder records; reading the vocabulary again takes about half a second per
+    100,000 messages. The revision advances whenever message text is written.
+    """
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    revision = conn.execute("SELECT value FROM index_meta WHERE key='revision'").fetchone()
+    try:
+        return path, os.stat(path).st_ino, revision[0]
+    except (OSError, TypeError):  # no file, or an index from before revisions were counted
+        return _database_token(conn)
 
 
 def _vocab(conn) -> tuple[dict[int, list[str]], dict[int, list[str]], dict[str, int]]:
     """Indexed terms a typed word may be corrected to, by length: those in three
     or more messages and the rarer ones; and every term's message count."""
-    token = _database_token(conn)
-    if token != _vocab_cache["token"]:
-        doc = dict(conn.execute(
-            "SELECT term, doc FROM emails_vocab WHERE length(term) BETWEEN 4 AND 24"
-            " AND term NOT GLOB '*[0-9]*'").fetchall())
-        common, rare = {}, {}
-        for term, count in doc.items():
-            (common if count >= 3 else rare).setdefault(len(term), []).append(term)
-        _vocab_cache.update(token=token, doc=doc, common=common, rare=rare)
-    return _vocab_cache["common"], _vocab_cache["rare"], _vocab_cache["doc"]
+    token = _vocabulary_token(conn)
+    with _vocab_lock:
+        if token != _vocab_cache["token"]:
+            doc = dict(conn.execute(
+                "SELECT term, doc FROM emails_vocab WHERE length(term) BETWEEN 4 AND 24"
+                " AND term NOT GLOB '*[0-9]*'").fetchall())
+            common, rare = {}, {}
+            for term, count in doc.items():
+                (common if count >= 3 else rare).setdefault(len(term), []).append(term)
+            _vocab_cache.update(token=token, doc=doc, common=common, rare=rare)
+        return _vocab_cache["common"], _vocab_cache["rare"], _vocab_cache["doc"]
 
 
 def _plain(word: str) -> str:
@@ -430,6 +484,10 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
     match="auto" returns the exact tier, or the related tier when no message is
     exact; "all" returns only the exact tier; "any" returns both, exact first.
     Filters, quoted phrases and subject: terms hold in every mode.
+    diagnostics["tier"] names the tiers among the results returned, and
+    diagnostics["related_withheld"] is how many more results match="any" would
+    return for the same limit; "all" does not look for related messages and
+    does not report it.
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
         raise ValueError("limit must be between 1 and 200")
@@ -439,11 +497,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         raise ValueError("Candidate limit must be between 1 and 5000")
     if match not in MATCH_MODES:
         raise ValueError("match must be auto, all or any")
-    # Phrases come out first, so that a colon inside one is not read as a filter.
-    quoted = _PHRASE.findall(raw)
-    text, f = _parse(_PHRASE.sub(" ", raw))
-    if re.search(r'(?<!\S)"', text):
-        raise ValueError("Unclosed quote in the search text")
+    text, quoted, f = parse_query(raw)
     # Requirements that hold in every tier, as FTS5 expressions.
     required, subject_words = [], []
     for phrase in map(_words, quoted):
@@ -523,6 +577,11 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                    "keyword_matched": 0, "candidate_limit": _candidate_limit, "match": match}
     conn = _index.connect(db_path, read_only=True)
     try:
+        # One read transaction, so every statement below sees the same index: a
+        # refresh that commits meanwhile gives rows new ids, and the ids collected
+        # for a term must still be those of the candidates fetched after it. The
+        # index is in WAL mode, where this does not hold up the writer.
+        conn.execute("BEGIN")
         if state:
             clause, diagnostics["state"] = _state_scope(
                 conn, state, "".join(" AND " + term for term in folder_where), folder_params)
@@ -530,7 +589,10 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         ranks: dict[str, float] = {}
         rows: dict[str, sqlite3.Row] = {}
 
-        def add(ranked_rows) -> int:
+        def stale_copy(row) -> bool:
+            return bool(re.search(r"-\d+$", row["folder"]))
+
+        def add(ranked_rows, *, described=True) -> int:
             seen_in_list = set()
             for rank, r in enumerate(ranked_rows):
                 k = _messages.key_for_row(r)
@@ -538,8 +600,10 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                     continue
                 seen_in_list.add(k)
                 ranks[k] = ranks.get(k, 0.0) + 1.0 / (RRF_K + rank)
-                # Prefer the copy in a real folder over Thunderbird's stale '-1' dirs.
-                if k not in rows or re.search(r"-\d+$", rows[k]["folder"]):
+                # Prefer the copy in a real folder over Thunderbird's stale '-1'
+                # dirs. Rows that are not ``described`` (no snippet, no hit
+                # columns) never replace one already listed.
+                if k not in rows or described and stale_copy(rows[k]) and not stale_copy(r):
                     rows[k] = r
             return len(seen_in_list)
 
@@ -562,19 +626,11 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         close = SEMANTIC_FLOOR             # the cosine a message needs to count as related
         matched_all = matched_enough = enough_listed = 0
         vectors_cut = False
-        if groups:
-            population = conn.execute(f"SELECT COUNT(*) FROM emails e WHERE 1=1{scope}", scope_params).fetchone()[0]
-            members = (f"SELECT e.id FROM emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?{scope}"
-                       if scope else "SELECT rowid FROM emails_fts WHERE emails_fts MATCH ?")
-            for word, expr in groups.items():
-                holders[word] = {r[0] for r in conn.execute(members, [expr, *scope_params])}
-                # A word found nowhere gets the highest weight: a message that
-                # lacks it is missing most of what was asked for.
-                found = len(holders[word])
-                weight = math.log(1 + (population - found + 0.5) / (found + 0.5))
-                enough += KEYWORD_FLOOR * weight
-                for row_id in holders[word]:
-                    share[row_id] = share.get(row_id, 0.0) + weight
+        strict = []
+        members = (f"SELECT e.id FROM emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?{scope}"
+                   if scope else "SELECT rowid FROM emails_fts WHERE emails_fts MATCH ?")
+        for word, expr in groups.items():
+            holders[word] = {r[0] for r in conn.execute(members, [expr, *scope_params])}
         if required or groups:
             source = f"FROM emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?{filt}"
             listed = (f"SELECT {cols}, snippet(emails_fts, -1, '\x02', '\x03', ' … ', 18) AS snip, "
@@ -589,30 +645,50 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             def expression(op):
                 return " AND ".join([*required, "(" + f" {op} ".join(groups.values()) + ")"] if groups else required)
 
-            # Two keyword lists. First the messages with every term: precise, and
-            # lets a rare word like a project code win.
+            # The messages with every term: precise, and lets a rare word like a
+            # project code win. Listed twice, so that keywords keep their weight
+            # against the semantic list.
             every = [expression("AND"), *params]
             matched_all = matched_enough = conn.execute(f"SELECT COUNT(DISTINCT e.stable_key) {source}", every).fetchone()[0]
             strict = conn.execute(f"{listed}{best_first} LIMIT {_candidate_limit}", every).fetchall() if "fts" in use else []
             enough_listed = add(strict)
-            if len(groups) > 1:
-                # Then the messages with any term: bm25 rewards matching more of
-                # them, which also ranks the semantic neighbours that share a word
-                # with the query. Messages with enough of the terms to be related
-                # are listed even beyond the cut, so weaker matches cannot crowd
-                # them out.
-                ordered = conn.execute(f"SELECT e.id, e.stable_key {source}{best_first}", [expression("OR"), *params]).fetchall()
-                passing = [r for r in ordered if share.get(r[0], 0.0) >= enough]
-                matched_enough = len({r[1] for r in passing})
-                enough_listed = 0
-                if "fts" in use and ordered:
-                    kept = passing[:_candidate_limit]
-                    enough_listed = len({r[1] for r in kept})
-                    ids = {r[0] for r in (*ordered[:_candidate_limit], *kept)}
-                    add(conn.execute(f"{listed} AND e.id IN ({','.join('?' * len(ids))}){best_first}",
-                                     [expression("OR"), *params, *ids]).fetchall())
-            else:
-                add(strict)  # the same list again, so keywords keep their weight against the semantic list
+            add(strict)
+        # Related messages are looked for only where they can be returned, or
+        # counted as withheld: not by "all", and not by "auto" once exact
+        # matches fill the answer. On a large mailbox, ranking every message
+        # that has any of the words costs more than the rest of the search.
+        relatable = match != "all" and (match == "any" or not matched_all or _return_all
+                                        or _places(strict, deduplicate_threads) < limit)
+        if relatable and groups:
+            population = conn.execute(f"SELECT COUNT(*) FROM emails e WHERE 1=1{scope}", scope_params).fetchone()[0]
+            for word, ids in holders.items():
+                # A word found nowhere gets the highest weight: a message that
+                # lacks it is missing most of what was asked for.
+                weight = math.log(1 + (population - len(ids) + 0.5) / (len(ids) + 0.5))
+                enough += KEYWORD_FLOOR * weight
+                for row_id in ids:
+                    share[row_id] = share.get(row_id, 0.0) + weight
+            # A message with exactly that share must pass, and the same weights
+            # added in another order differ in their last bits.
+            enough -= 1e-9
+        if relatable and len(groups) > 1:
+            # The messages with any term: bm25 rewards matching more of them,
+            # which also ranks the semantic neighbours that share a word with
+            # the query. Messages with enough of the terms to be related are
+            # listed even beyond the cut, so weaker matches cannot crowd them out.
+            ordered = conn.execute(f"SELECT e.id, e.stable_key {source}{best_first}", [expression("OR"), *params]).fetchall()
+            passing = [r for r in ordered if share.get(r[0], 0.0) >= enough]
+            matched_enough = len({r[1] for r in passing})
+            enough_listed = 0
+            if "fts" in use and ordered:
+                kept = passing[:_candidate_limit]
+                enough_listed = len({r[1] for r in kept})
+                ids = {r[0] for r in (*ordered[:_candidate_limit], *kept)}
+                # Those with every term have their own list above, and their rank
+                # must not depend on whether this one was needed.
+                every_term = set.intersection(*holders.values())
+                add(r for r in conn.execute(f"{listed} AND e.id IN ({','.join('?' * len(ids))}){best_first}",
+                                            [expression("OR"), *params, *ids]) if r["id"] not in every_term)
 
         if meaning:
             try:
@@ -623,33 +699,36 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                         raise ValueError("Invalid query embedding")
                     scores = matrix @ (q / np.linalg.norm(q))
                     similarity = dict(zip(keys, scores.tolist()))
-                    ordinary = scores
-                    if scope:  # like the term statistics, only from this account's mail
-                        inside = set()
-                        for r in conn.execute(f"SELECT e.stable_key,e.message_id FROM emails e WHERE 1=1{scope}", scope_params):
-                            inside.update((r["stable_key"], r["message_id"]))
-                        ordinary = scores[[key in inside for key in keys]]
+                    # Only messages that exist say what is ordinary and can be
+                    # candidates and, like the term statistics, only this account's.
+                    live = _cache.live(conn, keys, scope, scope_params)
+                    ordinary = scores[live]
                     if len(ordinary) >= STANDOUT_POPULATION:
                         close = max(close, float(ordinary.mean() + SEMANTIC_STANDOUT * ordinary.std()))
-                    ranked = [keys[i] for i in np.argsort(-scores)]
+                    nearest = np.argsort(-scores)
+                    ranked = [keys[i] for i in nearest[live[nearest]]]
+                    eligible = None  # embedding key -> a row that meets the filters and requirements
                     if filt or required:
-                        eligible = set()
+                        eligible = {}
                         table, values = (("emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?",
                                           [" AND ".join(required)]) if required else ("emails e WHERE 1=1", []))
-                        for r in conn.execute(f"SELECT e.stable_key,e.message_id FROM {table}{filt}", [*values, *params]):
-                            eligible.update((r["stable_key"], r["message_id"]))
+                        for r in conn.execute(f"SELECT e.id,e.stable_key,e.message_id FROM {table}{filt}", [*values, *params]):
+                            eligible.setdefault(r["stable_key"], r["id"])
+                            eligible.setdefault(r["message_id"], r["id"])
                         ranked = [key for key in ranked if key in eligible]
                     top = ranked[:max(400, _candidate_limit)]
                     vectors_cut = len(ranked) > len(top) and similarity[top[-1]] >= close
                     if top:
                         ph = ",".join("?" for _ in top)
                         by_key = {}
-                        for r in conn.execute(
-                            f"SELECT {cols},NULL AS snip FROM emails e WHERE "
-                            f"(e.stable_key IN ({ph}) OR e.message_id IN ({ph})){filt}", [*top, *top, *params]):
+                        # A message can have several copies, and not all of them
+                        # need to meet the requirements: fetch the rows found eligible.
+                        chosen = (f"e.stable_key IN ({ph}) OR e.message_id IN ({ph})", [*top, *top]) if eligible is None \
+                            else (f"e.id IN ({ph})", [eligible[key] for key in top])
+                        for r in conn.execute(f"SELECT {cols},NULL AS snip FROM emails e WHERE {chosen[0]}", chosen[1]):
                             by_key.setdefault(_messages.key_for_row(r), r)
                             by_key.setdefault(r["message_id"], r)
-                        add([by_key[k] for k in top if k in by_key])
+                        add([by_key[k] for k in top if k in by_key], described=False)
                     diagnostics["semantic"] = "used"
             except Exception:
                 diagnostics["semantic"] = "unavailable"
@@ -677,6 +756,8 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             # Every candidate already meets the filters and requirements.
             if listing or (required or groups) and all(r["id"] in ids for ids in holders.values()):
                 return "all_terms"
+            if not relatable:
+                return None
             if groups and share.get(r["id"], 0.0) >= enough:
                 return "some_terms"
             if max(similarity.get(r["stable_key"], -1.0), similarity.get(r["message_id"], -1.0)) >= close:
@@ -690,41 +771,60 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             return ranks[k] * (0.6 + 0.4 * 0.5 ** (age_days / RECENCY_HALF_LIFE_DAYS))
 
         order = sorted((k for k in ranks if kinds[k]), key=score, reverse=True)
-        if meaning and order and "rerank" in use:
+        order.sort(key=lambda k: kinds[k] != "all_terms")  # stable: the exact tier comes first
+        with_related = match == "any" or match == "auto" and not (order and kinds[order[0]] == "all_terms")
+        shown = [k for k in order if with_related or kinds[k] == "all_terms"]
+        if meaning and shown and "rerank" in use:
             try:
-                order = _rerank(conn, meaning, order, rows)
+                # Only what can be returned is read, exact matches first, so that
+                # related ones take none of the places among the RERANK_TOP.
+                shown = _rerank(conn, meaning, shown, rows)
+                shown.sort(key=lambda k: kinds[k] != "all_terms")
             except Exception:
                 diagnostics["warnings"].append("Optional reranking is unavailable; keyword and semantic ranking retained.")
-        order.sort(key=lambda k: kinds[k] != "all_terms")  # stable: the exact tier stays first
         exact, related, seen = [], [], set()
-        for k in order:
-            r = rows[k]
+        for k in (*shown, *(k for k in order if not with_related and kinds[k] != "all_terms")):
             # One result per conversation: RT tickets and lists produce dozens of
             # messages per thread that would otherwise fill the whole page.
-            refs = json.loads(r["references_json"] or "[]")
-            sig = refs[0] if refs else r["in_reply_to"] or r["message_id"] or k
+            sig = _conversation(rows[k], k)
             if deduplicate_threads and sig in seen:
                 continue
             seen.add(sig)
-            result = {**_result(r), "match_type": kinds[k]}
+            (exact if kinds[k] == "all_terms" else related).append(k)
+        out = exact + (related if with_related else [])
+        returned = []
+        for k in out if _return_all else out[:limit]:
+            returned.append({**_result(rows[k]), "match_type": kinds[k]})
             if state:
                 # Shown only by a search that had this state checked for currency.
-                result.update(unread=bool(r["unread"]), starred=bool(r["starred"]))
-            (exact if kinds[k] == "all_terms" else related).append(result)
-        with_related = match == "any" or (match == "auto" and not exact)
-        shown = related if with_related else []
-        out = exact + shown
-        diagnostics["tier"] = "+".join(name for name, part in (("exact", exact), ("related", shown)) if part) or "none"
-        diagnostics["related_withheld"] = len(related) - len(shown)
+                returned[-1].update(unread=bool(rows[k]["unread"]), starred=bool(rows[k]["starred"]))
+        # Both describe the answer as returned, after the limit.
+        diagnostics["tier"] = "+".join(name for name, part in (
+            ("exact", exact), ("related", len(returned) > len(exact))) if part) or "none"
+        if match != "all":
+            room = len(related) if _return_all else max(0, limit - len(exact))
+            diagnostics["related_withheld"] = 0 if with_related else min(len(related), room)
         diagnostics["keyword_matched"] = matched_enough if with_related else matched_all
         diagnostics["ranked_candidates"] = len(out)
         diagnostics["candidate_coverage_limited"] = (
             matched_all > list(kinds.values()).count("all_terms")
             or with_related and (matched_enough > enough_listed or vectors_cut))
         diagnostics["omitted_ranked_candidates"] = 0 if _return_all else max(0, len(out) - limit)
-        return SearchResults(out if _return_all else out[:limit], diagnostics=diagnostics)
+        return SearchResults(returned, diagnostics=diagnostics)
     finally:
         conn.close()
+
+
+def _conversation(row, key: str) -> str:
+    """What the messages of one thread have in common."""
+    refs = json.loads(row["references_json"] or "[]")
+    return refs[0] if refs else row["in_reply_to"] or row["message_id"] or key
+
+
+def _places(listed, deduplicate_threads: bool) -> int:
+    """How many results the listed rows make."""
+    keys = {_messages.key_for_row(row): row for row in listed}
+    return len({_conversation(row, key) for key, row in keys.items()} if deduplicate_threads else keys)
 
 
 def _rerank(conn, text: str, order: list[str], rows: dict) -> list[str]:

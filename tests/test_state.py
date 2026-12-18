@@ -412,6 +412,19 @@ class StateRefreshTests(StateFixture):
         self.assertEqual(self.refresh().folders_indexed, 1)
         self.assertEqual(self.state()["<read@example.test>"], (1, 1))
 
+    def test_operator_inside_a_quoted_phrase_does_not_stop_the_state_refresh(self):
+        for name, query in (("memo", '"note to: all staff" is:unread'), ("status", '"status is:read today" is:unread')):
+            with self.subTest(query=query):
+                path = self.store(f"Mail/Local Folders/{name.title()}", stored(
+                    name, 0, body="Send the note to: all staff. The status is:read today."))
+                self.refresh()
+                self.assertEqual(self.found(self.find(query)), [f"<{name}@example.test>"])
+                self.patch_status(path, name, READ)
+                result = self.find(query)
+                self.assertEqual(result["count"], 0)
+                self.assertEqual(result["freshness"]["state_refreshed"], 1)
+                self.assertTrue(result["freshness"]["current"])
+
     def test_spent_budget_leaves_state_untouched_and_says_so(self):
         self.refresh()
         self.patch_status(self.local, "unread", READ)
@@ -827,6 +840,39 @@ class StateSearchTests(StateFixture):
         self.assertTrue(page["freshness"]["current"])
         with self.assertRaisesRegex(ValueError, "Unsupported filters"):
             pagination.search_page("wombat", filters={"flagged": True})
+
+    def test_paged_search_does_not_call_a_partial_state_answer_complete(self):
+        every = {"deduplicate_threads": False}
+        partial = server.search_page("wombat", filters={"unread": True}, **every)
+        self.assertEqual((partial["count"], partial["coverage_complete"]), (2, False))
+        self.assertNotIn("error", partial)
+        # Nothing was left out of a search of the folders that keep the state.
+        whole = server.search_page("wombat", filters={"unread": True, "folder": "Local Folders"}, **every)
+        self.assertEqual((whole["count"], whole["coverage_complete"]), (2, True))
+        self.assertTrue(server.search_page("wombat", **every)["coverage_complete"])
+        # Like search_email: nothing searched keeps this state, which is not "no unread mail".
+        for scope in ({"account": "account1"}, {"filters": {"folder": "INBOX"}}):
+            with self.subTest(scope=scope):
+                scope = {**scope, "filters": {"unread": True, **scope.get("filters", {})}}
+                page = server.search_page("", **scope)
+                self.assertEqual((page["count"], page["coverage_complete"]), (0, False))
+                self.assertIn("Not searched: account1", page["error"])
+                self.assertEqual(page["error"], server.search_email(
+                    "", account=scope.get("account"), semantic=False, **scope["filters"])["error"])
+        self.store("Mail/pop.example.test/Inbox", stored("pop-unread", 0), stored("no-header"))
+        unknown = server.search_page("wombat", filters={"unread": True, "folder": "pop.example.test"}, **every)
+        self.assertEqual((unknown["count"], unknown["coverage_complete"]), (1, False))
+
+    def test_every_page_of_a_snapshot_says_its_state_was_not_current(self):
+        self.patch_status(self.local, "read", 0)
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0"}):
+            first = server.search_page("wombat", filters={"unread": True}, deduplicate_threads=False, limit=1)
+        stale = {"count": 1, "folders": ["Local Folders/Saved"], "reason": "disabled"}
+        self.assertEqual(first["freshness"]["state_stale"], stale)
+        self.assertEqual(first["remaining_in_snapshot"], 1)
+        # The second page holds flags from the same out-of-date state.
+        second = server.search_page(cursor=first["next_cursor"], limit=1)
+        self.assertEqual(second["freshness"], first["freshness"])
 
     def test_search_function_needs_no_profile_to_name_a_store(self):
         with patch.dict(os.environ, {"TB_PROFILE": str(self.root / "missing")}):

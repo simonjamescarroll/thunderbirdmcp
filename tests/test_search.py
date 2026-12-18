@@ -226,6 +226,26 @@ class MatchTests(MailFixture):
                 self.find(query)
         self.assertEqual(self.find('15" zeppelin "leaves at noon"').diagnostics["phrases"], ["leaves at noon"])
 
+    def test_query_is_read_left_to_right_so_each_quote_closes_what_opened_it(self):
+        parse = search.parse_query
+        self.assertEqual(parse('subject:"Re: " from:"alice"'), ("", [], {"subject": ['"Re: "'], "from": "alice"}))
+        self.assertEqual(parse('subject:"Re: " "please review" rota'),
+                         ("rota", ["please review"], {"subject": ['"Re: "']}))
+        # An operator inside a phrase is part of the phrase.
+        self.assertEqual(parse('"note to: all staff" is:unread'), ("", ["note to: all staff"], {"is": ["unread"]}))
+        self.assertEqual(parse('"see folder:Saved today" "status is:read now"'),
+                         ("", ["see folder:Saved today", "status is:read now"], {}))
+        self.assertEqual(parse('the budget is: 15" wide from:"a b"'), ('the budget is: 15" wide', [], {"from": "a b"}))
+        self.account = self.profile / "ImapMail" / "other.test"
+        self.account.mkdir()
+        self.folder("INBOX", [
+            mail("bob", subject="Re:  alice", body="A note from: bob", From="Bob <bob@example.test>"),
+            mail("alice", subject="Re: rota", body="Please review the rota", From="Alice <alice@example.test>")])
+        self.refresh()
+        self.assertEqual(self.names(self.find('subject:"Re: " from:"alice"')), ["alice"])
+        self.assertEqual(self.names(self.find('subject:"Re: " "please review"')), ["alice"])
+        self.assertEqual(self.names(self.find('"note from: bob"')), ["bob"])
+
     def test_subject_operator_requires_the_words_in_the_subject(self):
         self.assertEqual(self.names(self.find("parking permit renewal")), ["body", "subject"])
         found = self.find("subject:parking subject:permit")
@@ -259,9 +279,82 @@ class MatchTests(MailFixture):
         self.assertEqual(fallback.diagnostics["tier"], "related")
         strict = self.find("zeppelin noon weekly", match="all")
         self.assertEqual(strict, [])
-        self.assertEqual((strict.diagnostics["tier"], strict.diagnostics["related_withheld"]), ("none", 4))
+        self.assertEqual(strict.diagnostics["tier"], "none")
+        self.assertNotIn("related_withheld", strict.diagnostics)  # "all" does not look for related messages
         with self.assertRaises(ValueError):
             self.find("zeppelin", match="some")
+
+    def test_tier_diagnostics_describe_the_results_within_the_limit(self):
+        # One exact match and three related ones.
+        cut = self.find("zeppelin weekly", match="any", limit=1)
+        self.assertEqual(([row["match_type"] for row in cut], cut.diagnostics["tier"]), (["all_terms"], "exact"))
+        self.assertEqual(self.find("zeppelin weekly", match="any", limit=2).diagnostics["tier"], "exact+related")
+        # What match="any" would add to this answer: nothing when the exact match fills it.
+        for limit, withheld in ((1, 0), (2, 1), (3, 2), (4, 3), (40, 3)):
+            with self.subTest(limit=limit):
+                auto = self.find("zeppelin weekly", limit=limit)
+                self.assertEqual(auto.diagnostics["related_withheld"], withheld)
+                self.assertEqual(len(self.find("zeppelin weekly", match="any", limit=limit)) - len(auto), withheld)
+        whole = self.find("zeppelin weekly", limit=1, _return_all=True)
+        self.assertEqual((len(whole), whole.diagnostics["related_withheld"]), (1, 3))
+
+    def test_related_messages_are_looked_for_only_where_they_can_be_returned_or_counted(self):
+        class Recorded:
+            """The search's connection, noting the parameters of every statement."""
+            def __init__(self, conn):
+                self.conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def execute(self, sql, parameters=()):
+                asked.extend(value for value in parameters if isinstance(value, str))
+                return self.conn.execute(sql, parameters)
+
+        connect = index.connect
+        # One message has both words. "all" never returns the others; "auto" would
+        # count them as withheld, unless the exact match already fills the answer.
+        for mode, limit, any_term_pass in (("all", 40, False), ("auto", 40, True), ("auto", 1, False), ("any", 1, True)):
+            with self.subTest(mode=mode, limit=limit):
+                asked = []
+                with patch.object(search._index, "connect", side_effect=lambda *a, **k: Recorded(connect(*a, **k))):
+                    found = self.find("zeppelin weekly", match=mode, limit=limit)
+                self.assertEqual(self.names(found), ["both"])
+                self.assertEqual(any(") OR (" in value for value in asked), any_term_pass)
+        self.vectors(glacier=.95)
+        found = self.find("zeppelin weekly", use=("fts", "vec"), match="all")
+        self.assertEqual((self.names(found), found.diagnostics["keyword_matched"]), (["both"], 1))
+        self.assertFalse(found.diagnostics["candidate_coverage_limited"])
+
+    def test_reranker_reads_only_what_is_returned_and_exact_matches_first(self):
+        class Reranker:
+            def rerank(self, text, documents, batch_size):
+                read.append([document.splitlines()[0] for document in documents])
+                return [1.0] * len(documents)
+
+        read = []
+        every = ("fts", "vec", "rerank")
+        # An old message with both words, and newer ones with one word that are closer in meaning.
+        self.folder("Animals", [mail("old", subject="Old exact", body="quokka marmot", Date="Sat, 02 Nov 2019 10:00:00 +0000"),
+                                *[mail(f"new{i}", subject=f"New related {i}", body="quokka") for i in range(3)]])
+        self.refresh()
+        self.vectors(new0=.9, new1=.9, new2=.9)
+        with patch.object(search, "_cross_encoder", return_value=Reranker()), patch.object(search, "RERANK_TOP", 1):
+            both = self.find("quokka marmot", use=every, match="any")
+            self.assertEqual([row["match_type"] for row in both], ["all_terms", "meaning", "meaning", "meaning"])
+            self.assertEqual(read, [["Old exact"]])
+            del read[:]
+            self.assertEqual(self.names(self.find("quokka marmot", use=every)), ["old"])
+            self.assertEqual(read, [["Old exact"]])
+            # Nothing to return: nothing to read.
+            del read[:]
+            for query, options in (("quokka marmot xylophone", {"use": every, "match": "all"}),
+                                   ("xylophone", {"use": ("fts", "rerank")})):
+                found = self.find(query, **options)
+                self.assertEqual((list(found), found.diagnostics["warnings"], read), ([], [], []))
+        with patch.object(search, "_cross_encoder", return_value=Reranker()):
+            self.find("quokka marmot", use=every)
+        self.assertEqual(read, [["Old exact"]])  # not the three that are withheld
 
     def test_results_are_not_padded_to_the_limit(self):
         found = self.find("glacier hiking", limit=10)
@@ -287,6 +380,18 @@ class MatchTests(MailFixture):
         related = self.find("avalanche hiking licence")
         self.assertEqual((self.names(related), related.diagnostics["tier"]), (["glacier"], "related"))
 
+    def test_message_with_exactly_half_of_the_weight_is_related(self):
+        # Two pairs of equally rare words in 100 messages: one message has one word of each pair.
+        self.account = self.profile / "ImapMail" / "half.test"
+        self.account.mkdir()
+        self.folder("INBOX", [mail("half", body="alphaword betaword"), mail("less", body="gammaword"),
+                              *[mail(f"beta{i}", body="betaword") for i in range(6)],
+                              *[mail(f"delta{i}", body="deltaword") for i in range(7)],
+                              *[mail(f"filler{i}", body="nothing") for i in range(85)]])
+        self.refresh()
+        found = self.find("alphaword betaword gammaword deltaword", account_prefix="half.test")
+        self.assertEqual([(row["message_id"], row["match_type"]) for row in found], [("<half@example.test>", "some_terms")])
+
     def test_typo_is_corrected_inside_the_exact_tier(self):
         found = self.find("zeppelni noon")
         self.assertEqual(self.names(found), ["zeppelin0", "zeppelin1", "zeppelin2"])
@@ -310,6 +415,32 @@ class MatchTests(MailFixture):
         # The start of an indexed word already matches it and is left alone.
         self.assertEqual(self.find("glaci").diagnostics["spelling_corrections"], {})
         self.assertEqual(self.find("glaceir", account_prefix="example.test"), [])
+
+    def test_vocabulary_is_reloaded_when_message_text_changes_and_not_when_flags_do(self):
+        self.assertEqual(self.find("zeppelni").diagnostics["spelling_corrections"], {"zeppelni": "zeppelin"})
+        loaded = search._vocab_cache["doc"]
+        conn = index.connect(self.db)
+        # A revision that counts only writes to message text is not advanced by a state refresh.
+        text_only = "UPDATE OF" in conn.execute("SELECT sql FROM sqlite_master WHERE name='emails_revision_au'").fetchone()[0]
+        for write in ("UPDATE folders SET indexed_at=indexed_at+1",  # a refresh that found nothing new
+                      *(["UPDATE emails SET unread=1, starred=0"] if text_only else [])):
+            with self.subTest(write=write):
+                stamp = search._database_token(conn)
+                conn.execute(write)
+                conn.commit()
+                self.assertNotEqual(search._database_token(conn), stamp)  # the file did change
+                self.assertEqual(self.find("zeppelni").diagnostics["spelling_corrections"], {"zeppelni": "zeppelin"})
+                self.assertIs(search._vocab_cache["doc"], loaded)
+        conn.execute("UPDATE emails SET unread=1, starred=0")
+        conn.commit()
+        conn.close()
+        self.assertEqual(self.find("zeppelni").diagnostics["spelling_corrections"], {"zeppelni": "zeppelin"})
+        for body, typo, word in (("The gondola is late.", "gondloa", "gondola"), ("The funicular is late.", "funiculra", "funicular")):
+            # New mail, then the same number of messages with other words.
+            self.folder("Transport", [mail(f"transport{i}", body=body) for i in range(3)])
+            self.refresh()
+            self.assertEqual(self.find(typo).diagnostics["spelling_corrections"], {typo: word})
+        self.assertEqual(self.find("gondloa").diagnostics["spelling_corrections"], {})
 
     def test_accents_are_not_misspellings(self):
         for query in ("reunión martes", "reunion martes", "REUNIÓN"):
@@ -385,6 +516,59 @@ class MatchTests(MailFixture):
         self.assertEqual(self.names(self.find('zeppelin "leaves at noon"', use=("fts", "vec"), match="any")),
                          ["zeppelin0", "zeppelin1", "zeppelin2"])
 
+    def test_semantic_candidate_is_the_copy_that_meets_the_requirements(self):
+        # The same Message-ID twice: a draft without the sentence the sent copy has.
+        self.folder("Drafts", [mail("phrase", subject="Draft", body="Thank you, see you at the depot gate.")])
+        self.refresh()
+        self.vectors(phrase=.9)
+        for query, folder in (('"covering my shift" xylophone', "INBOX"), ('"depot gate" xylophone', "Drafts"),
+                              ("subject:rota xylophone", "INBOX"), ("subject:draft xylophone", "Drafts")):
+            with self.subTest(query=query):
+                found = self.find(query, use=("fts", "vec"))
+                self.assertEqual([(row["folder"], row["match_type"]) for row in found], [(folder, "meaning")])
+
+    def test_semantic_list_does_not_take_the_snippet_from_a_keyword_match(self):
+        report = mail("ledger", subject="Ledger", body="See the attachment.")
+        report.add_attachment(b"quasarbudget costs 42", maintype="text", subtype="plain", filename="ledger.txt")
+        self.folder("Archive-1", [report])  # a name like Thunderbird's stale "-1" directories
+        self.refresh()
+        self.vectors(ledger=.9)
+        found = self.find('"quasarbudget costs"', use=("fts", "vec"))
+        self.assertEqual([(row["folder"], row["match_source"]) for row in found], [("Archive-1", "attachment")])
+        self.assertIn("quasarbudget", found[0]["snippet"])
+
+    def test_reindex_during_a_search_does_not_change_what_the_search_reads(self):
+        def reindex_folder():
+            # What a refresh of the folder does to a message: the same content under a new row id.
+            conn = index.connect(self.db)
+            columns = ",".join(row[1] for row in conn.execute("PRAGMA table_info(emails)") if row[1] != "id")
+            old = conn.execute("SELECT id FROM emails WHERE message_id='<both@example.test>'").fetchone()[0]
+            conn.execute(f"INSERT INTO emails({columns}) SELECT {columns} FROM emails WHERE id=?", (old,))
+            conn.execute("DELETE FROM emails WHERE id=?", (old,))
+            conn.commit()
+            conn.close()
+
+        class Interleaved:
+            """The search's connection, with a reindex committed just before it counts the matches."""
+            def __init__(self, conn):
+                self.conn, self.pending = conn, True
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def execute(self, sql, *args):
+                if self.pending and "COUNT(DISTINCT e.stable_key)" in sql:
+                    self.pending = False
+                    reindex_folder()
+                return self.conn.execute(sql, *args)
+
+        connect = index.connect
+        with patch.object(search._index, "connect", side_effect=lambda *args, **kwargs: Interleaved(connect(*args, **kwargs))):
+            found = self.find("zeppelin weekly")
+        self.assertEqual([(row["message_id"], row["match_type"]) for row in found], [("<both@example.test>", "all_terms")])
+        self.assertEqual(found.diagnostics["keyword_matched"], 1)
+        self.assertEqual(self.names(self.find("zeppelin weekly")), ["both"])
+
 
 class StandoutTests(MailFixture):
     """A semantic neighbour must be close to the query and stand out from the rest of the mailbox."""
@@ -424,3 +608,21 @@ class StandoutTests(MailFixture):
         self.assertEqual(self.find(filler=0, other=.45), [])
         scoped = self.find(filler=0, other=.45, account_prefix="example.test")
         self.assertEqual([row["message_id"] for row in scoped], ["<target@example.test>"])
+
+    def test_vectors_of_deleted_messages_neither_set_the_bar_nor_take_candidate_places(self):
+        target = next(row["stable_key"] for row in self.rows() if row["message_id"] == "<target@example.test>")
+
+        def find(deleted):
+            keys = [target, *(f"mid:<deleted{i}@example.test>" for i in range(len(deleted)))]
+            matrix = np.array([unit(.85), *map(unit, deleted)], dtype=np.float32)
+            with patch.object(search._cache, "get", return_value=(keys, matrix)), \
+                 patch.object(search, "_embedder", return_value=FakeModel()):
+                return search.search("icy mountain walk", use=("fts", "vec"), db_path=self.db)
+        # Embeddings outlive their messages until the next embedding run. 110 of
+        # them just below the one message that exists would raise the bar above it.
+        found = find([.80 + i / 2750 for i in range(110)])
+        self.assertEqual([(row["message_id"], row["match_type"]) for row in found], [("<target@example.test>", "meaning")])
+        # More of them than the semantic list is long, all closer than that message.
+        found = find([.99 - i / 10000 for i in range(450)])
+        self.assertEqual([row["message_id"] for row in found], ["<target@example.test>"])
+        self.assertFalse(found.diagnostics["candidate_coverage_limited"])

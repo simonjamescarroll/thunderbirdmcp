@@ -2,8 +2,10 @@ import contextlib
 import os
 from pathlib import Path
 from unittest.mock import patch
-from thunderbird_mcp import exports, index, insights, pagination, policy
+import numpy as np
+from thunderbird_mcp import exports, index, insights, pagination, policy, search
 from test_index import MailFixture, mail
+from test_search import FakeModel, unit
 
 
 class PaginationExportTests(MailFixture):
@@ -60,6 +62,27 @@ class PaginationExportTests(MailFixture):
         self.assertEqual(pagination.search_page("quantum lattice missing98765", match="all")["count"], 0)
         with self.assertRaises(ValueError):
             pagination.search_page("quantum", source="live", match="any")
+
+    def test_coverage_counts_results_by_meaning_and_what_the_snapshot_cut(self):
+        self.folder("INBOX", [*[mail(f"quantum{i}", body="quantum notes") for i in range(3)],
+                              mail("glacier", subject="Norway", body="We need a hiking licence.")])
+        self.refresh()
+        key = next(row["stable_key"] for row in self.rows() if row["message_id"] == "<glacier@example.test>")
+        vectors = [key], np.array([unit(.9)], dtype=np.float32)
+        with patch.object(search._cache, "get", return_value=vectors), \
+                patch.object(search, "_embedder", return_value=FakeModel()):
+            # Nothing has these words: the one result is there by meaning alone.
+            meaning = pagination.search_page("icy mountain walk", semantic=True)
+            self.assertEqual([row["match_type"] for row in meaning["results"]], ["meaning"])
+            self.assertEqual((meaning["known_matching_messages"], meaning["snapshot_results"],
+                              meaning["omitted_before_snapshot"], meaning["coverage_complete"]), (1, 1, 0, True))
+            # Three exact matches fill the snapshot; the neighbour by meaning is cut off.
+            with patch.object(pagination, "MAX_SNAPSHOT_RESULTS", 3):
+                cut = pagination.search_page("quantum", semantic=True, match="any", deduplicate_threads=False)
+            self.assertEqual((cut["known_matching_messages"], cut["snapshot_results"],
+                              cut["omitted_before_snapshot"], cut["coverage_complete"]), (4, 3, 1, False))
+            whole = pagination.search_page("quantum", semantic=True, match="any", deduplicate_threads=False)
+            self.assertEqual((whole["snapshot_results"], whole["coverage_complete"]), (4, True))
 
     def test_export_frozen_bytes_collision_plan_and_checksum_resume(self):
         self.folder("INBOX", [mail("one", body="Reviewed original")])
