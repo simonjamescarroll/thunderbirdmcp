@@ -327,6 +327,8 @@ def dispatch(args: argparse.Namespace) -> dict:
                 raise ValueError("--live-inbox adds live mail to a local search; omit --live.")
             if args.match != "auto":
                 raise ValueError("--match applies to the local index; omit --live.")
+            if args.conversations:
+                raise ValueError("--conversations groups a local search; omit --live.")
             return server.search_live_email(" ".join(args.query), limit=args.limit,
                 folder=args.folder, account=args.account, sender=args.sender,
                 recipient=args.recipient, subject=args.subject, since=args.since,
@@ -461,7 +463,8 @@ def _local_counts(result: dict, args: argparse.Namespace) -> str:
                      + ("raise --limit or " if args.limit < 100 else "") + "narrow with --since/--until")
     elif listing:
         parts.append("every message, newest first")
-    if not listing and diagnostics.get("omitted_ranked_candidates"):
+    # A listing of messages has said so above; one grouped into conversations has not.
+    if (not listing or grouping.get("by") == "conversation") and diagnostics.get("omitted_ranked_candidates"):
         parts.append(f"{diagnostics['omitted_ranked_candidates']} more not shown; raise --limit")
     if diagnostics.get("duplicate_copies"):
         parts.append(f"{diagnostics['duplicate_copies']} further copies with the same Message-ID not listed")
@@ -607,9 +610,14 @@ def render(result: dict, args: argparse.Namespace) -> str:
         # Which profile was read, when the result says (the profile discovery of #13 adds it).
         if result.get("profile"):
             lines.append("Profile: " + _safe(result["profile"]))
-        for key in ("profile_note", "notice", "last_background_build"):
+        for key in ("profile_note", "notice"):
             if result.get(key):
                 lines.append(_safe(result[key]))
+        if last := result.get("last_background_build"):
+            lines.append("Last background build failed: " + _safe(last["error"]) if "error" in last else
+                         f"Last background build: {last.get('messages_added', 0)} messages in {last.get('seconds', 0)}s")
+            if last.get("notice"):
+                lines.append(_safe(last["notice"]))
         return "\n".join(lines)
     if args.command == "folders" and "total_messages" in result:
         lines = [f"{result['folder_count']} folders, {result['total_messages']} messages indexed"]

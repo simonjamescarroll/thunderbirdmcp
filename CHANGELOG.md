@@ -194,6 +194,11 @@
   profile without mail folders, or under another profile than the indexed one,
   reports that as its one freshness message instead of "up to date" or a list
   of "changed folders".
+- `tbmail search --conversations` without search words did not say how many
+  conversations the limit left out; `tbmail reindex` printed the last
+  background build as a raw dictionary; and `tbmail search --live
+  --conversations` ignored the flag, where it now says that grouping applies
+  to a local search.
 - A `profiles.ini` with a repeated key or section, which Thunderbird accepts,
   was rejected as unreadable, and an `[Install…]` section without a default
   was ignored when another named one, so that profile was reported as

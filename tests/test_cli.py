@@ -109,6 +109,39 @@ class CliTests(unittest.TestCase):
         result = {"results": [], "diagnostics": {"warnings": ["Semantic search unavailable"]}}
         self.assertIn("Semantic search unavailable", cli.render(result, cli.parser().parse_args(["search", "test"])))
 
+    def test_grouped_listing_says_what_the_limit_left_out_and_any_mode_does_not_claim_all(self):
+        args = cli.parser().parse_args(["search", "--conversations", "--limit", "2"])
+        row = {"id": 1, "date": "2026-11-05", "subject": "One", "from": "a@example.test", "folder": "INBOX"}
+        grouped = {"count": 2, "results": [row, row], "diagnostics": {
+            "listing": True, "keyword_matched": 50, "omitted_ranked_candidates": 28,
+            "grouping": {"by": "conversation", "folded_messages": 20}}}
+        self.assertEqual(cli.render(grouped, args).splitlines()[0],
+                         "2 matches · one per conversation · 20 more matching message(s) are in these conversations; "
+                         "--all-messages lists each · 28 more not shown; raise --limit")
+        # A listing of messages, cut by the limit, in any match mode.
+        args = cli.parser().parse_args(["search", "--match", "any", "--limit", "2"])
+        listed = {"count": 2, "results": [row, row], "diagnostics": {
+            "listing": True, "keyword_matched": 250, "omitted_ranked_candidates": 198, "grouping": {"by": "message"}}}
+        self.assertEqual(cli.render(listed, args).splitlines()[0],
+                         "2 matches · the newest of 250 messages; raise --limit or narrow with --since/--until")
+
+    def test_reindex_text_shows_the_last_background_build_in_words(self):
+        args = cli.parser().parse_args(["reindex"])
+        result = {"folders_indexed": 0, "messages_added": 0, "seconds": 0.0, "folders_unchanged": 3}
+        done = cli.render({**result, "last_background_build": {"messages_added": 12, "seconds": 3.4}}, args)
+        self.assertEqual(done.splitlines()[-1], "Last background build: 12 messages in 3.4s")
+        failed = cli.render({**result, "last_background_build": {"error": "No mail folders were found"}}, args)
+        self.assertEqual(failed.splitlines()[-1], "Last background build failed: No mail folders were found")
+        self.assertNotIn("{", done + failed)
+
+    def test_live_search_refuses_the_grouping_it_cannot_do(self):
+        with patch("thunderbird_mcp.server.search_live_email", return_value={"results": []}) as live:
+            with self.assertRaisesRegex(ValueError, "--conversations groups a local search; omit --live"):
+                cli.dispatch(cli.parser().parse_args(["search", "--live", "--conversations", "x"]))
+            # Live search lists every message anyway.
+            cli.dispatch(cli.parser().parse_args(["search", "--live", "--all-messages", "x"]))
+        live.assert_called_once()
+
     def test_search_shows_the_spelling_it_also_searched_for(self):
         args = cli.parser().parse_args(["search", "cooking"])
         row = {"id": 17, "date": "2026-11-05", "subject": "Booking confirmation", "from": "a@example.test", "folder": "INBOX"}
