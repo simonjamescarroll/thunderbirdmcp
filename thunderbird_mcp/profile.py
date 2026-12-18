@@ -496,7 +496,9 @@ def thunderbird_counts(profile: Path) -> tuple[dict[str, dict], float | None]:
             saved = os.fstat(stream.fileno()).st_mtime
             raw = stream.read(MAX_FOLDER_CACHE_BYTES + 1)
         cache = json.loads(raw) if len(raw) <= MAX_FOLDER_CACHE_BYTES else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError, MemoryError):
+        # Optional, and written by another program: unreadable, malformed or
+        # nested past what the parser takes, it is as if it were not there.
         return {}, None
     counts = {}
     for key, entry in cache.items() if isinstance(cache, dict) else ():

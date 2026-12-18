@@ -190,6 +190,10 @@
   profile without mail folders, or under another profile than the indexed one,
   reports that as its one freshness message instead of "up to date" or a list
   of "changed folders".
+- A `folderCache.json` nested deeper than the JSON parser takes (a few
+  hundred kilobytes of brackets are enough) raised through `search_email`,
+  `mail_status` and `list_folders`. The file is optional: it is now ignored on
+  any such error, as it already was when unreadable, oversized or not JSON.
 - A remote principal (HTTP transport) could read directories of the server in
   the error of a failed background build, through `search_email` on an index
   that was never built and through `reindex` (`previous_error`,

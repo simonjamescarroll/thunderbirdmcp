@@ -53,6 +53,22 @@ class ThunderbirdCountTests(StateFixture):
         with patch.object(profile, "MAX_FOLDER_CACHE_BYTES", 3):
             self.assertEqual(profile.thunderbird_counts(self.profile)[0], {})
 
+    def test_hostile_folder_cache_never_breaks_a_search_or_status(self):
+        self.refresh()
+        cache = self.profile / "folderCache.json"
+        key = json.dumps(str(self.imap) + ".msf")
+        deep = "[" * 200_000 + "]" * 200_000  # nested past any parser's recursion limit, in 400 kB
+        for content in (deep, "{" + key + ': {"totalMsgs": ' + deep + "}}",
+                        "{" + key + ': {"totalMsgs": 1e999, "expungedBytes": NaN}}', "\x00\xff" * 50):
+            with self.subTest(content=content[:20]):
+                cache.write_text(content, encoding="utf-8", errors="surrogatepass")
+                os.utime(cache, (time.time() + 60, time.time() + 60))
+                self.assertEqual(profile.thunderbird_counts(self.profile)[0], {})
+                found = server.search_email("numbat", semantic=False)
+                self.assertNotIn("error", found)
+                self.assertIn("index", server.mail_status())
+                self.assertEqual(len(server.list_folders()["folders"]), 2)
+
     def test_a_difference_is_explained_by_how_the_account_keeps_deletions(self):
         self.refresh()
         self.cache({self.imap: {"totalMsgs": 1, "expungedBytes": 400}, self.local: {"totalMsgs": 3}})
