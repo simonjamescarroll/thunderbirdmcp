@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
-from .profile import Folder, discover_folders, find_profile
+from .profile import Folder, discover_folders, find_profile, locate_profile, mail_stores
 
 # Cap stored body length so the index stays manageable on huge newsletters.
 MAX_BODY_CHARS = 50_000
@@ -618,10 +618,43 @@ class IndexStats:
     # Folders no longer on disk, and their messages, dropped by a run without a deadline.
     folders_removed: int = 0
     messages_removed: int = 0
+    # The Thunderbird profile that was read, and what to know about how it was chosen.
+    profile: Path | None = None
+    profile_note: str | None = None
 
 
 class _DeadlineReached(Exception):
     pass
+
+
+class ProfileChanged(RuntimeError):
+    """The profile in use is not the one the index was built from."""
+
+
+def other_profile(rows: Iterable, profile: Path, folders: Iterable[Folder]) -> Path | None:
+    """The profile an index was built from, when it is not ``profile`` and is still on disk.
+
+    ``rows`` are the index's folder records and ``folders`` those now on disk.
+    A refresh would then replace the mail of one profile with another's. The
+    recorded folder paths tell: none of them lies in a mail store of
+    ``profile``, and at least one still exists. A profile that was moved or
+    renamed leaves nothing behind and is refreshed as before.
+    """
+    recorded = [row["path"] for row in rows if row["path"]]
+    current = {str(folder.path) for folder in folders}
+    if not recorded or any(path in current for path in recorded):
+        return None
+    # Only an index with no folder in common gets here: compare real paths, as
+    # the same profile can be reached through a link, and a store's emptied
+    # folders are not among those found on disk.
+    stores = [os.path.realpath(root) for root, _ in mail_stores(profile)]
+    if any(real == store or real.startswith(store + os.sep)
+           for real in map(os.path.realpath, recorded) for store in stores):
+        return None
+    kept = next((Path(path) for path in recorded if os.path.exists(path)), None)
+    if kept is None:
+        return None
+    return next((parent.parent for parent in kept.parents if parent.name in ("ImapMail", "Mail")), kept.parent)
 
 
 def is_busy(error: sqlite3.OperationalError) -> bool:
@@ -907,7 +940,10 @@ def reindex(
     policy.require("index", tool="reindex")
     started = time.time()
     budget = deadline - time.monotonic() if deadline is not None else None
-    profile = profile or find_profile()
+    note = None
+    if profile is None:
+        choice = locate_profile()
+        profile, note = choice.path, choice.note()
     # At search time, list Maildir message files only for folders to refresh.
     folders = discover_folders(profile, files=deadline is None)
     # The loop below reuses the name ``folder`` for each discovered folder.
@@ -918,13 +954,22 @@ def reindex(
     if only is not None:
         selected = [f for f in selected if f.name in only]
     unknown = ValueError(f"Unknown folder: {wanted}. Use a name from `tbmail folders` or the folder's file path.")
-    stats = IndexStats()
+    stats = IndexStats(profile=profile, profile_note=note)
 
     # Folders commit one at a time, so an interrupted first build leaves a
     # usable but partial index. Mark it until a run finishes every folder.
     fresh = not Path(db_path or default_db_path()).expanduser().is_file()
     if scoped and not selected and fresh:
         raise unknown
+    # A profile without mail is the wrong profile or one Thunderbird has not
+    # filled yet. Building an empty index from it would look like success. An
+    # index that has folders still goes on, so that mail deleted since leaves it.
+    no_mail = FileNotFoundError(
+        f"No mail folders were found in the Thunderbird profile {profile}. Local search reads mail that "
+        "Thunderbird has downloaded there. If Thunderbird uses another profile, set TB_PROFILE to that "
+        "profile folder; `tbmail status` shows the one in use.") if not folders and deadline is None else None
+    if no_mail and fresh:
+        raise no_mail
     # A search-time refresh must not wait out another writer's migration lock.
     conn = connect(db_path, deadline=deadline)
     try:
@@ -936,6 +981,17 @@ def reindex(
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
         conn.commit()
         seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
+        if no_mail and not seen:
+            raise no_mail
+        # Folders are known by name, so another profile's would replace or drop
+        # the indexed ones without a word. Only a full rebuild asks for that.
+        built_from = None if full else other_profile(seen.values(), profile, folders)
+        if built_from is not None:
+            raise ProfileChanged(
+                f"This index was built from the Thunderbird profile {built_from}, but the profile in use is now "
+                f"{profile}. Refreshing would replace the indexed mail. To keep the first, set "
+                f"TB_PROFILE={built_from}. To rebuild the index from {profile}, run `tbmail reindex --full` "
+                "(the reindex tool with full=true).")
         # Discovery skips a folder Thunderbird has emptied to a zero-length file.
         # While it is still indexed it is a valid choice: nothing is parsed and
         # the cleanup below drops its rows.
@@ -1333,7 +1389,12 @@ def build_incomplete(db_path: Path | None = None) -> bool:
 def cli() -> None:
     """`thunderbird-mcp-index` entry point: build the index from the terminal."""
     full = "--full" in sys.argv
-    stats = reindex(full=full, progress=lambda s: print(s, file=sys.stderr))
+    try:
+        stats = reindex(full=full, progress=lambda s: print(s, file=sys.stderr))
+    except (FileNotFoundError, ProfileChanged) as error:
+        # No profile, one without mail, or another than the index was built from:
+        # the message says what to do, a traceback would bury it.
+        raise SystemExit(f"Error: {error}") from None
     print(
         f"done: {stats.messages_added} messages from {stats.folders_indexed} folders"
         f" ({stats.folders_skipped} unchanged) in {stats.seconds}s"

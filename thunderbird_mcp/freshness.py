@@ -201,6 +201,10 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
     newest_store = max((f.mtime for f in on_disk), default=0)
     result = {"current": not stale and not state_stale, "last_indexed": _iso(indexed),
               "store_modified": _iso(newest_store), **result}
+    if not on_disk:
+        # "Up to date" alone would hide that there is nothing to search.
+        result.setdefault("error", "Thunderbird's profile has no downloaded mail folders. Run `tbmail status` "
+                                   "to see which profile is in use; set TB_PROFILE if Thunderbird uses another.")
     refreshed = len(stale_before - {f.name for f in stale})
     if refreshed:
         result["refreshed"] = refreshed

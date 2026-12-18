@@ -19,6 +19,8 @@ jobs:
             python: '3.11'
           - os: ubuntu-latest
             python: '3.12'
+          - os: ubuntu-latest
+            python: '3.13'
           # macos-latest uses arm64; hosted capacity currently prevents jobs
           # acquiring a runner. Keep macOS checks on the supported Intel image.
           - os: macos-15-intel

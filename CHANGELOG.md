@@ -1,5 +1,57 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A missing or empty Thunderbird profile is no longer silent** (#13).
+  `tbmail reindex` built an empty index and reported 0 messages, and
+  `tbmail accounts` listed a blank `environment` account, when the profile in
+  use held no mail: typically an unused `~/.thunderbird` beside the profile of
+  a Snap installation, which was read first. Now `reindex` and
+  `thunderbird-mcp-index` fail with "No mail folders were found in the
+  Thunderbird profile …", `accounts` fails when there is neither a profile
+  account nor a `TB_*` one, and local search reports an empty profile in
+  `freshness`. When no profile is found at all, `accounts`, `reindex`,
+  `status` and the MCP tools list every place that was searched and how to
+  set `TB_PROFILE`; `thunderbird-mcp-setup` prints the same as a warning
+  after its report and still installs the commands and client entries. An
+  unreadable `profiles.ini` no longer stops the search of other locations and
+  is named in the result.
+
+### Changed
+
+- **Profile discovery reads every standard location and no longer takes the
+  first one.** Added: `$XDG_CONFIG_HOME/thunderbird` (Thunderbird 154 and
+  later), `~/snap/thunderbird/current/.config/thunderbird` and the Flatpak IDs
+  `org.mozilla.thunderbird` and `org.mozilla.thunderbird_esr`, beside the
+  classic, Snap and `org.mozilla.Thunderbird` Flatpak locations that were
+  already read. A profile with mail is preferred to one without, and among
+  profiles with mail in different locations the one Thunderbird wrote to most
+  recently is used, so a copy left behind by a move from the `.deb` package
+  to the Snap is not read. Within one location the choice is as before: the
+  profile with the largest mail store. `TB_PROFILE` still overrides all of
+  it. See [which profile is read](docs/installation.md#which-thunderbird-profile-is-read).
+- **A refresh no longer replaces the index of another profile.** When the
+  profile in use is not the one the index was built from, and that one is
+  still on disk, `reindex` (command and tool), `thunderbird-mcp-index` and
+  the refresh before a search stop with a message that names both; searches
+  keep reading the existing index and `status` shows `index.built_from`. Set
+  `TB_PROFILE` to the first profile to keep the index, or run
+  `tbmail reindex --full` (`reindex(full=true)`) to rebuild it. This can
+  appear once after upgrading, where the wider discovery above now finds a
+  profile used more recently than the indexed one. A moved or renamed
+  profile is refreshed as before.
+- **The chosen profile is shown.** `mail_status`/`tbmail status` add
+  `profile.source` and, when another profile was passed over,
+  `profile.also_found` with a warning; `list_accounts`, `reindex` and the
+  setup report add `profile`. When the profile read is not the one
+  Thunderbird opens by default (`[Install…] Default=`, else `Default=1`),
+  status adds `profile.thunderbird_default` and a warning, and
+  `list_accounts`, `reindex` and setup say so in `profile_note` (`note` in
+  the setup report). Remote principals still receive no paths.
+  Setup notes when `TB_PROFILE` is set only in the calling shell.
+
 ## 0.7.0 — 2026-12-18
 
 Exact-first search with phrases, `subject:` and unread/starred filters; search that

@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 
 from . import index
-from .profile import discover_folders, find_profile
+from .profile import discover_folders, locate_profile
 
 
 def _iso(timestamp: int | float | None) -> str | None:
@@ -27,9 +27,18 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
 
     folders = None
     try:
-        profile = find_profile()
-        folders = discover_folders(profile)
-        result["profile"] = {"path": str(profile), "local_folders": len(folders)}
+        choice = locate_profile()
+        folders = discover_folders(choice.path)
+        result["profile"] = {"path": str(choice.path), "source": choice.source, "local_folders": len(folders)}
+        if choice.others:
+            result["profile"]["also_found"] = [str(other) for other in choice.others]
+        if choice.default:
+            result["profile"]["thunderbird_default"] = str(choice.default)
+        if choice.note():
+            result["warnings"].append(choice.note())
+        if not folders:
+            result["warnings"].append("This Thunderbird profile has no downloaded mail folders. If Thunderbird "
+                                      "uses another profile, set TB_PROFILE to that profile folder.")
     except (OSError, ValueError) as exc:
         result["profile"] = {"error": str(exc)}
         result["warnings"].append("Thunderbird's local mail store is unavailable.")
@@ -67,7 +76,13 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
                 "refresh_needed": bool(changed or missing),
                 "schema_version": conn.execute("PRAGMA user_version").fetchone()[0],
             })
-            if changed or missing:
+            built_from = index.other_profile(indexed.values(), choice.path, folders) if folders is not None else None
+            if built_from is not None:
+                result["index"]["built_from"] = str(built_from)
+                result["warnings"].append(
+                    f"The index was built from the Thunderbird profile {built_from}, not the one in use. "
+                    f"Set TB_PROFILE={built_from} to keep it, or run `tbmail reindex --full` to rebuild it.")
+            elif changed or missing:
                 result["warnings"].append("The index needs a refresh from Thunderbird's local mail.")
             exists = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'"
