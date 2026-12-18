@@ -108,7 +108,11 @@ each of these places:
 | Windows | `%APPDATA%\Thunderbird` |
 
 Within one location the profile that holds mail is used, and if several do,
-the one with the largest mail store, as in earlier versions. That is not
+the one with the largest mail store, as in earlier versions. A profile holds
+mail when a folder at the top of one of its account directories has something
+in it (also an account directory outside the profile that prefs.js names);
+empty `Mail` and `ImapMail` directories do not count. Only directory entries
+are looked at, so this costs the same for a mail store of any size. That is not
 always the profile Thunderbird opens by default (the `Default=` of its
 `[Install…]` section when all such sections agree, otherwise the profile
 marked `Default=1`). When it is not, `tbmail status` names Thunderbird's

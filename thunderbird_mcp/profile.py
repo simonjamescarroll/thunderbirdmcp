@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import itertools
 import json
 import os
 import re
@@ -120,8 +121,59 @@ def _listed_profiles(root: Path) -> tuple[list[Path], Path | None]:
     return profiles, installed if installed in profiles else marked
 
 
+# Choosing a profile runs before every command, so it looks at directory entries
+# only: this many account directories per store and entries per account, and
+# never into a folder's messages. A mail store of many gigabytes costs the same.
+_ACCOUNTS_SCANNED = 64
+_ENTRIES_SCANNED = 2048
+# Sizes are compared only among several profiles with mail in one profiles.ini,
+# and once per process.
+_footprints: dict[Path, int] = {}
+
+
+def _entries(directory: Path, limit: int) -> list[os.DirEntry]:
+    try:
+        with os.scandir(directory) as found:
+            return list(itertools.islice(found, limit))
+    except OSError:
+        return []
+
+
+def _folder_sizes(profile: Path) -> Iterator[int]:
+    """A size for each mail folder at the top of the profile's account directories that holds something.
+
+    The profile's own ImapMail and Mail first; prefs.js is read for accounts
+    with a directory elsewhere only if those hold nothing. A folder is what
+    discovery would index: a non-empty file with a .msf summary beside it, or
+    a Maildir with a message in it. An empty Mail or ImapMail, or the empty
+    Inbox Thunderbird creates for a new account, is not mail.
+    """
+    def accounts() -> Iterator[Path]:
+        for store in ("ImapMail", "Mail"):
+            for entry in _entries(profile / store, _ACCOUNTS_SCANNED):
+                yield Path(entry.path)
+        for root, _ in mail_stores(profile)[2:]:
+            yield root
+
+    for account in accounts():
+        for entry in _entries(account, _ENTRIES_SCANNED):
+            try:
+                if entry.name.endswith(".msf"):
+                    folder = os.stat(entry.path[:-4])
+                    if stat.S_ISREG(folder.st_mode) and folder.st_size:
+                        yield folder.st_size
+                elif entry.is_dir() and not entry.name.endswith(".sbd"):
+                    for part in ("cur", "new"):
+                        messages = os.path.join(entry.path, part)
+                        if _entries(Path(messages), 1):
+                            yield os.stat(messages).st_size  # grows with the number of messages
+                            break
+            except OSError:
+                continue
+
+
 def _has_mail(profile: Path) -> bool:
-    return (profile / "ImapMail").is_dir() or (profile / "Mail").is_dir()
+    return next(_folder_sizes(profile), None) is not None
 
 
 def _last_used(profile: Path) -> float:
@@ -199,17 +251,10 @@ def find_profile() -> Path:
 
 
 def _mail_footprint(profile: Path) -> int:
-    total = 0
-    for base in ("ImapMail", "Mail"):
-        d = profile / base
-        if d.is_dir():
-            for f in d.rglob("*"):
-                try:
-                    if f.is_file():
-                        total += f.stat().st_size
-                except OSError:
-                    pass
-    return total
+    """How much mail the profile's top-level folders hold, from the same bounded look; kept for the process."""
+    if profile not in _footprints:
+        _footprints[profile] = sum(_folder_sizes(profile))
+    return _footprints[profile]
 
 
 @dataclass

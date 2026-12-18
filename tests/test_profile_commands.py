@@ -98,16 +98,15 @@ class ProfileCommandTests(unittest.TestCase):
 
     def test_status_reports_a_second_location_and_the_override(self):
         folder = self.snap_profile()
-        stale = self.home / ".thunderbird/old00000.default"
-        (stale / "Mail").mkdir(parents=True)
-        (stale.parent / "profiles.ini").write_text("[Profile0]\nName=default\nIsRelative=1\nPath=old00000.default\n",
-                                                   encoding="utf-8")
+        stale = self.classic_profile()
         result = json.loads(self.run_cli("status")[1])
         self.assertEqual((result["profile"]["path"], result["profile"]["also_found"]), (str(folder), [str(stale)]))
         self.assertTrue(any(str(stale) in warning and "TB_PROFILE" in warning for warning in result["warnings"]))
-        with patch.dict(os.environ, {"TB_PROFILE": str(stale)}):
+        empty = self.home / "empty0000.default"
+        (empty / "Mail").mkdir(parents=True)  # a directory Thunderbird made and never filled
+        with patch.dict(os.environ, {"TB_PROFILE": str(empty)}):
             result = json.loads(self.run_cli("status")[1])
-        self.assertEqual(result["profile"], {"path": str(stale), "source": "TB_PROFILE", "local_folders": 0})
+        self.assertEqual(result["profile"], {"path": str(empty), "source": "TB_PROFILE", "local_folders": 0})
         self.assertTrue(any("no downloaded mail folders" in warning for warning in result["warnings"]))
 
     def test_profile_without_mail_is_not_reported_as_an_indexed_mailbox(self):

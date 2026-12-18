@@ -49,7 +49,14 @@
   recently is used, so a copy left behind by a move from the `.deb` package
   to the Snap is not read. Within one location the choice is as before: the
   profile with the largest mail store. `TB_PROFILE` still overrides all of
-  it. See [which profile is read](docs/installation.md#which-thunderbird-profile-is-read).
+  it. "With mail" means a mail folder that holds something, in the profile's
+  `ImapMail` or `Mail` or in an account directory prefs.js names elsewhere:
+  the empty directories Thunderbird creates at first start are not mail. The
+  choice is made from directory entries at the top of each account directory
+  (bounded, never a folder's messages or subfolders), and stores are sized
+  only when several profiles of one location have mail, once per process;
+  0.7.x walked the whole mail store on every command.
+  See [which profile is read](docs/installation.md#which-thunderbird-profile-is-read).
 - **A refresh no longer replaces the index of another profile.** The index
   records the profile it was built from (a new `index_origin` table, added in
   place; no mail is parsed again). When the profile in use is another one,

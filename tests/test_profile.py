@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import mailbox
 import os
+import shutil
 from email.message import EmailMessage
 from pathlib import Path
 import sqlite3
@@ -33,7 +34,9 @@ class ProfileTests(unittest.TestCase):
         folder = self.home / root / name
         folder.mkdir(parents=True)
         if mail:
-            (folder / "ImapMail").mkdir()
+            mbox(folder / "ImapMail/example.test/INBOX")
+        else:
+            (folder / "Mail").mkdir()  # Thunderbird makes the directories at first start; that is not mail
         if used is not None:
             (folder / "prefs.js").write_text("", encoding="utf-8")
             os.utime(folder / "prefs.js", (used, used))
@@ -114,8 +117,9 @@ class ProfileTests(unittest.TestCase):
         root = self.home / ".thunderbird"
         small, large = root / "small.default", root / "large.default-release"
         for folder, size in ((small, 1), (large, 100)):
-            (folder / "Mail").mkdir(parents=True)
-            (folder / "Mail/Inbox").write_bytes(b"x" * size)
+            (folder / "Mail/Local Folders").mkdir(parents=True)
+            (folder / "Mail/Local Folders/Inbox").write_bytes(b"x" * size)
+            (folder / "Mail/Local Folders/Inbox.msf").touch()
         listed = "[Profile0]\nName=a\nIsRelative=1\nPath=small.default\n[Profile1]\nName=b\nIsRelative=1\nPath=large.default-release\n"
         marked = listed.replace("Path=small.default\n", "Path=small.default\nDefault=1\n")
         # Each case: profiles.ini, and the default Thunderbird opens when it is not the profile read.
@@ -144,8 +148,7 @@ class ProfileTests(unittest.TestCase):
                     self.assertIn(f"Thunderbird's default profile is {small}", choice.note())
                     self.assertIn("TB_PROFILE", choice.note())
         # A default without mail is reported as well; the profile with mail is read.
-        (small / "Mail/Inbox").unlink()
-        (small / "Mail").rmdir()
+        (small / "Mail/Local Folders/Inbox").write_bytes(b"")  # emptied; its directories stay
         (root / "profiles.ini").write_text(marked, encoding="utf-8")
         choice = profile.locate_profile()
         self.assertEqual((choice.path, choice.default), (large, small))
@@ -177,6 +180,70 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(profile.find_profile(), selected)
             self.assertEqual(profile._candidate_roots()[0], root)
 
+    def test_empty_mail_directories_are_not_mail_and_an_account_directory_elsewhere_is(self):
+        # A newer profile that Thunderbird started once: Mail/Local Folders exists, with nothing in it.
+        stub = self.tree(SNAP, "stub0000.default", mail=False, used=2_000_000_000)
+        (stub / "Mail/Local Folders").mkdir()
+        (stub / "Mail/Local Folders/Trash").touch()
+        (stub / "Mail/Local Folders/Trash.msf").touch()
+        populated = self.tree(".thunderbird", "old00000.default", used=1_000_000_000)
+        choice = profile.locate_profile()
+        self.assertEqual((choice.path, choice.others), (populated, ()))
+        # All of a profile's mail in an account directory of its own counts as mail too.
+        shutil.rmtree(populated / "ImapMail")
+        self.assertEqual(profile.find_profile(), stub)  # most recently used, when neither has mail
+        mbox(self.home / "data/acct/INBOX")
+        write_prefs(populated, {"mail.server.server1.directory": str(self.home / "data/acct")})
+        os.utime(populated / "prefs.js", (1_000_000_000, 1_000_000_000))
+        self.assertEqual(profile.find_profile(), populated)
+        # A Maildir folder with a message is mail; one with empty cur and new is not.
+        shutil.rmtree(self.home / "data")
+        maildir_folder = populated / "ImapMail/example.test/INBOX"
+        for part in ("cur", "new", "tmp"):
+            (maildir_folder / part).mkdir(parents=True)
+        self.assertEqual(profile.find_profile(), stub)
+        (maildir_folder / "cur/1700000000.M1.host:2,S").write_bytes(b"Subject: x\n\nbody\n")
+        self.assertEqual(profile.find_profile(), populated)
+
+    def test_discovery_looks_at_directory_entries_only_and_sizes_stores_once(self):
+        root = self.home / ".thunderbird"
+        profiles = [root / "one.default", root / "two.default-release"]
+        for number, folder in enumerate(profiles, 1):
+            mbox(folder / "ImapMail/example.test/INBOX")
+            (folder / "ImapMail/example.test/INBOX").write_bytes(b"x" * 1000 * number)
+            messages = folder / "ImapMail/example.test/Archive/cur"
+            messages.mkdir(parents=True)
+            for index in range(300):  # a Maildir folder with many message files
+                (messages / f"{index}.M1.host:2,S").write_bytes(b"Subject: x\n\nbody\n")
+            deep = folder / "ImapMail/example.test/INBOX.sbd/Old.sbd"
+            deep.mkdir(parents=True)
+            for index in range(300):
+                (deep / f"sub{index}").write_bytes(b"y")
+        (root / "profiles.ini").write_text(
+            "[Profile0]\nName=a\nIsRelative=1\nPath=one.default\n[Profile1]\nName=b\nIsRelative=1\nPath=two.default-release\n",
+            encoding="utf-8")
+        seen = []
+        real_scandir, real_stat = os.scandir, os.stat
+
+        def scandir(path):
+            seen.append(("scandir", str(path)))
+            return real_scandir(path)
+
+        def stat(path, *args, **kwargs):
+            seen.append(("stat", str(path)))
+            return real_stat(path, *args, **kwargs)
+        with patch.dict(profile._footprints, clear=True), patch.object(profile.os, "scandir", scandir), \
+                patch.object(profile.os, "stat", stat), patch.object(Path, "rglob", side_effect=AssertionError("walked")):
+            self.assertEqual(profile.find_profile(), profiles[1])  # the larger store, by its top-level folders
+            first = len(seen)
+            for _ in range(5):
+                self.assertEqual(profile.find_profile(), profiles[1])
+        # No message file and nothing below a subfolder directory was looked at.
+        self.assertFalse([path for _, path in seen if ".M1.host" in path or "Old.sbd" in path])
+        self.assertLess(first, 60)
+        # Later discoveries reuse the sizes: only the look for any mail at all is repeated.
+        self.assertLess((len(seen) - first) / 5, first)
+
     def test_linux_selection_preserves_largest_populated_profile(self):
         root = self.home / ".thunderbird"
         stub, populated = root / "empty.default", root / "mail.default-release"
@@ -184,6 +251,7 @@ class ProfileTests(unittest.TestCase):
         mail = populated / "ImapMail/example.test"
         mail.mkdir(parents=True)
         (mail / "INBOX").write_bytes(b"synthetic content")
+        (mail / "INBOX.msf").touch()
         (root / "profiles.ini").write_text("[Profile0]\nPath=empty.default\nDefault=1\n[Profile1]\nPath=mail.default-release\n", encoding="utf-8")
         with patch.object(profile.sys, "platform", "linux"):
             self.assertEqual(profile.find_profile(), populated)
