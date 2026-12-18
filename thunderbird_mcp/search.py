@@ -35,6 +35,9 @@ from . import messages as _messages
 
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 MODEL_DOWNLOAD = "about 250 MB"  # what its first use fetches; said wherever embeddings are suggested
+# The repositories fastembed downloads the two models from, which name their cache directories.
+MODEL_REPOSITORY = "qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q"
+RERANK_REPOSITORY = "jinaai/jina-reranker-v2-base-multilingual"
 EMBED_CHARS = 600  # the model truncates at 128 tokens anyway
 RRF_K = 60
 RECENCY_HALF_LIFE_DAYS = 365
@@ -107,21 +110,38 @@ def _threads() -> int:
         return 2
 
 
-def _holds_models(directory: Path) -> bool:
+def _model_complete(cache: Path, repository: str) -> bool:
+    """Whether ``cache`` holds every file of the model, as fastembed checks before it loads one offline.
+
+    fastembed keeps a model in models--<owner>--<name>, its files under
+    snapshots/<revision>, and lists them with their sizes in
+    files_metadata.json once a download is complete. An entry that is empty,
+    another model's, or cut off is not a model. A cache from before the listing
+    counts when its weights, tokenizer and configuration are there.
+    """
+    directory = cache / ("models--" + repository.replace("/", "--"))
     try:
-        return any(directory.glob("models--*"))
-    except OSError:
+        listing = directory / "files_metadata.json"
+        if listing.is_file():
+            listed = json.loads(listing.read_text(encoding="utf-8"))
+            return (isinstance(listed, dict) and any(name.endswith(".onnx") for name in listed)
+                    and all((directory / name).stat().st_size == entry["size"] for name, entry in listed.items()))
+        return any(all((snapshot / name).is_file() for name in ("tokenizer.json", "config.json"))
+                   and any(weights.stat().st_size for weights in snapshot.rglob("*.onnx"))
+                   for snapshot in (directory / "snapshots").iterdir())
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
 
 
-def model_cache_dir() -> Path:
-    """Where the embedding and reranking models are downloaded to and loaded from.
+def model_cache_dir(repository: str = MODEL_REPOSITORY) -> Path:
+    """Where a model (the embedding model by default) is downloaded to and loaded from.
 
     FASTEMBED_CACHE_PATH decides when set. Otherwise it is a per-user cache
     directory: fastembed's own default is under the system temp directory, which
-    a reboot clears, and search by meaning then needs the download again. Models
-    an earlier version left there are used where they are for as long as the
-    per-user directory has none, so that nobody downloads them twice.
+    a reboot clears, and search by meaning then needs the download again. A
+    model an earlier version left there is used where it is for as long as the
+    per-user directory does not hold all of that model's files, so that nobody
+    who could search offline has to download.
     """
     override = os.environ.get("FASTEMBED_CACHE_PATH")
     if override:
@@ -139,19 +159,19 @@ def model_cache_dir() -> Path:
         cache = Path.home() / ".cache"
     persistent = cache / "thunderbird-mcp" / "models"
     earlier = Path(tempfile.gettempdir()) / "fastembed_cache"
-    return earlier if not _holds_models(persistent) and _holds_models(earlier) else persistent
+    return earlier if not _model_complete(persistent, repository) and _model_complete(earlier, repository) else persistent
 
 
 def models_cached() -> bool:
-    """Whether a model has been downloaded to the cache directory in use."""
-    return _holds_models(model_cache_dir())
+    """Whether the embedding model is complete in the cache directory in use."""
+    return _model_complete(model_cache_dir(), MODEL_REPOSITORY)
 
 
 def _cross_encoder():
     global _reranker
     if _reranker is None:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
-        _reranker = TextCrossEncoder(RERANK_MODEL, threads=_threads(), cache_dir=str(model_cache_dir()))
+        _reranker = TextCrossEncoder(RERANK_MODEL, threads=_threads(), cache_dir=str(model_cache_dir(RERANK_REPOSITORY)))
     return _reranker
 
 

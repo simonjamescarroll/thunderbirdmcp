@@ -109,8 +109,11 @@
   to a per-user cache directory (`$XDG_CACHE_HOME/thunderbird-mcp/models` or
   `~/.cache/thunderbird-mcp/models`; `~/Library/Caches` on macOS,
   `%LOCALAPPDATA%` on Windows); `FASTEMBED_CACHE_PATH` still decides when set.
-  Nobody downloads twice: while the per-user directory holds no model and the
-  temp directory does, the models are used from there. `tbmail status` shows
+  Nobody who could search offline has to download: each model is taken from
+  the per-user directory only when all of its files are there (as fastembed
+  lists them in `files_metadata.json`), and otherwise from the temp directory
+  when that holds them all; an empty, partial or unrelated entry does not
+  count. `tbmail status` shows
   `search.model_cache` and `search.model_cached`, and `thunderbird-mcp-setup`
   ends with the note that search by meaning needs `tbmail reindex
   --embeddings`, the size of that download (about 250 MB) and where it goes.

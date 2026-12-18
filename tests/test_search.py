@@ -1,5 +1,7 @@
 """Search filtering, vector cache invalidation, and model failure recovery."""
 
+import json
+import shutil
 import os
 import tempfile
 import unittest
@@ -232,17 +234,61 @@ class ModelCacheTests(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
 
-    def test_per_user_directory_unless_only_the_temp_directory_holds_a_model(self):
+    def model(self, cache, repository=None, *, complete=True, metadata=True):
+        """A model as fastembed lays it out: files under snapshots/<revision>, listed with sizes in files_metadata.json."""
+        directory = cache / ("models--" + (repository or search.MODEL_REPOSITORY).replace("/", "--"))
+        snapshot = directory / "snapshots" / "0123abcd"
+        (snapshot / "onnx").mkdir(parents=True, exist_ok=True)
+        files = {"onnx/model.onnx": b"weights" * 10, "tokenizer.json": b"{}", "config.json": b"{}"}
+        for name, data in files.items():
+            (snapshot / name).write_bytes(data if complete or name != "onnx/model.onnx" else data[:5])  # cut off
+        if metadata:
+            (directory / "files_metadata.json").write_text(json.dumps(
+                {f"snapshots/0123abcd/{name}": {"size": len(data), "blob_id": "x"} for name, data in files.items()}))
+        return directory
+
+    def test_per_user_directory_unless_only_the_temp_directory_holds_the_model(self):
         self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.persistent, False))
         self.assertFalse(self.persistent.exists())  # asking where creates nothing
         # A model an earlier version downloaded is not downloaded again.
-        (self.earlier / "models--qdrant--some-model").mkdir(parents=True)
+        self.model(self.earlier)
         self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.earlier, True))
-        # Once the per-user directory has one, it is the place, whatever the temp directory holds.
-        (self.persistent / "models--qdrant--some-model").mkdir(parents=True)
-        self.assertEqual(search.model_cache_dir(), self.persistent)
+        # Once the per-user directory has it, that is the place, whatever the temp directory holds.
+        self.model(self.persistent)
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.persistent, True))
         with patch.dict(os.environ, {"FASTEMBED_CACHE_PATH": str(self.root / "chosen")}):
             self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.root / "chosen", False))
+
+    def test_only_the_complete_files_of_the_requested_model_make_a_directory_the_place(self):
+        whole = self.model(self.earlier)
+        # In the per-user directory: nothing usable, in each of the ways a download can leave it.
+        for name, leftover in (
+                ("an empty entry", lambda: (self.persistent / whole.name).mkdir(parents=True)),
+                ("another model", lambda: self.model(self.persistent, "qdrant/some-other-model")),
+                ("a file cut off", lambda: self.model(self.persistent, complete=False)),
+                ("a listed file missing", lambda: (self.model(self.persistent) / "snapshots/0123abcd/tokenizer.json").unlink()),
+                ("no listing and no weights", lambda: (self.model(self.persistent, metadata=False)
+                                                       / "snapshots/0123abcd/onnx/model.onnx").unlink()),
+                ("a listing that is not one", lambda: (self.model(self.persistent) / "files_metadata.json").write_text("[1"))):
+            with self.subTest(leftover=name):
+                shutil.rmtree(self.persistent, ignore_errors=True)
+                leftover()
+                # The earlier version loaded the model from the temp directory offline: so does this one.
+                self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.earlier, True))
+        # Each model is looked for by itself: the reranker is not there, so it goes to the per-user directory.
+        self.assertEqual(search.model_cache_dir(search.RERANK_REPOSITORY), self.persistent)
+        self.model(self.earlier, search.RERANK_REPOSITORY)
+        self.assertEqual(search.model_cache_dir(search.RERANK_REPOSITORY), self.earlier)
+        # A cache written before fastembed kept a listing counts when the weights and tokenizer are there.
+        shutil.rmtree(self.persistent, ignore_errors=True)
+        self.model(self.persistent, metadata=False)
+        self.assertEqual(search.model_cache_dir(), self.persistent)
+
+    def test_repository_names_are_those_fastembed_stores_the_models_under(self):
+        from fastembed import TextEmbedding
+        from fastembed.rerank.cross_encoder import TextCrossEncoder
+        self.assertEqual(TextEmbedding._get_model_description(search.MODEL).sources.hf, search.MODEL_REPOSITORY)
+        self.assertEqual(TextCrossEncoder._get_model_description(search.RERANK_MODEL).sources.hf, search.RERANK_REPOSITORY)
 
     def test_other_systems_and_a_home_without_xdg(self):
         del os.environ["XDG_CACHE_HOME"]
@@ -261,6 +307,14 @@ class ModelCacheTests(unittest.TestCase):
             search._cross_encoder()
         for loaded in (embedding, reranker):
             self.assertEqual(loaded.call_args.kwargs["cache_dir"], str(self.persistent))
+        # Each from where its own files are.
+        self.model(self.earlier, search.RERANK_REPOSITORY)
+        with patch.object(search, "_model", None), patch.object(search, "_reranker", None), \
+                patch.object(fastembed, "TextEmbedding") as embedding, patch.object(cross_encoder, "TextCrossEncoder") as reranker:
+            search._embedder()
+            search._cross_encoder()
+        self.assertEqual((embedding.call_args.kwargs["cache_dir"], reranker.call_args.kwargs["cache_dir"]),
+                         (str(self.persistent), str(self.earlier)))
 
 
 class FakeModel:

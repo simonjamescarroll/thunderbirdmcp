@@ -455,9 +455,10 @@ retrieval; its first run downloads the embedding model, about 250 MB. Models are
 kept in a per-user cache directory that survives a reboot
 (`$XDG_CACHE_HOME/thunderbird-mcp/models` or `~/.cache/thunderbird-mcp/models`;
 `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows), or in
-`FASTEMBED_CACHE_PATH` when that is set. Models an earlier version downloaded
-under the system temp directory (`/tmp/fastembed_cache`) are used from there
-until a reboot clears it; the next download then goes to the per-user
+`FASTEMBED_CACHE_PATH` when that is set. A model an earlier version downloaded
+under the system temp directory (`/tmp/fastembed_cache`) is used from there for
+as long as the per-user directory does not hold all of that model's files; once
+a reboot has cleared the temp directory, the next download goes to the per-user
 directory. `tbmail status` shows the directory in use as `search.model_cache`.
 
 ```bash
