@@ -692,7 +692,8 @@ def _state_due(prior, folder: Folder) -> bool:
 
 
 def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder], deadline: float | None = None,
-                  listed: Collection[str] = ()) -> tuple[list[Folder], list[Folder]]:
+                  listed: Collection[str] = (), unlisted: Collection[str] = (),
+                  timed_out: dict[str, float] | None = None) -> tuple[list[Folder], list[Folder]]:
     """Split indexed folders whose read/starred state is not current into (due, unrecorded).
 
     ``due`` folders keep state in their files, which changed since it was read:
@@ -703,7 +704,9 @@ def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder], deadline:
     such listing starts or goes on after ``deadline`` (time.monotonic()): a
     Maildir not listed in full counts as due, since nothing says its state is
     current. ``listed`` names Maildir folders already known to be current,
-    which are not listed again.
+    which are not listed again; ``unlisted`` names ones not to list, which
+    count as due. A listing cut off by the deadline is added to ``timed_out``
+    with the seconds it had.
     """
     from . import maildir
     seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
@@ -723,11 +726,16 @@ def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder], deadline:
                 continue
             current = False
             # A changed directory is due without a listing: the refresh makes its own.
-            if prior["dir_mtime"] == folder.dir_mtime and (deadline is None or time.monotonic() < deadline):
+            if (prior["dir_mtime"] == folder.dir_mtime and folder.name not in unlisted
+                    and (deadline is None or time.monotonic() < deadline)):
+                listing_started = time.monotonic()
                 try:
                     current = maildir.fingerprint_matches(
                         conn, maildir.snapshot(folder.path, folder.name, deadline=deadline))
-                except (OSError, ValueError, sqlite3.OperationalError):  # Includes the deadline.
+                except TimeoutError:
+                    if timed_out is not None:
+                        timed_out[folder.name] = deadline - listing_started
+                except (OSError, ValueError, sqlite3.OperationalError):
                     pass
             if not current:
                 due.append(folder)

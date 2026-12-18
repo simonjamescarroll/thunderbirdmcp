@@ -283,6 +283,30 @@ class StatusParsingTests(StateFixture):
                          {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"})
         self.assertFalse(result["freshness"]["current"])
 
+    def test_maildir_whose_listing_for_state_took_a_whole_budget_is_not_listed_by_every_search(self):
+        box = self.maildir("Inbox", {f"m{number}": 0 for number in range(40)})
+        self.refresh()
+
+        def slow(state):
+            time.sleep(0.05)
+            return original(state)
+        original = maildir._signature
+        stale = {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"}
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.2"}), \
+                patch.object(maildir, "_signature", side_effect=slow), \
+                patch.object(maildir, "snapshot", wraps=maildir.snapshot) as listed:
+            for _ in range(2):
+                result = self.find("numbat", unread=True)
+                self.assertEqual(listed.call_count, 1)  # The second search does not spend its budget again.
+                self.assertEqual(result["freshness"]["state_stale"], stale)
+            # New mail changes the directory: the folder is tried again.
+            (box / "cur" / "new").write_bytes(stored("new", 0, subject="Numbat").split(b"\n", 1)[1])
+            later = time.time() + 10
+            os.utime(box / "cur", (later, later))
+            self.find("numbat", unread=True)
+            self.assertGreater(listed.call_count, 1)
+        self.assertEqual({key[2] for key in freshness._interrupted}, {"pop.example.test/Inbox"})
+
     def test_maildir_found_current_is_not_listed_again_after_a_refresh_that_ran_out_of_time(self):
         self.maildir("Inbox", {"one": 0})
         self.refresh()
