@@ -18,6 +18,21 @@
   folder gets one when this version parses it in full (`tbmail reindex --full`
   for folders that have not changed since an earlier version) (#12).
 
+- **Thunderbird's own message count next to the indexed one.** On IMAP
+  accounts Thunderbird leaves a deleted or moved message in the
+  folder's local file, unmarked, until the folder is compacted, so the index
+  holds mail the folder no longer shows (#12). It cannot tell which messages
+  those are, but Thunderbird's `folderCache.json` says how many messages each
+  folder has. `tbmail folders` / `list_folders` and `tbmail reindex` now show
+  that count beside the indexed one and explain a difference (`cause`:
+  `awaiting_compaction`, with the advice to compact the folder and reindex, or
+  `not_downloaded`); `tbmail status` lists the largest differences in
+  `index.thunderbird_counts` and warns about them; and a search whose results
+  come from a folder with more messages than Thunderbird lists says so in
+  `diagnostics.uncompacted` (printed by `tbmail search`). Counts are compared
+  only while both describe the same file. README and FAQ have a new section on
+  counts that do not match.
+
 ### Changed
 
 - **`tbmail reindex` and `tbmail folders` print a summary, not JSON.** As with

@@ -153,6 +153,9 @@ def search_email(
     and get_email_reference for a citation you can reuse in another session.
     Changed folders are refreshed first; freshness says how current results are.
     live_inbox=True also lists newer IMAP INBOX matches separately, unranked.
+    diagnostics.uncompacted, when present, names result folders whose file
+    holds more messages than Thunderbird lists: results from them can include
+    mail the user already deleted or moved, until the folder is compacted.
     """
     building = _index_build_status()
     if not _index.default_db_path().is_file():
@@ -184,6 +187,10 @@ def search_email(
         result["snippet"] = result.get("snippet", "").replace("\x02", "»").replace("\x03", "«")
     response = {"count": len(results), "results": results,
                 "diagnostics": getattr(results, "diagnostics", {}), "freshness": fresh}
+    # An IMAP folder's file keeps deleted and moved mail until it is compacted,
+    # and nothing in the file tells such a message from a current one.
+    if stale_mail := _status.uncompacted({result["folder_path"] for result in results}):
+        response["diagnostics"]["uncompacted"] = stale_mail
     state, notices = response["diagnostics"].get("state", {}), []
     if state.get("unavailable"):
         # Nothing searched keeps this state: say so, not "no unread mail".
@@ -308,6 +315,10 @@ def list_folders(account: str | None = None) -> dict:
     messages its file held and skipped counts those not indexed, by reason:
     deleted (marked deleted in Thunderbird, in the file until it is compacted),
     unparseable or too_large; skipped_at locates the latter two.
+    thunderbird is Thunderbird's own count of the folder, when it is current;
+    note and cause explain a difference: awaiting_compaction (an IMAP folder's
+    file still holds mail deleted or moved in Thunderbird, which is indexed
+    until the folder is compacted) or not_downloaded (not in the file).
     """
     if not _index.default_db_path().is_file():
         return {"error": "Index not built yet. Run reindex first.", "folders": []}
@@ -324,10 +335,13 @@ def list_folders(account: str | None = None) -> dict:
             + where + "GROUP BY e.folder ORDER BY e.folder", params
         ).fetchall()
         audits = _status.folder_audits(conn)
+        compared = _status.thunderbird_differences(conn, {r["folder"] for r in rows})
         folders = [{"folder": r["folder"], "messages": r["messages"],
                     "indexed": (dt.datetime.fromtimestamp(r["indexed_at"], dt.timezone.utc).isoformat()
                                 if r["indexed_at"] else None),
-                    **audits.get(r["folder"], {})} for r in rows]
+                    **audits.get(r["folder"], {}),
+                    **{key: value for key, value in compared.get(r["folder"], {}).items() if key != "indexed"}}
+                   for r in rows]
         return {"folder_count": len(folders),
                 "total_messages": sum(r["messages"] for r in folders), "folders": folders}
     finally:
@@ -423,7 +437,8 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
     running it is not refreshed and the result says so.
     folders lists each folder parsed by this call: in_file (messages its file
     holds), indexed, and skipped by reason (deleted: marked deleted in
-    Thunderbird and awaiting compaction; unparseable; too_large).
+    Thunderbird and awaiting compaction; unparseable; too_large), with
+    thunderbird, note and cause as in list_folders.
     deferred_folders changed while being read and keep their previous index.
     """
     with _build_lock:
@@ -452,9 +467,15 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
     if getattr(stats, "deferred", None):
         result["deferred_folders"] = stats.deferred
     if getattr(stats, "audits", None):
+        conn = _index.connect(read_only=True)
+        try:
+            compared = _status.thunderbird_differences(conn, set(stats.audits))
+        finally:
+            conn.close()
         result["folders"] = [
             {"folder": name, "indexed": audit.found - sum(audit.skipped.values()),
-             **_status.audit_entry(audit.found, audit.skipped, audit.examples)}
+             **_status.audit_entry(audit.found, audit.skipped, audit.examples),
+             **{key: value for key, value in compared.get(name, {}).items() if key != "indexed"}}
             for name, audit in sorted(stats.audits.items())]
     if last:
         result["last_background_build"] = last["outcome"]

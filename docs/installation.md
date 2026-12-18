@@ -212,6 +212,7 @@ commands can use `--account`.
 | --- | --- |
 | Profile not found | The error lists the directories searched for `profiles.ini`. Set `TB_PROFILE` to the profile directory (Thunderbird: Help > Troubleshooting Information > Profile Folder) and run `tbmail accounts`. |
 | Local search has no recent messages | Let Thunderbird download the folders, then run `tbmail reindex`; use `--live` for current server mail. |
+| A folder shows more or fewer messages than in Thunderbird | Run `tbmail folders`: it compares the index, the folder's file and Thunderbird's own count. On IMAP, deleted or moved mail stays in the file until you compact the folder in Thunderbird; then run `tbmail reindex`. See the [FAQ](faq.md#why-does-a-folder-list-more-or-fewer-messages-than-thunderbird-shows). |
 | One mailbox must be searchable right away | Run `tbmail reindex --folder NAME` with a name from `tbmail folders`; only that folder is parsed. |
 | Maildir profile | Reindex to discover `cur` and `new` files. Temporary files are excluded. |
 | Credential or keyring error | Run from your logged-in desktop session and set credentials for the selected account and protocol. |

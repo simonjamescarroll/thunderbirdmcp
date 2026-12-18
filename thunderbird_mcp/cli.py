@@ -450,6 +450,21 @@ def _local_counts(result: dict, args: argparse.Namespace) -> str:
 
 _SKIP_REASONS = {"deleted": "deleted in Thunderbird, in the file until the folder is compacted",
                  "unparseable": "could not be parsed", "too_large": "over the size limit"}
+# Why a folder's indexed count differs from Thunderbird's, and what to do: said once, not per folder.
+_COUNT_CAUSES = {
+    "awaiting_compaction": ("deleted or moved mail not yet compacted away",
+                            "Mail deleted or moved in Thunderbird stays in an IMAP folder's file until the folder is "
+                            "compacted, and is indexed until then: compact the folder in Thunderbird (right-click > "
+                            "Compact), then run tbmail reindex."),
+    "not_downloaded": ("not downloaded for offline use",
+                       "Mail that Thunderbird has not downloaded for offline use is not in the folder's file: "
+                       "search it with --live."),
+}
+
+
+def _count_advice(folders: list[dict]) -> list[str]:
+    causes = {folder.get("cause") for folder in folders}
+    return [advice for cause, (_, advice) in _COUNT_CAUSES.items() if cause in causes]
 
 
 def _folder_line(folder: dict, indexed: int) -> list[str]:
@@ -457,6 +472,12 @@ def _folder_line(folder: dict, indexed: int) -> list[str]:
     line = f"{_safe(folder['folder'])}: {indexed} indexed"
     if "in_file" in folder:
         line += f" of {folder['in_file']} in the file"
+    if "thunderbird" in folder:
+        listed = folder["thunderbird"]["messages"]
+        line += f" · Thunderbird lists {listed}"
+        if folder.get("cause") in _COUNT_CAUSES:
+            line += (f" ({abs(indexed - listed)} {'fewer' if listed < indexed else 'more'}: "
+                     f"{_COUNT_CAUSES[folder['cause']][0]})")
     lines = [line]
     for reason, count in folder.get("skipped", {}).items():
         lines.append(f"  {count} not indexed: {_SKIP_REASONS.get(reason, _safe(reason))}")
@@ -464,7 +485,7 @@ def _folder_line(folder: dict, indexed: int) -> list[str]:
         where = f"byte {item['offset']}" if item.get("offset") is not None else _safe(item.get("file", "?"))
         lines.append(f"    {_safe(item['reason'])} at {where} ({item.get('bytes', '?')} bytes"
                      + (f", {_safe(item['error'])}" if item.get("error") else "") + ")")
-    if folder.get("note"):
+    if folder.get("note") and folder.get("cause") not in _COUNT_CAUSES:
         lines.append("  " + _safe(folder["note"]))
     return lines
 
@@ -525,6 +546,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
             lines.append("\n" + _safe(warning))
         if result.get("diagnostics", {}).get("state", {}).get("note"):
             lines.append("\n" + _safe(result["diagnostics"]["state"]["note"]))
+        if diagnostics.get("uncompacted"):
+            lines.append("\n" + _safe(diagnostics["uncompacted"]["note"]))
         if result.get("freshness"):
             lines.append("\n" + _freshness(result["freshness"]))
         inbox = result.get("live_inbox")
@@ -549,6 +572,7 @@ def render(result: dict, args: argparse.Namespace) -> str:
                          f"({result['messages_removed']} messages)")
         for folder in result.get("folders", []):
             lines.extend(_folder_line(folder, folder["indexed"]))
+        lines.extend(_count_advice(result.get("folders", [])))
         if result.get("deferred_folders"):
             lines.append("Changed while being read, previous index kept (run tbmail reindex again): "
                          + ", ".join(_safe(name) for name in result["deferred_folders"]))
@@ -562,7 +586,7 @@ def render(result: dict, args: argparse.Namespace) -> str:
         lines = [f"{result['folder_count']} folders, {result['total_messages']} messages indexed"]
         for folder in result["folders"]:
             lines.extend(_folder_line(folder, folder["messages"]))
-        return "\n".join(lines)
+        return "\n".join(lines + _count_advice(result["folders"]))
     if args.command == "password-import":
         lines = []
         for entry in result.get("entries", []):

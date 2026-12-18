@@ -619,6 +619,43 @@ folder has a record once this version has parsed it in full: a folder unchanged
 since an earlier version gets one from `tbmail reindex --full`, and a folder
 whose new mail a search indexed gets it back from the next `tbmail reindex`.
 
+### When a folder's count does not match Thunderbird
+
+The index reads Thunderbird's mail files, and a file can hold other messages
+than the folder shows:
+
+- **More, on IMAP accounts.** Deleting or moving a message there
+  changes the server and Thunderbird's own folder database, but the copy in the
+  local file stays as it is, with no deleted mark, until the folder is
+  compacted. (Local Folders and POP3 mark such a message in the file; those are
+  skipped and counted as `deleted`. This was checked in Thunderbird's source
+  for IMAP; every other account type that does not mark deletions in the file
+  is reported the same way.) Thunderbird offers to compact by itself
+  only once about 500 MB would be saved (`mail.purge_threshold_mb`), so most
+  IMAP folders hold some deleted or moved mail, and the index includes it: it
+  cannot tell which messages those are without the server or Thunderbird's
+  summary files, which it does not parse. To remove them, compact the folder in
+  Thunderbird (right-click > Compact, or File > Compact Folders) and run
+  `tbmail reindex`.
+- **Fewer.** A message Thunderbird has not downloaded for offline use is not in
+  the file. `tbmail search --live` / `search_live_email` reads it from the
+  server.
+
+Thunderbird's own count of each folder comes from `folderCache.json` in the
+profile, which Thunderbird saves about a minute after a change. `tbmail folders`
+prints it next to the indexed count (`45 indexed of 45 in the file · Thunderbird
+lists 45`) and explains a difference; `list_folders` returns it as
+`thunderbird`, `note` and `cause` (`awaiting_compaction` or `not_downloaded`),
+`tbmail status` lists the largest differences in `index.thunderbird_counts`, and
+a search whose results come from a folder holding more messages than Thunderbird
+lists says so in `diagnostics.uncompacted`. A folder is compared only while
+both counts describe the same file: not when the file changed after Thunderbird
+last saved its counts, nor when it changed since it was indexed.
+
+Two other things make a list shorter than a folder: a search with words returns
+one result per conversation, and copies with the same Message-ID are one result
+(both are counted in the output, see above).
+
 Upgrading to v0.3 rebuilds the derived FTS index once and reparses existing
 folders to extract attachment text. Run `tbmail reindex --embeddings` after
 `uv sync --locked`, or let the installed indexing service finish the backfill.

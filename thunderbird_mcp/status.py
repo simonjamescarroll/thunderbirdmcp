@@ -5,11 +5,16 @@ from __future__ import annotations
 import datetime as dt
 import importlib.metadata
 import json
+import os
 import sqlite3
 from pathlib import Path
 
 from . import index
-from .profile import discover_folders, find_profile
+from .profile import discover_folders, find_profile, thunderbird_counts
+
+
+# How many folders whose count differs from Thunderbird's mail_status names.
+DIFFERENCES_LISTED = 10
 
 
 def _iso(timestamp: int | float | None) -> str | None:
@@ -40,6 +45,94 @@ def folder_audits(conn) -> dict[str, dict]:
         skipped = json.loads(row["skipped"])
         audits[row["folder"]] = audit_entry(row["found"], skipped["counts"], skipped["examples"])
     return audits
+
+
+def thunderbird_differences(conn, names=None, profile: Path | None = None) -> dict[str, dict]:
+    """Indexed folders whose message count Thunderbird itself keeps, with what a difference means.
+
+    ``names`` limits the answer to those folders. A folder is compared only
+    when both counts describe the same file: Thunderbird saved its counts no
+    earlier than the file last changed, and the index has the file as it is
+    now. An IMAP account leaves a deleted or moved message in the file,
+    unmarked, until the folder is compacted (nsImapMailFolder::
+    DeleteStoreMessages removes it only from a store that cannot be
+    compacted), so such a file can hold more messages than Thunderbird lists;
+    it holds fewer when some were never downloaded. Any account that does not
+    mark deletions in its files (all but Local Folders, POP3 and feeds) gets
+    that explanation.
+    """
+    from . import freshness
+    try:
+        # Without TB_PROFILE, finding the profile can size every mail file: once per process.
+        counts, saved = thunderbird_counts(profile or freshness._profile())
+    except (OSError, ValueError):
+        return {}
+    if not counts:
+        return {}
+    known = {row[1] for row in conn.execute("PRAGMA table_info(folders)")}
+    rows = conn.execute("SELECT folder, path, mtime, count" + (", keeps_state" if "keeps_state" in known else "")
+                        + " FROM folders WHERE path IS NOT NULL AND mtime IS NOT NULL").fetchall()
+    result = {}
+    for row in rows:
+        if names is not None and row["folder"] not in names:
+            continue
+        path = Path(row["path"])
+        ours = counts.get(os.path.normcase(str(path)))
+        if ours is None or saved < row["mtime"]:
+            continue
+        try:
+            # A Maildir's indexed time is that of its newest message file, not the directory's.
+            if path.is_file() and path.stat().st_mtime != row["mtime"]:
+                continue
+        except OSError:
+            continue
+        indexed, listed = row["count"] or 0, ours["messages"]
+        entry = {"indexed": indexed, "thunderbird": {**ours, "as_of": _iso(saved)}}
+        on_server = "keeps_state" in known and not row["keeps_state"]
+        if indexed > listed:
+            entry["note"] = f"{indexed - listed} more than the {listed} Thunderbird lists."
+            if on_server:
+                entry["cause"] = "awaiting_compaction"
+                entry["note"] += (" Mail deleted or moved in Thunderbird stays in this account's folder file until"
+                                  " the folder is compacted, and is indexed until then: compact the folder in"
+                                  " Thunderbird (right-click > Compact), then run tbmail reindex.")
+        elif indexed < listed:
+            entry["note"] = f"{listed - indexed} fewer than the {listed} Thunderbird lists."
+            if on_server:
+                entry["cause"] = "not_downloaded"
+                entry["note"] += (" Those are not in the folder's file, usually because Thunderbird has not downloaded"
+                                  " them for offline use; local search cannot see them, live search can.")
+        result[row["folder"]] = entry
+    return result
+
+
+def uncompacted(names) -> dict | None:
+    """Which of the folders ``names`` are known to hold mail Thunderbird no longer lists, for a search to say so."""
+    if not names:
+        return None
+    try:
+        conn = index.connect(read_only=True)
+    except sqlite3.Error:
+        return None
+    try:
+        found = {name: entry for name, entry in thunderbird_differences(conn, set(names)).items()
+                 if entry.get("cause") == "awaiting_compaction"}
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if not found:
+        return None
+    folders = [{"folder": name, "indexed": entry["indexed"], "thunderbird": entry["thunderbird"]["messages"]}
+               for name, entry in found.items()]
+    folders.sort(key=lambda folder: folder["thunderbird"] - folder["indexed"])  # Largest surplus first.
+    first, others = folders[0], len(folders) - 1
+    return {"folders": folders, "note": (
+        "Results can include mail already deleted or moved in Thunderbird: "
+        f"{first['folder']} holds {first['indexed'] - first['thunderbird']} more messages than the "
+        f"{first['thunderbird']} Thunderbird lists" + (f", and {others} more folder(s) likewise" if others else "")
+        + ". Such mail stays in the folder's file until the folder is compacted: compact it in Thunderbird "
+        "(right-click > Compact), then reindex.")}
 
 
 def mail_status(check_network: bool = False, account: str | None = None) -> dict:
@@ -104,6 +197,19 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
             unindexed = sum(count for reason, count in skipped.items() if reason != "deleted")
             if unindexed:
                 result["warnings"].append(f"{unindexed} message(s) could not be indexed; tbmail folders shows where.")
+            compared = thunderbird_differences(conn, profile=profile) if folders is not None else {}
+            differing = sorted((name for name, entry in compared.items() if "note" in entry),
+                               key=lambda name: -abs(compared[name]["indexed"] - compared[name]["thunderbird"]["messages"]))
+            result["index"]["thunderbird_counts"] = {
+                "folders_compared": len(compared), "folders_differing": len(differing),
+                "largest_differences": [
+                    {"folder": name, "indexed": compared[name]["indexed"],
+                     "thunderbird": compared[name]["thunderbird"]["messages"],
+                     **({"cause": compared[name]["cause"]} if "cause" in compared[name] else {})}
+                    for name in differing[:DIFFERENCES_LISTED]]}
+            if differing:
+                result["warnings"].append(f"{len(differing)} folder(s) hold a different number of messages than "
+                                          "Thunderbird lists; tbmail folders explains each.")
             exists = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'"
             ).fetchone()
