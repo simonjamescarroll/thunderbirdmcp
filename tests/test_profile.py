@@ -7,12 +7,16 @@ import os
 from email.message import EmailMessage
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from thunderbird_mcp import index, maildir, outgoing, profile
 from test_accounts import account_prefs
+
+
+SNAP = "snap/thunderbird/common/.thunderbird"
 
 
 class ProfileTests(unittest.TestCase):
@@ -24,8 +28,131 @@ class ProfileTests(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
 
-    def test_missing_profile_explains_override(self):
-        with self.assertRaisesRegex(FileNotFoundError, "Set TB_PROFILE"):
+    def tree(self, root: str, name: str = "abcd1234.default", *, mail: bool = True, used: float | None = None) -> Path:
+        """A profile listed by the profiles.ini of a location under the synthetic home."""
+        folder = self.home / root / name
+        folder.mkdir(parents=True)
+        if mail:
+            (folder / "ImapMail").mkdir()
+        if used is not None:
+            (folder / "prefs.js").write_text("", encoding="utf-8")
+            os.utime(folder / "prefs.js", (used, used))
+        (self.home / root / "profiles.ini").write_text(
+            f"[Profile0]\nName=default\nIsRelative=1\nPath={name}\nDefault=1\n\n[General]\nVersion=2\n", encoding="utf-8")
+        return folder
+
+    def test_missing_profile_lists_every_location_and_explains_override(self):
+        with self.assertRaisesRegex(FileNotFoundError, "Set TB_PROFILE") as result:
+            profile.find_profile()
+        self.assertIsInstance(result.exception, profile.ProfileNotFound)
+        for root in profile._candidate_roots():
+            self.assertIn(str(root), str(result.exception))
+        self.assertIn(str(self.home / SNAP), str(result.exception))
+
+    def test_each_standard_location_is_found_on_its_own(self):
+        locations = (".thunderbird", ".config/thunderbird", ".mozilla-thunderbird", SNAP,
+                     "snap/thunderbird/current/.config/thunderbird",
+                     ".var/app/org.mozilla.Thunderbird/.thunderbird",
+                     ".var/app/org.mozilla.thunderbird/.thunderbird",
+                     ".var/app/org.mozilla.thunderbird_esr/.thunderbird")
+        for number, location in enumerate(locations):
+            with self.subTest(location=location):
+                self.home = Path(self.temporary.name) / str(number)
+                with patch.object(Path, "home", return_value=self.home):
+                    selected = self.tree(location)
+                    choice = profile.locate_profile()
+                self.assertEqual(choice.path, selected)
+                self.assertEqual(choice.source, str(self.home / location / "profiles.ini"))
+                self.assertEqual((choice.others, choice.unreadable, choice.note()), ((), (), None))
+
+    def test_xdg_config_home_is_used_only_when_absolute(self):
+        selected = self.tree("xdg/thunderbird")
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "xdg")}):
+            self.assertEqual(profile.find_profile(), selected)
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": "xdg"}), self.assertRaises(profile.ProfileNotFound):
+            profile.find_profile()
+
+    def test_profile_with_mail_wins_over_an_empty_one_in_an_earlier_location(self):
+        # The reported case: an unused ~/.thunderbird beside the Snap's profile.
+        self.tree(".thunderbird", "old00000.default", mail=False, used=2_000_000_000)
+        selected = self.tree(SNAP, used=1_000_000_000)
+        choice = profile.locate_profile()
+        self.assertEqual(choice.path, selected)
+        self.assertEqual(choice.others, ())
+
+    def test_most_recently_used_location_wins_and_the_other_is_reported(self):
+        classic = self.tree(".thunderbird", "old00000.default", used=1_000_000_000)
+        snap = self.tree(SNAP, used=1_000_000_000)
+        flatpak = self.tree(".var/app/org.mozilla.Thunderbird/.thunderbird", "flat0000.default", mail=False, used=1_900_000_000)
+        # A copy that Thunderbird has not used since ties with its original: the first location stays.
+        self.assertEqual(profile.find_profile(), classic)
+        for newer, older in ((snap, classic), (classic, snap)):
+            os.utime(newer / "prefs.js", (1_800_000_000, 1_800_000_000))
+            os.utime(older / "prefs.js", (1_700_000_000, 1_700_000_000))
+            choice = profile.locate_profile()
+            self.assertEqual((choice.path, choice.others), (newer, (older,)))
+            self.assertIn(str(older), choice.note())
+            self.assertIn("TB_PROFILE", choice.note())
+        # session.json counts as use too; a profile without mail never competes.
+        (snap / "session.json").write_text("{}", encoding="utf-8")
+        os.utime(snap / "session.json", (1_850_000_000, 1_850_000_000))
+        self.assertEqual(profile.find_profile(), snap)
+        self.assertNotIn(flatpak, profile.locate_profile().others)
+        with patch.dict(os.environ, {"TB_PROFILE": str(flatpak)}):
+            choice = profile.locate_profile()
+        self.assertEqual((choice.path, choice.source, choice.note()), (flatpak, "TB_PROFILE", None))
+
+    @unittest.skipIf(sys.platform == "win32", "Symbolic links need a privilege on Windows")
+    def test_one_profile_reached_through_two_locations_is_one_profile(self):
+        self.tree(SNAP)
+        (self.home / ".thunderbird").symlink_to(self.home / SNAP, target_is_directory=True)
+        choice = profile.locate_profile()
+        self.assertEqual(choice.path, self.home / ".thunderbird/abcd1234.default")
+        self.assertEqual(choice.others, ())
+
+    def test_default_profile_of_a_location_follows_thunderbird(self):
+        root = self.home / ".thunderbird"
+        small, large = root / "small.default", root / "large.default-release"
+        for folder, size in ((small, 1), (large, 100)):
+            (folder / "Mail").mkdir(parents=True)
+            (folder / "Mail/Inbox").write_bytes(b"x" * size)
+        listed = "[Profile0]\nName=a\nIsRelative=1\nPath=small.default\n[Profile1]\nName=b\nIsRelative=1\nPath=large.default-release\n"
+        cases = (
+            ("", large),  # No default named: the largest mail store, as before.
+            ("[Profile2]\nName=gone\nIsRelative=1\nPath=missing.default\nDefault=1\n", large),
+            ("[InstallABCDEF0123456789]\nDefault=small.default\nLocked=1\n", small),
+            (f"[InstallABCDEF0123456789]\nDefault={small}\n", small),
+            # Two installations disagree, so neither is known to be the one in use.
+            ("[Install01]\nDefault=small.default\n[Install02]\nDefault=large.default-release\n", large),
+            ("[Install01]\nDefault=missing.default\n", large),
+        )
+        for extra, expected in cases:
+            with self.subTest(extra=extra):
+                (root / "profiles.ini").write_text(listed + extra, encoding="utf-8")
+                self.assertEqual(profile.find_profile(), expected)
+        marked = listed.replace("Path=small.default\n", "Path=small.default\nDefault=1\n")
+        (root / "profiles.ini").write_text(marked, encoding="utf-8")
+        self.assertEqual(profile.find_profile(), small)
+        # An installation's own default is what Thunderbird opens, before Default=1.
+        (root / "profiles.ini").write_text(marked + "[Install01]\nDefault=large.default-release\n", encoding="utf-8")
+        self.assertEqual(profile.find_profile(), large)
+
+    def test_profiles_file_paths_follow_thunderbird(self):
+        root = self.home / ".thunderbird"
+        root.mkdir()
+        elsewhere = self.home / "elsewhere"
+        (elsewhere / "Mail").mkdir(parents=True)
+        (root / "relative.default").mkdir()
+        # An absolute path is used as written; a relative one marked absolute names nothing.
+        (root / "profiles.ini").write_bytes(
+            b"\xef\xbb\xbf[Profile0]\nName=a\nIsRelative=0\nPath=relative.default\n"
+            + f"[Profile1]\nName=b\nIsRelative=0\nPath={elsewhere}\n".encode())
+        self.assertEqual(profile.find_profile(), elsewhere)
+        (root / "profiles.ini").write_text("[Profile0]\nName=a\nIsRelative=0\nPath=relative.default\n", encoding="utf-8")
+        with self.assertRaises(profile.ProfileNotFound):
+            profile.find_profile()
+        (root / "profiles.ini").write_text("[Profile0]\nName=a\nIsRelative=1\nPath=deleted.default\n", encoding="utf-8")
+        with self.assertRaises(profile.ProfileNotFound):
             profile.find_profile()
 
     def test_macos_profile_root_and_literal_percent_path(self):
@@ -76,9 +203,15 @@ class ProfileTests(unittest.TestCase):
         root = self.home / ".thunderbird"
         root.mkdir()
         (root / "profiles.ini").write_text("not an ini file", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "Set TB_PROFILE") as result:
+        with self.assertRaisesRegex(profile.ProfileNotFound, "Set TB_PROFILE") as result:
             profile.find_profile()
+        self.assertIn(f"Could not read: {root / 'profiles.ini'}", str(result.exception))
         self.assertNotIn("not an ini file", str(result.exception))
+        # Another location still works, and the unread file is not passed over in silence.
+        selected = self.tree(SNAP)
+        choice = profile.locate_profile()
+        self.assertEqual((choice.path, choice.unreadable), (selected, (root / "profiles.ini",)))
+        self.assertIn(str(root / "profiles.ini"), choice.note())
 
 
 def write_prefs(path: Path, prefs: dict) -> None:
