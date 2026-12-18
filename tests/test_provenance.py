@@ -53,10 +53,16 @@ class ProvenanceTests(unittest.TestCase):
     def subjects(self):
         return self.column("subject")
 
-    def forget_origin(self):
-        """Leave the index as a version without the record built it."""
+    def forget_origin(self, schema_3: bool = False):
+        """Leave the index as a version without the record built it; ``schema_3`` as 0.6.0 and 0.7.0 did."""
         conn = sqlite3.connect(self.db)
         conn.execute("DROP TABLE IF EXISTS index_origin")
+        if schema_3:
+            conn.execute("DROP TABLE IF EXISTS folder_audit")
+            for column in ("tail_size", "dir_mtime", "anchor_id", "anchor_offset", "anchor_length", "anchor_digest",
+                           "tail_base_size", "tail_base_mtime"):
+                conn.execute(f"ALTER TABLE folders DROP COLUMN {column}")
+            conn.execute("PRAGMA user_version=3")
         conn.commit()
         conn.close()
 
@@ -124,7 +130,7 @@ class ProvenanceTests(unittest.TestCase):
                     self.forget_origin()
                 self.a.parent.rename(offline)
                 try:
-                    self.assertIn("is not on disk now", self.refused(self.b))
+                    self.assertIn("tbmail reindex --full" if legacy else "is not on disk now", self.refused(self.b))
                     self.refused(self.b, deadline=time.monotonic() + 30)
                     empty = self.root / "empty.default"
                     empty.mkdir(exist_ok=True)
@@ -153,6 +159,11 @@ class ProvenanceTests(unittest.TestCase):
                 # Local Directory changed in Thunderbird; the old copy is still on disk.
                 mbox(new / "INBOX", "External mail")
                 write_prefs(only, {"mail.server.server1.directory": str(new)})
+                if legacy:
+                    # Without the record nothing shows that the old copy was this profile's:
+                    # refused, but not as another profile to select.
+                    self.assertNotIn("TB_PROFILE=" + str(old), self.refused(only))
+                    continue
                 stats = self.build(only)
                 self.assertEqual((stats.messages_added, stats.messages_removed), (1, 1))
                 self.assertEqual(self.subjects(), ["External mail"])
@@ -190,7 +201,7 @@ class ProvenanceTests(unittest.TestCase):
         folders = index.discover_folders(self.a)
         spelled = Path(str(self.a).replace("aaaa.default", "AAAA.Default"))  # a file system that ignores case
         try:
-            self.assertEqual(index.other_profile(conn, rows, spelled, folders), self.a)  # not there: compared by path
+            self.assertEqual(index.other_profile(conn, rows, spelled, folders).origin, self.a)  # not there: by path
             with patch.object(index.os.path, "samefile", return_value=True) as same:
                 self.assertIsNone(index.other_profile(conn, rows, spelled, folders))
             same.assert_called_once_with(str(self.a), spelled)
@@ -234,21 +245,60 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(self.origin(), str(self.a))
         self.refused(self.b)
 
-    def test_index_without_a_record_or_any_profile_folder_is_not_emptied_by_an_empty_profile(self):
-        # Every indexed folder is in an account directory of its own: the paths name no profile.
-        only, store = self.root / "only.default", self.root / "data" / "ext"
-        mbox(store / "INBOX", "External mail")
-        write_prefs(only, {"mail.server.server1.directory": str(store)})
+    def test_index_without_a_record_is_not_adopted_where_its_files_are_not_this_profiles(self):
+        # Two profiles whose mail is all in account directories of their own, with the same folder names.
+        profiles = {}
+        for name in ("first", "second"):
+            profiles[name] = self.root / f"{name}.default"
+            mbox(self.root / f"external-{name}" / "account" / "INBOX", f"Mail of the {name}")
+            write_prefs(profiles[name], {"mail.server.server1.directory": str(self.root / f"external-{name}" / "account")})
         self.db.unlink(missing_ok=True)
-        self.build(only)
-        self.forget_origin()
+        self.build(profiles["first"])
+        self.forget_origin(schema_3=True)
+        message = self.refused(profiles["second"])
+        self.assertIn("tbmail reindex --full", message)
+        self.assertIn(str(self.root / "external-first" / "account" / "INBOX"), message)
+        self.assertNotIn("TB_PROFILE=" + str(self.root / "external-first"), message)  # not a profile to select
+        self.refused(profiles["second"], deadline=time.monotonic() + 30)
+        # Nor by a profile that has none of its folders, or no folders at all.
+        self.refused(self.b)
         decoy = self.root / "decoy.default"
         decoy.mkdir()
-        stats = self.build(decoy)
-        self.assertEqual((stats.messages_removed, stats.folders_kept, self.subjects()), (0, 1, ["External mail"]))
-        self.assertIsNone(self.origin())  # and the empty profile does not become its owner
-        self.assertEqual(self.build(only).folders_indexed, 0)
-        self.assertEqual(self.origin(), str(only))
+        self.refused(decoy)
+        self.assertIsNone(self.origin())
+        # Its own profile reads the files it indexed: adopted without a word.
+        self.assertEqual(self.build(profiles["first"]).messages_removed, 0)
+        self.assertEqual(self.origin(), str(profiles["first"]))
+
+    def test_upgraded_index_of_an_unchanged_profile_is_adopted_silently(self):
+        # As 0.6.0 or 0.7.0 left it: accounts inside the profile and one outside it.
+        outside = self.root / "data" / "ext"
+        mbox(outside / "INBOX", "External inbox")
+        mbox(outside / "Old", "External old")
+        mbox(self.a / "ImapMail/work.test/Trash", "Binned")
+        mbox(self.a / "ImapMail/work.test/Archive", "Archived")
+        write_prefs(self.a, {"mail.server.server7.directory": str(outside)})
+        self.build()
+        self.forget_origin(schema_3=True)
+        # Since then: a folder deleted inside the profile and one outside it, and the bin emptied.
+        (self.a / "ImapMail/work.test/Archive").unlink()
+        (outside / "Old").unlink()
+        (self.a / "ImapMail/work.test/Trash").write_bytes(b"")
+        mbox(self.a / "Mail/Local Folders/Later", "Later note")
+        for attempt in ("first refresh after the upgrade", "the next one"):
+            with self.subTest(attempt=attempt):
+                stats = self.build()
+                self.assertEqual(self.subjects(), ["External inbox", "Later note", "Work inbox", "Work note"])
+                self.assertEqual((stats.folders_kept, self.origin()), (0, str(self.a)))
+        # At search time too, on a fresh copy of that upgraded index.
+        self.db.unlink()
+        (self.a / "Mail/Local Folders/Later").unlink()
+        self.build()
+        self.forget_origin(schema_3=True)
+        mbox(self.a / "Mail/Local Folders/Later", "Later note")
+        with patch.dict(os.environ, {"TB_PROFILE": str(self.a)}):
+            found = server.search_email("later", semantic=False)
+        self.assertEqual((found["count"], found["freshness"]["current"], self.origin()), (1, True, str(self.a)))
 
     def origin(self):
         conn = sqlite3.connect(self.db)
