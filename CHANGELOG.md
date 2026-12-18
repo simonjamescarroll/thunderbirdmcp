@@ -48,6 +48,15 @@
   the notice now also gives the terminal command, `tbmail search --live
   --unread`.
 
+### Changed
+
+- The `search_email` tool description is shorter: 1,328 characters instead of
+  1,693 (0.6.0: 728), for clients with small local models, and it now says that
+  an empty answer explains itself in `diagnostics.warnings`. Left to the README:
+  the cap of five results by meaning, `diagnostics.related_withheld`, and that
+  changed folders are refreshed before a search. No tool, argument or default
+  changed.
+
 ## 0.7.0 — 2026-12-18
 
 Exact-first search with phrases, `subject:` and unread/starred filters; search that

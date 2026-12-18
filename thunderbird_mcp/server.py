@@ -124,29 +124,26 @@ def search_email(
 ) -> dict:
     """Search local mail by words or meaning, returning durable references.
 
-    query accepts "quoted phrases" (exact wording, required), subject:word or
-    subject:"exact phrase" (repeatable), from:, to:, folder:, after:YYYY-MM-DD,
-    before:YYYY-MM-DD, has:attachment, attachment:filename, and is:unread,
-    is:read, is:starred, is:unstarred. Extracted attachment text is searchable
-    alongside message bodies.
-    Results are messages with every query word; when there are none, related
-    ones (most of the words, or close in meaning: at most 5 such, and only if
-    some query word occurs in the mail). match="all" never falls
-    back; match="any" lists both, exact first. Nothing pads the list, so it
-    may be short or empty. Each result's match_type is all_terms, some_terms
-    or meaning; diagnostics.related_withheld counts the related results that
-    match="any" would add at the same limit (absent for match="all").
-    account limits the search to one account's mail: IMAP, POP3 or Local Folders.
-    Separate sender/recipient/folder filters are literal substring matches.
-    since and until accept ISO dates; until includes that whole calendar day.
-    unread/starred cover Local Folders and POP3 mail only: IMAP accounts are
-    left out and named in diagnostics; use search_live_email for those.
+    query accepts "quoted phrases" (exact), subject:word, from:, to:, folder:,
+    after:YYYY-MM-DD, before:YYYY-MM-DD, has:attachment, attachment:filename
+    and is:unread, is:read, is:starred, is:unstarred. Extracted attachment
+    text is searched with message bodies.
+    Returns the messages with every query word, or else related ones (most of
+    the words, or close in meaning); match_type says which. Nothing pads the
+    list: it may be short or empty, and diagnostics.warnings then says why and
+    which words to drop. match="all" never falls back; match="any" lists
+    both, exact first.
+    account limits the search to one account. Separate sender/recipient/folder
+    filters are literal substring matches. since and until accept ISO dates;
+    until includes that whole calendar day.
+    unread/starred cover Local Folders and POP3 mail only; use
+    search_live_email for IMAP accounts.
     Empty query lists recent mail. Set semantic=False for quick keyword search;
     set deduplicate_threads=False when you need every matching message.
     Use get_email(reference=...) for the body, get_thread for its conversation,
     and get_email_reference for a citation you can reuse in another session.
-    Changed folders are refreshed first; freshness says how current results are.
-    live_inbox=True also lists newer IMAP INBOX matches separately, unranked.
+    freshness says how current results are. live_inbox=True also lists newer
+    IMAP INBOX matches separately, unranked.
     """
     building = _index_build_status()
     if not _index.default_db_path().is_file():
