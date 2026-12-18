@@ -156,6 +156,16 @@
   messages: when a search word finds nothing, not even as the start of a word,
   it also matches such a word one edit away. Corrections towards words in three
   or more messages are unchanged.
+- Local search returns at most 5 results by meaning alone (`match_type:
+  meaning`), the closest by cosine, in `auto` and `any`, and only for a query
+  at least one of whose words (other than common words, or its spelling
+  correction, a quoted phrase or a `subject:` term) occurs in the searched
+  mail; otherwise `diagnostics.warnings` says that no search word occurs there.
+  On a real mailbox of tens of thousands of messages most nonsense strings
+  returned 1–20 results by meaning: the closest of that many messages stands
+  several standard deviations above the mean even for noise, so the two
+  thresholds alone let more through as a mailbox grows. Related results by
+  keywords are not capped.
 - Event edits and deletions and task reads no longer need the native companion;
   task changes still do.
 - `create_event` limits the description to what fits one iCalendar line after

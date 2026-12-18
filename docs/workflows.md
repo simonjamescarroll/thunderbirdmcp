@@ -99,7 +99,8 @@ A new local search first indexes mail added to the searched folders within
 `TB_SEARCH_REFRESH_SECONDS` and reports it in `freshness`; continuation pages do not.
 Local snapshots follow the [query syntax and `match` modes](../README.md#search-and-indexing)
 of `search_email`: a snapshot holds the messages that match every word, or the
-related ones when there are none, and `match="any"` holds both.
+related ones when there are none, and `match="any"` holds both; results by
+meaning alone are capped at 5 there too.
 `filters` accepts `unread` and `starred` for both sources. Locally they cover
 Local Folders and POP3 mail only: Thunderbird does not keep the read/starred
 state of IMAP accounts in its mail files, so those accounts are left out and

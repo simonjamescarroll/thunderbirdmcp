@@ -130,7 +130,8 @@ def search_email(
     is:read, is:starred, is:unstarred. Extracted attachment text is searchable
     alongside message bodies.
     Results are messages with every query word; when there are none, related
-    ones (most of the words, or close in meaning). match="all" never falls
+    ones (most of the words, or close in meaning: at most 5 such, and only if
+    some query word occurs in the mail). match="all" never falls
     back; match="any" lists both, exact first. Nothing pads the list, so it
     may be short or empty. Each result's match_type is all_terms, some_terms
     or meaning; diagnostics.related_withheld counts the related results that

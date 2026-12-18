@@ -397,6 +397,14 @@ list, so it can return fewer results than the limit, or none.
   query's average over the mailbox (or the searched account; this second
   condition applies from 100 embedded messages). Phrases, `subject:` terms and
   filters still apply to them.
+- Results by meaning alone (`match_type: meaning`) are capped at the 5 closest,
+  in every mode and at any mailbox size: every query has nearest neighbours,
+  and on a large mailbox ever more of them pass both thresholds. They are
+  returned only when at least one query word other than common words like
+  "the" (or its spelling correction, a quoted phrase or a `subject:` term)
+  occurs somewhere in the searched mail, so a made-up word or a stray string
+  finds nothing; `diagnostics.warnings` then says so. Results related by their
+  words (`some_terms`) are not capped.
 - `match` (`--match`) selects the tiers: `auto` (default) as above; `all` only
   messages with every word, never related ones; `any` both, exact first.
 - Each result has `match_type`: `all_terms`, `some_terms` or `meaning`.
