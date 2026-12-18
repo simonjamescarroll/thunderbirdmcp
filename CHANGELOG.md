@@ -91,14 +91,11 @@
   `search.model_cache` and `search.model_cached`, and `thunderbird-mcp-setup`
   ends with the note that search by meaning needs `tbmail reindex
   --embeddings`, the size of that download (about 250 MB) and where it goes.
-- The `search_email` tool description is kept short for clients with small
-  local models: 1,660 characters with everything this release adds to it
-  (grouping, the last-resort tier, uncompacted folders), against 1,693 in
-  0.7.0 and 728 in 0.6.0. It says that an empty answer explains itself in
-  `diagnostics.warnings`. Left to the README: the cap of five results by
-  meaning, `diagnostics.related_withheld`, `diagnostics.folders_searched` and
-  that changed folders are refreshed before a search. No tool, argument or
-  default changed.
+- The `search_email` tool description stays short for clients with small local
+  models: 1,660 characters with everything this release adds to it (grouping,
+  the last-resort tier, uncompacted folders), against 1,328 in 0.7.1 and 1,693
+  in 0.7.0. `diagnostics.folders_searched` is left to the README. No tool,
+  argument or default changed.
 
 ### Fixed
 
@@ -148,49 +145,22 @@
   `--keyword`), `match="all"`, and a default search with usable embeddings are
   as strict as before; `search_page(semantic=true)` follows the same rule and
   reports such a snapshot as incomplete when more messages share a word.
-- **A search that finds nothing says why**, in `diagnostics.warnings` and in
-  `tbmail search`: the words that occur in no searched mail (search again
-  without them), that no message has enough of the words, or that a quoted
-  phrase or `subject:` term is what nothing meets; and, where only words were
-  compared because no embeddings are stored, that `tbmail reindex
-  --embeddings` builds them.
-- **Starting the MCP server after upgrading no longer empties the index.**
-  0.7.0 runs one refresh at server start on an upgraded index. With
-  `TB_PROFILE` set only in the shell that built the index, and another profile
-  found by the MCP client's process, that refresh took every indexed folder
-  for deleted and removed all messages and embeddings without a word;
-  `tbmail reindex` did the same, as in 0.6.0. Together with the refusal above
-  ("A refresh no longer replaces the index of another profile") the rule is
-  now one: a refresh at server start, before a search or by `tbmail reindex`
-  drops a folder that is not on disk only if the mail store that held it is
-  there to say so. It stops with the message naming both profiles when the
-  index was built from another profile that is still on disk. It keeps the
-  rows, and reports `folders_kept`, `messages_kept` and a `notice`, when the
-  folder was indexed from a mail directory of the profile (ImapMail, Mail, or
-  an account's own directory in prefs.js) that is missing now, for example
-  unmounted, or from an account's own directory that is there but holds nothing
-  at all (the mount point of a volume that is not mounted), and when the
-  profile in use has no mail folders and the indexed one is no longer on disk.
-  Only `tbmail reindex --full` makes the index match the profile in use
-  whatever it held. A search under a profile without mail folders, or under
-  another profile than the indexed one, reports that as its one freshness
-  message instead of "up to date" or a list of "changed folders". A folder
-  deleted in Thunderbird and an account removed with its mail are handled as
-  before.
-- `thunderbird-mcp-setup --bridge` no longer points an installed package's
-  user to an `addon` directory that does not exist (the add-on is only in a
-  source checkout) or to a `docs/bridge.md` they do not have: it says where the
-  add-on is and links the guide. Where it finds a Snap or Flatpak Thunderbird
-  directory (`~/snap/thunderbird`, the default on Ubuntu, or
-  `~/.var/app/org.mozilla.Thunderbird`) it adds that those builds are confined,
-  are not expected to reach the native-messaging host, and that the bridge has
-  not been made to work with them. The bridge guide says so before its install
-  steps instead of after them, and so do the README and the steps
-  `bridge_status` returns when the add-on is not connected.
-- `tbmail search --unread` (or `--read`, `--starred`, `--unstarred`) on an IMAP
-  account pointed to the MCP tool call `search_live_email(unread=True)` only;
-  the notice now also gives the terminal command, `tbmail search --live
-  --unread`.
+- **One rule for what a refresh may remove.** 0.7.1 keeps the mail of a folder
+  whose mail store is absent, and this release refuses to refresh an index
+  built from another profile (above). Together: a refresh at server start,
+  before a search or by `tbmail reindex` drops a folder that is not on disk
+  only if the mail store that held it is there to say so. It stops with the
+  message naming both profiles when the index was built from another profile.
+  It keeps the rows, and reports `folders_kept`, `messages_kept` and a
+  `notice`, when the folder was indexed from a mail directory of the profile
+  that is missing now, or from an account's own directory that is there but
+  holds nothing at all (the mount point of a volume that is not mounted), and
+  when the profile in use has no mail folders and the indexed one is no longer
+  on disk. Only `tbmail reindex --full` makes the index match the profile in
+  use whatever it held; in 0.7.1 it kept such folders too. A search under a
+  profile without mail folders, or under another profile than the indexed one,
+  reports that as its one freshness message instead of "up to date" or a list
+  of "changed folders".
 - `thunderbird-mcp-setup --apply` reports what its index build kept
   (`folders_kept`, `messages_kept` and the notice) and repeats the notice
   after the JSON report, as it does for a profile problem.
@@ -206,6 +176,57 @@
   environment variable or system keyring". The error now gives the commands:
   `tbmail password-set --account ID --protocol imap`, and on Linux `tbmail
   password-import --from-thunderbird` for the password Thunderbird saved.
+
+## 0.7.1 — 2026-12-18
+
+Fixes for upgrading from 0.6.0. Most important: starting the MCP server or refreshing
+no longer removes indexed mail when the mail store it came from is not found.
+
+### Fixed
+
+- A local search that finds nothing says why, in `diagnostics.warnings` and in
+  `tbmail search`. Since 0.7.0 one word that occurs in no mail outweighs the
+  rest of a short query, so `dentist appointment` returned nothing where 0.6.0
+  listed the dentist's message, with no hint, also when the embedding model
+  could not be loaded ("keyword results are shown", and none were). The answer
+  now names the words that occur in no searched mail and says to search again
+  without them, or that no message has enough of the words, or that a quoted
+  phrase is exact. When no embeddings are stored, which is the state after
+  `thunderbird-mcp-setup` and a plain `tbmail reindex`, it adds that only words
+  were compared and that `tbmail reindex --embeddings` builds them. A keyword
+  search (`--keyword`, `semantic=False`) or `match="all"` whose words occur
+  nowhere says so as well. Results are unchanged.
+- Starting the MCP server after upgrading no longer empties the index when the
+  server sees another profile than the one that was indexed. 0.7.0 runs one
+  refresh at server start on an upgraded index; with `TB_PROFILE` set only in
+  the shell that built the index, and an empty profile found by the MCP
+  client's process, that refresh took every indexed folder for deleted and
+  removed all messages and embeddings without a word. `tbmail reindex` and
+  `thunderbird-mcp-setup --apply` did the same in that situation, as in 0.6.0.
+  A refresh now drops a folder that is not on disk only if the mail store that
+  held it is there: not when the profile in use has no mail folders and the
+  folder was indexed from elsewhere, and not when the folder was indexed from a
+  mail directory of the profile (ImapMail, Mail, or an account's own
+  directory in prefs.js) that is missing now, for example unmounted. The rows
+  stay, `reindex` reports `folders_kept`, `messages_kept` and a `notice` naming
+  `TB_PROFILE`, and a search reports a profile without mail folders in
+  `freshness.error` instead of "up to date". A folder deleted in Thunderbird,
+  an account removed with its mail, and a deliberate change to another profile
+  that has mail are handled as before.
+- `thunderbird-mcp-setup --bridge` no longer points an installed package's
+  user to an `addon` directory that does not exist (the add-on is only in a
+  source checkout) or to a `docs/bridge.md` they do not have: it says where the
+  add-on is and links the guide. Where it finds a Snap or Flatpak Thunderbird
+  directory (`~/snap/thunderbird`, the default on Ubuntu, or
+  `~/.var/app/org.mozilla.Thunderbird`) it adds that those builds are confined,
+  are not expected to reach the native-messaging host, and that the bridge has
+  not been made to work with them. The bridge guide says so before its install
+  steps instead of after them, and so do the README and the steps
+  `bridge_status` returns when the add-on is not connected.
+- `tbmail search --unread` (or `--read`, `--starred`, `--unstarred`) on an IMAP
+  account pointed to the MCP tool call `search_live_email(unread=True)` only;
+  the notice now also gives the terminal command, `tbmail search --live
+  --unread`.
 - `tbmail search` says in plain words why a changed folder was not refreshed
   and what to do, instead of a reason code: `needs_background_refresh` reads
   "too large to refresh during a search; run `tbmail reindex`". An index built
@@ -219,6 +240,15 @@
   also matched to a word one edit away that occurs in just one or two messages,
   and in a small mailbox most words do, so a correctly spelt word could return
   mail about something else with nothing to say why.
+
+### Changed
+
+- The `search_email` tool description is shorter: 1,328 characters instead of
+  1,693 (0.6.0: 728), for clients with small local models, and it now says that
+  an empty answer explains itself in `diagnostics.warnings`. Left to the README:
+  the cap of five results by meaning, `diagnostics.related_withheld`, and that
+  changed folders are refreshed before a search. No tool, argument or default
+  changed.
 
 ## 0.7.0 — 2026-12-18
 
