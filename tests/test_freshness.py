@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from thunderbird_mcp import cli, freshness, imap, index, live, maildir, oauth, outgoing, server
 from test_accounts import account_prefs
-from test_index import MailFixture, mail
+from test_index import FakeClock, MailFixture, mail
 from test_live import FakeIMAP
 
 
@@ -111,10 +111,10 @@ class FreshnessTests(MailFixture):
     def test_exhausted_budget_is_reported_and_not_retried_for_the_same_folder_state(self):
         def slow(path, *tail, **options):
             for message in original(path, *tail, **options):
-                time.sleep(0.2)
+                clock.advance(0.2)
                 yield message
-        original = index._iter_messages
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+        original, clock = index._iter_messages, FakeClock()
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
                 patch.object(index, "_iter_messages", side_effect=slow) as parsed:
             result = self.search()
             self.assertEqual(parsed.call_count, 1)
@@ -514,10 +514,11 @@ class FreshnessTests(MailFixture):
         real = index._tail_anchor
 
         def slow(*args):
-            time.sleep(0.3)
+            clock.advance(0.3)
             return real(*args)
-        with patch.object(index, "_tail_anchor", side_effect=slow) as anchors:
-            stats = self.refresh(deadline=time.monotonic() + 0.2)
+        clock = FakeClock()
+        with patch.object(time, "monotonic", clock), patch.object(index, "_tail_anchor", side_effect=slow) as anchors:
+            stats = self.refresh(deadline=clock() + 0.2)
         self.assertEqual(anchors.call_count, 1)  # No second anchor is hashed after the deadline.
         # The unchanged Maildir too: without a listing nothing says it is unchanged.
         self.assertEqual(sorted(stats.unrefreshed), ["imap.example.test-1/Archive", "imap.example.test-1/INBOX",
@@ -527,10 +528,10 @@ class FreshnessTests(MailFixture):
         real_signature = maildir._signature
 
         def slow_signature(state):
-            time.sleep(0.05)
+            clock.advance(0.05)
             return real_signature(state)
-        with patch.object(maildir, "_signature", side_effect=slow_signature):
-            stats = self.refresh(deadline=time.monotonic() + 0.2, only={"imap.example.test-1/Notes"})
+        with patch.object(time, "monotonic", clock), patch.object(maildir, "_signature", side_effect=slow_signature):
+            stats = self.refresh(deadline=clock() + 0.2, only={"imap.example.test-1/Notes"})
         self.assertEqual((stats.unrefreshed, stats.folders_deferred), (["imap.example.test-1/Notes"], 0))
         self.assertEqual(self.refresh(deadline=time.monotonic() + 5).unrefreshed, [])
 
@@ -541,11 +542,12 @@ class FreshnessTests(MailFixture):
         real = maildir.snapshot
 
         def slow(*args, **kwargs):
-            time.sleep(0.3)
+            clock.advance(0.3)
             return real(*args, **kwargs)
-        # The planning listing fits the budget; the validating one starts in time but ends past it.
-        with patch.object(maildir, "snapshot", side_effect=slow):
-            stats = self.refresh(deadline=time.monotonic() + 0.5, only={"imap.example.test-1/Notes"})
+        clock = FakeClock()
+        # The planning listing fits the budget; the validating one is called in time but runs past it.
+        with patch.object(time, "monotonic", clock), patch.object(maildir, "snapshot", side_effect=slow):
+            stats = self.refresh(deadline=clock() + 0.5, only={"imap.example.test-1/Notes"})
         self.assertEqual((stats.unrefreshed, stats.folders_indexed, stats.folders_deferred),
                          (["imap.example.test-1/Notes"], 0, 0))
         conn = sqlite3.connect(self.db)
@@ -642,9 +644,10 @@ class FreshnessTests(MailFixture):
         def slow_full_parse(path, *tail, **options):
             for message in original(path, *tail, **options):
                 if not tail:
-                    time.sleep(0.4)
+                    clock.advance(0.4)
                 yield message
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.3"}), \
+        clock = FakeClock()
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.3"}), \
                 patch.object(index, "_iter_messages", side_effect=slow_full_parse):
             result = server.search_email("dingo", semantic=False)
         self.assertEqual(result["count"], 1)
@@ -656,9 +659,10 @@ class FreshnessTests(MailFixture):
 
         def slow(path, *tail, **options):
             for message in original(path, *tail, **options):
-                time.sleep(0.2)
+                clock.advance(0.2)
                 yield message
-        with patch.object(index, "_iter_messages", side_effect=slow) as parsed:
+        clock = FakeClock()
+        with patch.object(time, "monotonic", clock), patch.object(index, "_iter_messages", side_effect=slow) as parsed:
             with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}):
                 self.search()
                 self.search()
@@ -825,12 +829,12 @@ class FreshnessTests(MailFixture):
         self.assertEqual(self.search()["count"], 1)  # Small enough at the real rate.
 
     def test_full_parse_needed_after_another_process_changed_the_folder_gets_the_budget_left_after_the_lock(self):
-        real, calls = index._tail_anchor, []
+        real, calls, clock = index._tail_anchor, [], FakeClock()
 
         def an_old_version_reparses_while_this_pass_waits(*args):
             calls.append(True)
             if len(calls) == 2:
-                time.sleep(0.8)  # The lock wait, then reading the new anchor, took most of the budget.
+                clock.advance(0.8)  # The lock wait, then reading the new anchor, took most of the budget.
             anchor = real(*args)
             if len(calls) == 1:
                 conn = sqlite3.connect(self.db)
@@ -839,7 +843,7 @@ class FreshnessTests(MailFixture):
                 conn.close()
             return anchor
         # A full parse fits the budget planned for, not what is left of it.
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "1"}), \
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "1"}), \
                 patch.object(index, "_tail_anchor", side_effect=an_old_version_reparses_while_this_pass_waits), \
                 patch.object(index, "SEARCH_PARSE_BYTES_PER_SECOND", 2 * self.inbox.stat().st_size), \
                 patch.object(index, "_iter_messages") as parsed:
@@ -855,26 +859,46 @@ class FreshnessTests(MailFixture):
                                + mail("first", body="Prepended").as_bytes() + b"\n" + data)
         self.touch(self.inbox, 30)
         before = self.rows()
-        writer, waits = sqlite3.connect(self.db, check_same_thread=False), []
-        real_anchor = index._tail_anchor
+        writer, locked, waits, clock = sqlite3.connect(self.db, check_same_thread=False), [], [], FakeClock()
+        waiting, real_anchor, real_connect = threading.Event(), index._tail_anchor, index.connect
 
         def another_writer_takes_the_lock(*args):
             # Planning is done without the write lock; the parse needs it.
-            if not waits:
+            if not locked:
+                locked.append(True)
                 writer.execute("BEGIN IMMEDIATE")
-                waits.append(threading.Timer(0.8, writer.rollback))
-                waits[0].start()
             return real_anchor(*args)
+
+        def traced(sql):
+            # Called as the statement starts, before SQLite waits for the lock.
+            if sql.startswith("BEGIN IMMEDIATE"):
+                waits.append(sql)
+                waiting.set()
+
+        def connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            conn.set_trace_callback(traced)
+            return conn
+
+        def release_after_a_long_wait():
+            # Only once this pass waits for the lock: four fifths of its budget go to that wait.
+            waiting.wait(60)
+            clock.advance(80)
+            writer.rollback()
+        releaser = threading.Thread(target=release_after_a_long_wait)
+        releaser.start()
         try:
-            with patch.object(index, "_tail_anchor", side_effect=another_writer_takes_the_lock), \
-                    patch.object(index, "SEARCH_PARSE_BYTES_PER_SECOND", 2 * self.inbox.stat().st_size), \
+            with patch.object(time, "monotonic", clock), patch.object(index, "connect", side_effect=connect), \
+                    patch.object(index, "_tail_anchor", side_effect=another_writer_takes_the_lock), \
+                    patch.object(index, "SEARCH_PARSE_BYTES_PER_SECOND", self.inbox.stat().st_size / 50), \
                     patch.object(index, "_iter_messages") as parsed:
-                stats = self.refresh(deadline=time.monotonic() + 1, only={"imap.example.test-1/INBOX"})
+                # The parse takes 50 s: it fits the 100 s budget, not the 20 s left after the wait.
+                stats = self.refresh(deadline=clock() + 100, only={"imap.example.test-1/INBOX"})
         finally:
-            for wait in waits:
-                wait.join()
+            waiting.set()
+            releaser.join()
             writer.close()
-        self.assertEqual(len(waits), 1)
+        self.assertEqual(waits, ["BEGIN IMMEDIATE"])
         parsed.assert_not_called()  # Its row did not change; the wait still spent the budget.
         self.assertEqual((stats.unrefreshed, stats.too_large, stats.folders_indexed),
                          (["imap.example.test-1/INBOX"], ["imap.example.test-1/INBOX"], 0))
@@ -893,40 +917,41 @@ class FreshnessTests(MailFixture):
 
     def test_lock_waits_after_a_slow_step_share_the_remaining_budget(self):
         self.downgrade_to_version_3()
-        real = index._migrate
+        real, clock = index._migrate, FakeClock()
 
         def slow_migrate(*args, **kwargs):
-            time.sleep(1.2)  # Connecting took most of the budget.
+            clock.advance(9.8)  # Connecting took most of the budget.
             return real(*args, **kwargs)
         writer = sqlite3.connect(self.db)
         writer.execute("BEGIN IMMEDIATE")
         try:
-            with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "2"}), \
+            with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "10"}), \
                     patch.object(index, "_migrate", side_effect=slow_migrate):
-                started = time.monotonic()
+                started = time.perf_counter()
                 result = server.search_email("wombat", semantic=False)
-                elapsed = time.monotonic() - started
+                elapsed = time.perf_counter() - started
         finally:
             writer.rollback()
             writer.close()
         self.assertEqual(result["freshness"]["stale"]["reason"], "index_busy")
-        # About 2 s when the waits share the budget; 1.2 s plus a whole 2 s wait when they
-        # do not. The wide margin keeps a slow CI machine from failing this.
-        self.assertLess(elapsed, 2.8)
+        # The lock is never released, so the search waits for it in real time: the 0.2 s left
+        # of the budget when the waits share it, the whole 10 s when the migration's wait does not.
+        self.assertLess(elapsed, 5)
 
     def test_folder_whose_budget_went_to_setup_is_not_remembered_as_interrupted(self):
         original, real_connect = index._iter_messages, index.connect
 
         def slow(path, *tail, **options):
             for message in original(path, *tail, **options):
-                time.sleep(0.3)
+                clock.advance(0.3)
                 yield message
 
         def slow_connect(*args, **kwargs):
             if not kwargs.get("read_only"):
-                time.sleep(0.25)  # Waiting for another writer's lock, say.
+                clock.advance(0.25)  # Waiting for another writer's lock, say.
             return real_connect(*args, **kwargs)
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.4"}), \
+        clock = FakeClock()
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.4"}), \
                 patch.object(index, "connect", side_effect=slow_connect), \
                 patch.object(index, "_iter_messages", side_effect=slow) as parsed:
             self.assertEqual(self.search()["freshness"]["stale"]["reason"], "time_budget")
@@ -935,7 +960,7 @@ class FreshnessTests(MailFixture):
         self.assertEqual(parsed.call_count, 2)  # Tried again: it never had the budget to itself.
 
     def test_imap_session_setup_and_logout_stay_within_the_deadline(self):
-        events = []
+        events, clock = [], FakeClock()
 
         class Socket:
             def settimeout(self, value):
@@ -944,15 +969,15 @@ class FreshnessTests(MailFixture):
         class Server:
             def __init__(self, host, port, timeout):
                 events.append(("wait", timeout, time.monotonic()))
-                time.sleep(0.2)
+                clock.advance(0.2)
                 self.sock = Socket()
 
             def starttls(self, ssl_context):
-                time.sleep(0.2)
+                clock.advance(0.2)
                 return "OK", [b""]
 
             def authenticate(self, mechanism, respond):
-                time.sleep(0.2)
+                clock.advance(0.2)
                 respond(b"")
                 return "OK", [b""]
 
@@ -967,20 +992,21 @@ class FreshnessTests(MailFixture):
 
         def access_token(config, protocol):
             events.append(("wait", config["timeout"], time.monotonic()))
-            time.sleep(0.2)
+            clock.advance(0.2)
             return "synthetic-token"
         config = {"imap_host": "imap.example.test", "imap_port": 143, "imap_user": "reader", "imap_tls": "starttls",
                   "imap_auth": "oauth2", "timeout": 15, "account_id": "account1"}
-        with patch.object(imap.imaplib, "IMAP4", Server), patch.object(oauth, "access_token", access_token), \
+        with patch.object(time, "monotonic", clock), patch.object(imap.imaplib, "IMAP4", Server), \
+                patch.object(oauth, "access_token", access_token), \
                 patch.object(oauth, "xoauth2", return_value="synthetic-payload"):
             deadline = time.monotonic() + 2
             with self.assertRaises(TimeoutError), imap.session(config=config, deadline=deadline):
-                time.sleep(deadline - time.monotonic() + 0.01)  # The server stalls past the deadline.
+                clock.advance(deadline - time.monotonic() + 0.01)  # The server stalls past the deadline.
                 raise TimeoutError
             waits = [event for event in events if event[0] == "wait"]
             self.assertEqual(len(waits), 5)  # Token, connect, STARTTLS, login, CAPABILITY.
             for _, value, at in waits:
-                self.assertTrue(0 < value <= deadline - at + 0.01, (value, deadline - at))
+                self.assertTrue(0 < value <= deadline - at, (value, deadline - at))
             self.assertEqual(events[-1], ("shutdown",))  # No LOGOUT round trip after the deadline.
             events.clear()
             with self.assertRaises(RuntimeError), imap.session(config=config, deadline=time.monotonic() + 30):

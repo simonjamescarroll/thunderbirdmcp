@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from email.message import EmailMessage
 from pathlib import Path
@@ -28,6 +29,24 @@ def mail(mid="one", subject="Project update", body="A synthetic project message.
             msg[name] = value
     msg.set_content(body)
     return msg
+
+
+class FakeClock:
+    """Stands in for time.monotonic; only a test's simulated slow step moves it.
+
+    Patch it over ``time.monotonic`` itself, so every module reads the same
+    clock: a time budget is then spent exactly where the test says, however
+    slow the machine. SQLite's lock waits still take real time.
+    """
+
+    def __init__(self):
+        self.now = time.monotonic()
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
 
 
 class MailFixture(unittest.TestCase):
