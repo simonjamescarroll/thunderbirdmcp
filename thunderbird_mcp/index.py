@@ -1600,10 +1600,11 @@ def store_absent(profile: Path, missing: Iterable[str], recorded: dict, profile_
 
     stores, accounts = mail_directories(profile)
     homes = [resolved(directory) for directory in (*stores, *accounts)]
-    # Thunderbird keeps files of its own in every account directory, so one that is
-    # there but holds nothing at all is a mount point without its volume.
-    absent = [resolved(directory) for directory in stores if not is_directory(directory)]
-    absent += [resolved(directory) for directory in accounts if not is_directory(directory, with_content=True)]
+    # A mail directory that had indexed folders and is there with nothing at all in it
+    # is a mount point without its volume: Thunderbird keeps files of its own in every
+    # account directory, and an account directory in Mail and ImapMail.
+    absent = [resolved(directory) for directory in (*stores, *accounts)
+              if not is_directory(directory, with_content=True)]
 
     def within(path: Path, directories: list[Path]) -> bool:
         # A Maildir account directory can be the folder itself.

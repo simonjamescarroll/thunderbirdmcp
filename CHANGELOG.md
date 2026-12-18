@@ -206,7 +206,8 @@
   disk only if the mail store that held it is there to say so. It keeps the
   rows, and reports `folders_kept`, `messages_kept` and a `notice`, when the
   folder was indexed from a mail directory of the profile that is missing now,
-  or from an account's own directory that is there but holds nothing at all
+  or from a mail directory (`Mail`, `ImapMail`, or an account's own) that is
+  there but holds nothing at all
   (the mount point of a volume that is not mounted), also when that directory
   is itself the folder, as a Maildir account directory can be. Only `tbmail reindex
   --full` makes the index match the profile in use whatever it held; in 0.7.1

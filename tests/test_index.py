@@ -600,9 +600,18 @@ class AbsentStoreTests(MailFixture):
         self.imap.rename(away)
         self.assertEqual(self.outcome(self.refresh()), (0, 0, 2, 3))
         # The account was removed from Thunderbird, mail included: nothing names its directory any more.
+        # With another account's directory beside it, ImapMail is plainly there and the folders go.
         prefs.write_text("")
+        (self.profile / "ImapMail" / "other.test").mkdir()
         self.assertEqual(self.outcome(self.refresh()), (2, 3, 0, 0))
         self.assertEqual(self.folders(), ["Local Folders/Notes"])
+
+    def test_removing_the_only_account_of_a_store_leaves_what_an_unmounted_volume_leaves(self):
+        # ImapMail is there with nothing in it: the last account removed with its mail, or a mount
+        # point. The index cannot tell, so it keeps the folders and says how to drop them.
+        self.imap.rename(self.profile / "example.test.away")
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 2, 3))
+        self.assertEqual(self.outcome(self.refresh(full=True)), (2, 3, 0, 0))
 
     def test_moved_profile_with_a_stale_absolute_directory_still_drops_a_deleted_folder(self):
         # prefs.js names the account's directory twice; after a move only the relative entry is right.
@@ -682,6 +691,20 @@ class AbsentStoreTests(MailFixture):
             directory.mkdir(parents=True)
         self.assertEqual(self.outcome(self.refresh()), (0, 0, 3, 3))
         self.assertEqual(self.rows(), before)
+
+    def test_profiles_own_mail_root_that_is_an_empty_mount_point_keeps_its_folders(self):
+        # Mail is a volume of its own; its account directory there is named by no preference.
+        self.account = self.profile / "Mail" / "old"
+        self.account.mkdir()
+        self.folder("INBOX", [mail("old", "On the Mail volume")])
+        self.refresh()
+        mail_root, away = self.profile / "Mail", self.profile / "Mail.away"
+        mail_root.rename(away)
+        mail_root.mkdir()  # the mount point, with the volume not mounted
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 2, 2))
+        mail_root.rmdir()
+        away.rename(mail_root)
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 0, 0))
 
     def test_emptied_profile_drops_its_own_folders(self):
         # Every folder of this very profile is gone while its mail directories remain.

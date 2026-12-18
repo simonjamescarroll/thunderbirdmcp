@@ -553,8 +553,8 @@ profile is in use (see
 [which profile is read](docs/installation.md#which-thunderbird-profile-is-read)),
 as happens when `TB_PROFILE` was set in the shell that built the index but not
 for the MCP client. Within the right profile it drops nothing for a folder
-indexed from a mail directory that is missing now (unmounted or moved) or from
-an account's own directory that is there but empty (a mount point): those rows
+indexed from a mail directory that is missing now (unmounted or moved) or that
+is there but empty (a mount point): those rows
 stay, and the result reports `folders_kept`, `messages_kept` and a `notice`.
 Only `tbmail reindex --full` (the `reindex` tool with `full=true`) makes the
 index match the profile in use whatever it held before. A search under a
