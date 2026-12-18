@@ -429,7 +429,14 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
             result["notice"] = (f"{folder} was not refreshed because a background build is running; "
                                 "call reindex with this folder again when it has finished.")
         return result
-    stats = _index.reindex(full=full, folder=folder)
+    try:
+        stats = _index.reindex(full=full, folder=folder)
+    except (FileNotFoundError, _index.ProfileChanged):
+        if _policy.current().principal is None:
+            raise
+        # These messages name profile folders, which remote principals never receive.
+        raise RuntimeError("The server's Thunderbird profile is missing, has no mail, or is not the one its "
+                           "index was built from. Its operator can run `tbmail status`.") from None
     result = {"folders_indexed": stats.folders_indexed,
               "folders_unchanged": stats.folders_skipped,
               "messages_added": stats.messages_added, "seconds": stats.seconds,

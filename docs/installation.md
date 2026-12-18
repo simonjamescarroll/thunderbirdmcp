@@ -136,6 +136,22 @@ export TB_PROFILE="$HOME/snap/thunderbird/common/.thunderbird/xxxxxxxx.default"
 tbmail status
 ```
 
+An index belongs to the profile it was built from. If another profile is found
+later (a different `TB_PROFILE`, or another location that Thunderbird has
+used more recently) while the first is still on disk, `tbmail reindex`, the
+`reindex` tool and the refresh before a search stop instead of replacing the
+indexed mail, and searches go on reading the index as it is. The message
+names both profiles, and `tbmail status` shows the first as
+`index.built_from`. Then either keep the index or rebuild it:
+
+```bash
+export TB_PROFILE=/path/to/the/profile/the/index/was/built/from   # keep it
+tbmail reindex --full                                             # or rebuild from the profile now in use
+```
+
+A profile that was moved or renamed is not held back: nothing of it is left at
+the old path, and its folders are parsed once at the new one.
+
 Notes for confined installations:
 
 - **Snap.** Thunderbird runs with its home set to `~/snap/thunderbird/common`,
@@ -278,6 +294,7 @@ commands can use `--account`.
 | --- | --- |
 | Profile not found | The message lists the [places that were searched](#which-thunderbird-profile-is-read). Set `TB_PROFILE` to the profile directory and run `tbmail status`. |
 | `tbmail reindex` says no mail folders were found, or `tbmail accounts` says no accounts are configured | The profile in use is empty. `tbmail status` shows which one it is; if Thunderbird uses another (Snap, Flatpak, a second profile), set `TB_PROFILE` to it. |
+| `tbmail reindex` says the index was built from another profile | Discovery now finds a different profile than the one indexed. Set `TB_PROFILE` to the profile named first to keep the index, or run `tbmail reindex --full` to rebuild it from the one in use ([details](#which-thunderbird-profile-is-read)). |
 | Thunderbird is a Snap or Flatpak | Both are found automatically; see the [notes for confined installations](#which-thunderbird-profile-is-read). |
 | Local search has no recent messages | Let Thunderbird download the folders, then run `tbmail reindex`; use `--live` for current server mail. |
 | One mailbox must be searchable right away | Run `tbmail reindex --folder NAME` with a name from `tbmail folders`; only that folder is parsed. |

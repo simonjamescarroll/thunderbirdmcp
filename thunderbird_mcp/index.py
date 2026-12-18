@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
-from .profile import Folder, discover_folders, find_profile, locate_profile
+from .profile import Folder, discover_folders, find_profile, locate_profile, mail_stores
 
 # Cap stored body length so the index stays manageable on huge newsletters.
 MAX_BODY_CHARS = 50_000
@@ -627,6 +627,36 @@ class _DeadlineReached(Exception):
     pass
 
 
+class ProfileChanged(RuntimeError):
+    """The profile in use is not the one the index was built from."""
+
+
+def other_profile(rows: Iterable, profile: Path, folders: Iterable[Folder]) -> Path | None:
+    """The profile an index was built from, when it is not ``profile`` and is still on disk.
+
+    ``rows`` are the index's folder records and ``folders`` those now on disk.
+    A refresh would then replace the mail of one profile with another's. The
+    recorded folder paths tell: none of them lies in a mail store of
+    ``profile``, and at least one still exists. A profile that was moved or
+    renamed leaves nothing behind and is refreshed as before.
+    """
+    recorded = [row["path"] for row in rows if row["path"]]
+    current = {str(folder.path) for folder in folders}
+    if not recorded or any(path in current for path in recorded):
+        return None
+    # Only an index with no folder in common gets here: compare real paths, as
+    # the same profile can be reached through a link, and a store's emptied
+    # folders are not among those found on disk.
+    stores = [os.path.realpath(root) for root, _ in mail_stores(profile)]
+    if any(real == store or real.startswith(store + os.sep)
+           for real in map(os.path.realpath, recorded) for store in stores):
+        return None
+    kept = next((Path(path) for path in recorded if os.path.exists(path)), None)
+    if kept is None:
+        return None
+    return next((parent.parent for parent in kept.parents if parent.name in ("ImapMail", "Mail")), kept.parent)
+
+
 def is_busy(error: sqlite3.OperationalError) -> bool:
     return getattr(error, "sqlite_errorcode", None) in (5, 6) or "locked" in str(error)
 
@@ -953,6 +983,15 @@ def reindex(
         seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
         if no_mail and not seen:
             raise no_mail
+        # Folders are known by name, so another profile's would replace or drop
+        # the indexed ones without a word. Only a full rebuild asks for that.
+        built_from = None if full else other_profile(seen.values(), profile, folders)
+        if built_from is not None:
+            raise ProfileChanged(
+                f"This index was built from the Thunderbird profile {built_from}, but the profile in use is now "
+                f"{profile}. Refreshing would replace the indexed mail. To keep the first, set "
+                f"TB_PROFILE={built_from}. To rebuild the index from {profile}, run `tbmail reindex --full` "
+                "(the reindex tool with full=true).")
         # Discovery skips a folder Thunderbird has emptied to a zero-length file.
         # While it is still indexed it is a valid choice: nothing is parsed and
         # the cleanup below drops its rows.
@@ -1352,8 +1391,9 @@ def cli() -> None:
     full = "--full" in sys.argv
     try:
         stats = reindex(full=full, progress=lambda s: print(s, file=sys.stderr))
-    except FileNotFoundError as error:
-        # No profile, or one without mail: the message says what to do, a traceback would bury it.
+    except (FileNotFoundError, ProfileChanged) as error:
+        # No profile, one without mail, or another than the index was built from:
+        # the message says what to do, a traceback would bury it.
         raise SystemExit(f"Error: {error}") from None
     print(
         f"done: {stats.messages_added} messages from {stats.folders_indexed} folders"

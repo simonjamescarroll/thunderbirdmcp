@@ -135,6 +135,14 @@ class ProfileCommandTests(unittest.TestCase):
         status, text = self.run_cli("reindex")
         self.assertEqual((status, json.loads(text)["messages_removed"]), (0, 1))
 
+    def classic_profile(self, name: str = "old00000.default") -> Path:
+        """A second profile with mail of its own, in ~/.thunderbird; never used since."""
+        folder = self.home / ".thunderbird" / name
+        mbox(folder / "Mail/Local Folders/Kept", "Kept in the first profile")
+        (folder.parent / "profiles.ini").write_text(f"[Profile0]\nName=default\nIsRelative=1\nPath={name}\n",
+                                                    encoding="utf-8")
+        return folder
+
     def test_profile_that_is_not_thunderbirds_default_is_said_so(self):
         folder = self.snap_profile()
         other = folder.parent / "wxyz5678.default"
@@ -149,6 +157,69 @@ class ProfileCommandTests(unittest.TestCase):
                      json.loads(self.run_cli("reindex")[1])["profile_note"]):
             self.assertIn(f"Thunderbird's default profile is {other}", note)
             self.assertIn("TB_PROFILE", note)
+
+    def test_refresh_refuses_to_replace_the_index_of_another_profile(self):
+        first = self.classic_profile()
+        self.assertEqual(self.run_cli("reindex")[0], 0)
+        self.assertEqual(server.search_email("kept", semantic=False)["count"], 1)
+        # Discovery now resolves to the Snap profile: it has been used since.
+        second = self.snap_profile()
+        status, text = self.run_cli("reindex")
+        self.assertEqual(status, 1)
+        for expected in (f"built from the Thunderbird profile {first}", f"now {second}",
+                         f"TB_PROFILE={first}", "tbmail reindex --full"):
+            self.assertIn(expected, text)
+        shown = json.loads(self.run_cli("status")[1])
+        self.assertEqual(shown["index"]["built_from"], str(first))
+        self.assertTrue(any(f"TB_PROFILE={first}" in warning for warning in shown["warnings"]))
+        # A search does not mix the new profile in either, and says why.
+        freshness._profiles.clear()
+        found = server.search_email("kept", semantic=False)
+        self.assertEqual(found["count"], 1)
+        self.assertIn("built from the Thunderbird profile", found["freshness"]["error"])
+        self.assertEqual(server.search_email("snapmail", semantic=False)["count"], 0)
+        with patch.object(sys, "argv", ["thunderbird-mcp-index"]), self.assertRaises(SystemExit) as stop:
+            index.cli()
+        self.assertIn(f"TB_PROFILE={first}", stop.exception.code)
+        remote = policy.Policy(policy.current().profile, policy.current().tools, None, None, "remote-user")
+        with patch.object(policy, "current", return_value=remote), self.assertRaises(RuntimeError) as refused:
+            server.reindex()
+        self.assertNotIn(str(self.home), str(refused.exception))
+        # Either way out works: keep the first profile, or rebuild from the second.
+        with patch.dict(os.environ, {"TB_PROFILE": str(first)}):
+            status, text = self.run_cli("reindex")
+        self.assertEqual((status, json.loads(text)["folders_unchanged"]), (0, 1))
+        status, text = self.run_cli("reindex", "--full")
+        result = json.loads(text)
+        self.assertEqual((status, result["messages_added"], result["messages_removed"]), (0, 1, 1))
+        self.assertEqual(server.search_email("kept", semantic=False)["count"], 0)
+        self.assertEqual(server.search_email("snapmail", semantic=False)["count"], 1)
+        self.assertEqual(self.run_cli("reindex")[0], 0)
+        self.assertNotIn("built_from", json.loads(self.run_cli("status")[1])["index"])
+
+    def test_moved_or_linked_profile_is_refreshed_as_before(self):
+        first = self.classic_profile()
+        self.assertEqual(self.run_cli("reindex")[0], 0)
+        # Emptied folders are not found on disk; the index is still this profile's.
+        (first / "Mail/Local Folders/Kept").write_bytes(b"")
+        mbox(first / "Mail/Local Folders/New", "Arrived later")
+        status, text = self.run_cli("reindex")
+        self.assertEqual((status, json.loads(text)["messages_added"]), (0, 1))
+        renamed = first.with_name("renamed.default")
+        first.rename(renamed)
+        (renamed.parent / "profiles.ini").write_text("[Profile0]\nName=default\nIsRelative=1\nPath=renamed.default\n",
+                                                     encoding="utf-8")
+        status, text = self.run_cli("reindex")
+        self.assertEqual((status, json.loads(text)["profile"]), (0, str(renamed)))
+        if sys.platform != "win32":  # Symbolic links need a privilege on Windows.
+            link = self.home / "linked"
+            link.symlink_to(renamed, target_is_directory=True)
+            # Every folder was replaced, so no recorded path is found by name alone.
+            (renamed / "Mail/Local Folders/New").unlink()
+            mbox(renamed / "Mail/Local Folders/Newer", "Arrived last")
+            with patch.dict(os.environ, {"TB_PROFILE": str(link)}):
+                status, text = self.run_cli("reindex")
+            self.assertEqual((status, json.loads(text)["messages_added"]), (0, 1))
 
     def test_remote_principals_receive_no_profile_path(self):
         folder = self.snap_profile()

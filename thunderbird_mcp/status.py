@@ -76,7 +76,13 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
                 "refresh_needed": bool(changed or missing),
                 "schema_version": conn.execute("PRAGMA user_version").fetchone()[0],
             })
-            if changed or missing:
+            built_from = index.other_profile(indexed.values(), choice.path, folders) if folders is not None else None
+            if built_from is not None:
+                result["index"]["built_from"] = str(built_from)
+                result["warnings"].append(
+                    f"The index was built from the Thunderbird profile {built_from}, not the one in use. "
+                    f"Set TB_PROFILE={built_from} to keep it, or run `tbmail reindex --full` to rebuild it.")
+            elif changed or missing:
                 result["warnings"].append("The index needs a refresh from Thunderbird's local mail.")
             exists = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'"

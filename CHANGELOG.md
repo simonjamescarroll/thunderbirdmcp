@@ -32,6 +32,16 @@
   to the Snap is not read. Within one location the choice is as before: the
   profile with the largest mail store. `TB_PROFILE` still overrides all of
   it. See [which profile is read](docs/installation.md#which-thunderbird-profile-is-read).
+- **A refresh no longer replaces the index of another profile.** When the
+  profile in use is not the one the index was built from, and that one is
+  still on disk, `reindex` (command and tool), `thunderbird-mcp-index` and
+  the refresh before a search stop with a message that names both; searches
+  keep reading the existing index and `status` shows `index.built_from`. Set
+  `TB_PROFILE` to the first profile to keep the index, or run
+  `tbmail reindex --full` (`reindex(full=true)`) to rebuild it. This can
+  appear once after upgrading, where the wider discovery above now finds a
+  profile used more recently than the indexed one. A moved or renamed
+  profile is refreshed as before.
 - **The chosen profile is shown.** `mail_status`/`tbmail status` add
   `profile.source` and, when another profile was passed over,
   `profile.also_found` with a warning; `list_accounts`, `reindex` and the
