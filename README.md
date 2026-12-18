@@ -653,7 +653,9 @@ Sending supports international display names and ASCII mailbox addresses.
 Outgoing attachments are capped at 25 MiB total; local MIME export at 100 MiB.
 Account selectors accept a Thunderbird account ID or a unique primary identity
 email configured in Thunderbird. Use the account ID when overriding the sending
-address. Local account filtering uses its Thunderbird storage directory. Never
+address. Local account filtering uses its Thunderbird storage directory, so
+`search_email`, `search_page` and `list_folders` also accept a Local Folders,
+POP3 or feed account; live search, drafts and sending still need IMAP and SMTP. Never
 put credentials, exported mail, or index/outbox databases in source control.
 
 ## OAuth accounts

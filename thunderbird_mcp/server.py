@@ -136,7 +136,7 @@ def search_email(
     may be short or empty. Each result's match_type is all_terms, some_terms
     or meaning; diagnostics.related_withheld counts the related results that
     match="any" would add at the same limit (absent for match="all").
-    account selects a local account folder.
+    account limits the search to one account's mail: IMAP, POP3 or Local Folders.
     Separate sender/recipient/folder filters are literal substring matches.
     since and until accept ISO dates; until includes that whole calendar day.
     unread/starred cover Local Folders and POP3 mail only: IMAP accounts are
@@ -164,7 +164,7 @@ def search_email(
         conn.close()
     if not searchable:
         _index.connect().close()
-    account_prefix = _outgoing.account_config(account)["account_prefix"] if account else None
+    account_prefix = _outgoing.local_account(account)["account_prefix"] if account else None
     fresh = _refresh_before_search(query, folder, account_prefix, semantic, unread, starred)
     results = _search.search(
         query, limit=limit, use=("fts", "vec") if semantic else ("fts",),
@@ -303,7 +303,7 @@ def list_folders(account: str | None = None) -> dict:
     try:
         where, params = "", []
         if account:
-            prefix = _outgoing.account_config(account)["account_prefix"]
+            prefix = _outgoing.local_account(account)["account_prefix"]
             prefix = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             where, params = "WHERE e.folder LIKE ? ESCAPE '\\' ", [prefix + "%"]
         rows = conn.execute(
@@ -707,7 +707,7 @@ def search_page(query: str = "", source: str = "local", limit: int = 20,
     from . import pagination
     fresh = None
     if source == "local" and cursor is None and _index.default_db_path().is_file():
-        prefix = _outgoing.account_config(account)["account_prefix"] if account else None
+        prefix = _outgoing.local_account(account)["account_prefix"] if account else None
         chosen = filters if isinstance(filters, dict) else {}
         fresh = _refresh_before_search(query, chosen.get("folder"), prefix, semantic,
                                        chosen.get("unread"), chosen.get("starred"))

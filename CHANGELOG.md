@@ -166,6 +166,9 @@
   several standard deviations above the mean even for noise, so the two
   thresholds alone let more through as a mailbox grows. Related results by
   keywords are not capped.
+- `search_email`, `search_page` and `list_folders` accept a Local Folders, POP3
+  or feed account as `account`; they raised "Selected account is not an IMAP
+  account". Live search, drafts and sending still require IMAP and SMTP.
 - Event edits and deletions and task reads no longer need the native companion;
   task changes still do.
 - `create_event` limits the description to what fits one iCalendar line after

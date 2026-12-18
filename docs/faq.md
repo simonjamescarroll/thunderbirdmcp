@@ -78,8 +78,9 @@ for Local Folders and POP3 accounts: Thunderbird writes that state into the
 mail file for those, while for IMAP it stays on the server and in Thunderbird's
 own database. A local state search leaves IMAP accounts out, names them in its
 diagnostics, and returns an error rather than an empty list when nothing it
-searched keeps the state. With the optional add-on, `bridge_search` filters on
-Thunderbird's own state for every account.
+searched keeps the state. `search_email(account=...)` accepts a Local Folders or
+POP3 account id to search only that account. With the optional add-on,
+`bridge_search` filters on Thunderbird's own state for every account.
 
 ## Can it send replies, forwards and scheduled email?
 
