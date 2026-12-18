@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A local search that finds nothing says why, in `diagnostics.warnings` and in
+  `tbmail search`. Since 0.7.0 one word that occurs in no mail outweighs the
+  rest of a short query, so `dentist appointment` returned nothing where 0.6.0
+  listed the dentist's message, with no hint, also when the embedding model
+  could not be loaded ("keyword results are shown", and none were). The answer
+  now names the words that occur in no searched mail and says to search again
+  without them, or that no message has enough of the words, or that a quoted
+  phrase is exact. When no embeddings are stored, which is the state after
+  `thunderbird-mcp-setup` and a plain `tbmail reindex`, it adds that only words
+  were compared and that `tbmail reindex --embeddings` builds them. A keyword
+  search (`--keyword`, `semantic=False`) or `match="all"` whose words occur
+  nowhere says so as well. Results are unchanged.
+
 ## 0.7.0 — 2026-12-18
 
 Exact-first search with phrases, `subject:` and unread/starred filters; search that

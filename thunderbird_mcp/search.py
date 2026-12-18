@@ -770,10 +770,10 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         # shares a word with. A phrase or subject: requirement is already met by
         # every candidate.
         grounded = bool(required) or any(holders.values())
-        if meaning and not grounded and "vec" in use and match != "all":
+        if meaning and not grounded:
             diagnostics["warnings"].append(
-                "No search word occurs in the searched mail (common words such as \"the\" are not counted), "
-                "so nothing is returned by meaning alone.")
+                "No search word occurs in the searched mail (common words such as \"the\" are not counted)"
+                + (", so nothing is returned by meaning alone." if "vec" in use and match != "all" else "."))
 
         def cosine(k) -> float:
             return max(similarity.get(rows[k]["stable_key"], -1.0), similarity.get(rows[k]["message_id"], -1.0))
@@ -841,6 +841,18 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             if state:
                 # Shown only by a search that had this state checked for currency.
                 returned[-1].update(unread=bool(rows[k]["unread"]), starred=bool(rows[k]["starred"]))
+        if not returned and grounded:
+            diagnostics["warnings"].extend(_why_nothing(
+                [word for word in groups if not holders[word]], len(groups), bool(quoted), bool(f.get("subject")),
+                bool(filt), match))
+        # Only where search by meaning could have added something: some message passes the filters.
+        if not returned and groups and grounded and not required and match != "all" \
+                and diagnostics["semantic"] == "not_indexed" \
+                and conn.execute(f"SELECT 1 FROM emails e WHERE 1=1{filt} LIMIT 1", params).fetchone():
+            diagnostics["warnings"].append(
+                "Search by meaning is off because no embeddings are stored, so only the words were compared. "
+                "`tbmail reindex --embeddings` (reindex with embeddings=True) builds them; the first run "
+                "downloads a local model.")
         # Both describe the answer as returned, after the limit.
         diagnostics["tier"] = tier(returned)
         if match != "all":
@@ -855,6 +867,35 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         return SearchResults(returned, diagnostics=diagnostics)
     finally:
         conn.close()
+
+
+def _why_nothing(missing: list[str], words: int, phrases: bool, subjects: bool, filtered: bool, match: str) -> list[str]:
+    """Why a query that shares something with the mail returned nothing, and what to change.
+
+    An empty answer is otherwise indistinguishable from "no such mail": one word
+    that occurs nowhere outweighs the rest of a short query.
+    """
+    scope = " within the filters" if filtered else ""
+    if missing:
+        return [f"These search words occur in no searched mail: {', '.join(missing)}."
+                + (" Search again without them." if len(missing) < words or phrases or subjects else "")]
+    if phrases or subjects:
+        # The words are there, so it is the exact requirement that nothing meets.
+        reasons = ["No message has the " + " and the ".join(["quoted phrase"] * phrases + ["subject: term"] * subjects)
+                   + (" together with the other search words" if words else "") + scope + "."]
+        if phrases:
+            reasons.append("A quoted phrase must occur word for word; without the quotes its words may be anywhere "
+                           "in the message.")
+        if subjects:
+            reasons.append("A subject: term must be in the subject; without subject: the word may be anywhere "
+                           "in the message.")
+        return reasons
+    if not words:
+        return []
+    advice = " or ".join(["fewer words"] * (words > 1) + ["wider filters"] * filtered)
+    return [("No message has every search word" if words > 1 else "No message has the search word")
+            + (", or enough of them to count as related" if words > 1 and match != "all" else "")
+            + scope + (f". Try {advice}." if advice else ".")]
 
 
 def tier(results) -> str:

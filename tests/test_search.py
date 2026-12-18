@@ -351,7 +351,8 @@ class MatchTests(MailFixture):
             for query, options in (("quokka marmot xylophone", {"use": every, "match": "all"}),
                                    ("xylophone", {"use": ("fts", "rerank")})):
                 found = self.find(query, **options)
-                self.assertEqual((list(found), found.diagnostics["warnings"], read), ([], [], []))
+                self.assertEqual((list(found), read), ([], []))
+                self.assertNotIn("rerank", " ".join(found.diagnostics["warnings"]))
         with patch.object(search, "_cross_encoder", return_value=Reranker()):
             self.find("quokka marmot", use=every)
         self.assertEqual(read, [["Old exact"]])  # not the three that are withheld
@@ -379,6 +380,43 @@ class MatchTests(MailFixture):
         # Two rare words out of three are most of the query.
         related = self.find("avalanche hiking licence")
         self.assertEqual((self.names(related), related.diagnostics["tier"]), (["glacier"], "related"))
+
+    def test_an_empty_answer_says_why_and_what_to_change(self):
+        def why(query, **kwargs):
+            found = self.find(query, **kwargs)
+            self.assertEqual(found, [])
+            return found.diagnostics["warnings"]
+        # One word that occurs nowhere outweighs a word that does: name it.
+        self.assertEqual(why("zeppelin xylophone"),
+                         ["These search words occur in no searched mail: xylophone. Search again without them."])
+        self.assertEqual(why("xylophone marimba"),
+                         ['No search word occurs in the searched mail (common words such as "the" are not counted).'])
+        # Every word occurs, in different messages.
+        self.assertEqual(why("glacier zeppelin", match="all"), ["No message has every search word. Try fewer words."])
+        self.assertEqual(why("glacier zeppelin bulletin acta parking"),
+                         ["No message has every search word, or enough of them to count as related. Try fewer words."])
+        self.assertEqual(why("glacier", folder="Sent"),
+                         ["No message has the search word within the filters. Try wider filters."])
+        phrase = "A quoted phrase must occur word for word; without the quotes its words may be anywhere in the message."
+        subject = "A subject: term must be in the subject; without subject: the word may be anywhere in the message."
+        # The words are there: it is the phrase or the subject: term that nothing meets.
+        self.assertEqual(why('"covering the shift"'), ["No message has the quoted phrase.", phrase])
+        self.assertEqual(why("subject:xylophone"), ["No message has the subject: term.", subject])
+        self.assertEqual(why("zeppelin weekly subject:xylophone"),
+                         ["No message has the subject: term together with the other search words.", subject])
+        self.assertEqual(why('glacier "covering the shift" subject:xylophone'), [
+            "No message has the quoted phrase and the subject: term together with the other search words.", phrase, subject])
+        # A phrase that does occur is not what to change when a word occurs nowhere.
+        self.assertEqual(why('"covering my shift" xylophone'),
+                         ["These search words occur in no searched mail: xylophone. Search again without them."])
+        # Without embeddings a default search compares words only, and says how to change that.
+        self.assertIn("no embeddings are stored", why("zeppelin xylophone", use=("fts", "vec"))[-1])
+        for query, options in (("xylophone", {}), ("zeppelin xylophone", {"match": "all"}), ('"covering the shift"', {}),
+                               ("zeppelin", {"folder": "Sent"})):
+            with self.subTest(query=query):  # nothing that search by meaning could have added
+                self.assertNotIn("embeddings", " ".join(why(query, use=("fts", "vec"), **options)))
+        # An answer with results needs no explanation.
+        self.assertEqual(self.find("zeppelin", use=("fts", "vec")).diagnostics["warnings"], [])
 
     def test_message_with_exactly_half_of_the_weight_is_related(self):
         # Two pairs of equally rare words in 100 messages: one message has one word of each pair.

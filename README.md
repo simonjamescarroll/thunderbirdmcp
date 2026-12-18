@@ -375,7 +375,12 @@ include `from:`, `to:`, `folder:`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`,
 `is:starred`, `is:unstarred`; `before:` is exclusive.
 
 A search returns the messages that match the whole query and does not pad the
-list, so it can return fewer results than the limit, or none.
+list, so it can return fewer results than the limit, or none. An empty answer
+says why in `diagnostics.warnings`, which `tbmail search` prints: the words that
+occur in no searched mail (search again without them), that no message has
+enough of the words, that a quoted phrase is exact, and, when no embeddings are
+stored, that only words were compared and `tbmail reindex --embeddings` adds
+search by meaning.
 
 - `"a quoted phrase"` must occur word for word, in one field. No word endings
   or spelling corrections are tried inside quotes, and an operator inside them
