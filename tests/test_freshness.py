@@ -533,6 +533,27 @@ class FreshnessTests(MailFixture):
         self.assertEqual((stats.unrefreshed, stats.folders_deferred), (["imap.example.test-1/Notes"], 0))
         self.assertEqual(self.refresh(deadline=time.monotonic() + 5).unrefreshed, [])
 
+    def test_maildir_validation_before_commit_stops_at_the_deadline(self):
+        notes = self.make_maildir(count=2)
+        self.refresh()
+        (notes / "cur" / "extra").write_bytes(mail("extra", subject="Extra", body="Wallaby").as_bytes())
+        real = maildir.snapshot
+
+        def slow(*args, **kwargs):
+            time.sleep(0.3)
+            return real(*args, **kwargs)
+        # The planning listing fits the budget; the validating one starts in time but ends past it.
+        with patch.object(maildir, "snapshot", side_effect=slow):
+            stats = self.refresh(deadline=time.monotonic() + 0.5, only={"imap.example.test-1/Notes"})
+        self.assertEqual((stats.unrefreshed, stats.folders_indexed, stats.folders_deferred),
+                         (["imap.example.test-1/Notes"], 0, 0))
+        conn = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(conn.execute("SELECT count(*) FROM emails WHERE message_id='<extra@example.test>'")
+                             .fetchone()[0], 0)
+        finally:
+            conn.close()
+
     def test_tail_scan_stops_at_the_deadline(self):
         with open(self.inbox, "rb") as source, self.assertRaises(index._DeadlineReached):
             index._toc_from(source, 0, 0, time.monotonic() - 1)

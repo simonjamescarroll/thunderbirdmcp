@@ -938,6 +938,16 @@ def reindex(
                     and (unchanged or (deadline is not None and _patched_in_place(prior, folder))))
 
         anchors, state_passes, listing_seconds = {}, set(), {}
+
+        def parse_interrupted(folder, parse_started) -> None:
+            conn.rollback()
+            # Remembered only if it had (nearly) the whole budget to itself:
+            # connecting, migrating or waiting for the lock does not count.
+            # Listing a Maildir does: every try for the folder pays it again.
+            if attempted == 1 and (deadline - parse_started + listing_seconds.get(folder.name, 0)
+                                   >= INTERRUPTED_BUDGET_SHARE * budget):
+                stats.interrupted = folder.name
+            stats.unrefreshed.append(folder.name)
         if deadline is not None:
             snapshots = []
             for folder in selected:
@@ -1136,14 +1146,7 @@ def reindex(
                 changed_during_read = True
             except _DeadlineReached:
                 iterator.close()
-                conn.rollback()
-                # Remembered only if it had (nearly) the whole budget to itself:
-                # connecting, migrating or waiting for the lock does not count.
-                # Listing a Maildir does: every try for the folder pays it again.
-                if attempted == 1 and (deadline - parse_started + listing_seconds.get(folder.name, 0)
-                                       >= INTERRUPTED_BUDGET_SHARE * budget):
-                    stats.interrupted = folder.name
-                stats.unrefreshed.append(folder.name)
+                parse_interrupted(folder, parse_started)
                 continue
             # Every message parsed above carries its state. A tail pass leaves
             # the rows before its anchor, and a Maildir indexed before state
@@ -1165,9 +1168,12 @@ def reindex(
                 conn.executemany("DELETE FROM emails WHERE id=?", [(i,) for i in ids])
             if is_maildir and not changed_during_read:
                 try:
-                    changed_during_read = not maildir.finish_folder(conn, folder)
+                    changed_during_read = not maildir.finish_folder(conn, folder, deadline)
                 except maildir.SnapshotChanged:
                     changed_during_read = True
+                except TimeoutError:  # Not validated in time: not committed either.
+                    parse_interrupted(folder, parse_started)
+                    continue
             if changed_during_read:
                 conn.rollback()
                 stats.folders_deferred += 1
