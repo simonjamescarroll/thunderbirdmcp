@@ -83,7 +83,10 @@ def load_nss() -> ctypes.CDLL:
             ("PK11_CheckUserPassword", ctypes.c_int, [pointer, ctypes.c_char_p]),
             ("PK11SDR_Decrypt", ctypes.c_int, [item, item, pointer]),
             ("SECITEM_ZfreeItem", None, [item, ctypes.c_int])):
-        function = getattr(lib, name)
+        try:
+            function = getattr(lib, name)
+        except AttributeError:
+            raise RuntimeError(f"The system NSS library lacks {name}; {_PACKAGE_HINT}") from None
         function.restype, function.argtypes = restype, argtypes
     return lib
 
@@ -237,7 +240,7 @@ class _SavedLogins:
 
 
 def _bracketed(host: str) -> str:
-    return f"[{host}]" if ":" in host else host
+    return f"[{host}]" if ":" in host and not (host.startswith("[") and host.endswith("]")) else host
 
 
 def _mail_targets(account: str | None, protocols: list[str]) -> list[dict]:

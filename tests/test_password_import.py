@@ -14,6 +14,7 @@ import signal
 import stat
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -110,6 +111,12 @@ class PlatformTests(unittest.TestCase):
         with patch.object(sys, "platform", "linux"), patch.object(password_import.ctypes.util, "find_library", return_value=None), \
                 patch.object(password_import.ctypes, "CDLL", side_effect=OSError("missing")), \
                 self.assertRaisesRegex(RuntimeError, "libnss3.*Debian/Ubuntu: libnss3"):
+            password_import.load_nss()
+
+    def test_library_without_a_needed_function_is_explained(self):
+        with patch.object(sys, "platform", "linux"), \
+                patch.object(password_import.ctypes, "CDLL", return_value=types.SimpleNamespace()), \
+                self.assertRaisesRegex(RuntimeError, "lacks NSS_IsInitialized"):
             password_import.load_nss()
 
     def test_not_an_mcp_tool_nor_reachable_through_call(self):
@@ -287,6 +294,15 @@ class ImportTests(unittest.TestCase):
                 entry = self.by_target(result)[key]
                 self.assertEqual(entry["status"], "skipped")
                 self.assertIn(reason, entry["reason"])
+
+    def test_ipv6_smtp_hosts_with_or_without_brackets(self):
+        self.reset_profile([login("smtp://[2001:db8::1]", "work", SMTP_WORK)])
+        for host in ("2001:db8::1", "[2001:db8::1]"):
+            with self.subTest(host=host):
+                self.prefs["mail.smtpserver.smtp1.hostname"] = host
+                self.secrets.clear()
+                code, result = self.run_json("--account", "account1", "--protocol", "smtp")
+                self.assertEqual(result["entries"][0]["status"], "imported")
 
     def test_human_output_names_each_entry_without_secrets(self):
         make_profile(self.profile)
