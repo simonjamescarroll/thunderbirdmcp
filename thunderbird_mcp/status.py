@@ -217,8 +217,11 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'"
             ).fetchone()
             vectors = conn.execute("SELECT count(*) FROM embeddings").fetchone()[0] if exists else 0
+            from . import search
             result["search"] = {"keyword": True, "stored_embeddings": vectors,
-                                "semantic_index_available": bool(vectors)}
+                                "semantic_index_available": bool(vectors),
+                                # Where search by meaning keeps its model, and whether one is there yet.
+                                "model_cache": str(search.model_cache_dir()), "model_cached": search.models_cached()}
             columns = {row[1] for row in conn.execute("PRAGMA table_info(emails)")}
             if "body_truncated" in columns:
                 # Indexed whole apart from body text past index.MAX_BODY_CHARS, which search cannot find.

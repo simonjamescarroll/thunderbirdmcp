@@ -204,8 +204,10 @@ tbmail search --keyword --limit 3
 tbmail search --live --account account1 --limit 3
 ```
 
-Run the following to add local semantic search. The first run can download the
-embedding model and take longer than a client tool timeout:
+Run the following to add local semantic search. Setup does not do it for you.
+The first run downloads the embedding model (about 250 MB, kept in
+`~/.cache/thunderbird-mcp/models` or `FASTEMBED_CACHE_PATH`) and can take
+longer than a client tool timeout. Until then a search compares words only:
 
 ```bash
 tbmail reindex --embeddings

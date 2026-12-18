@@ -450,8 +450,15 @@ The separate `since`/`until` parameters accept dates, with `until` including tha
 whole day. Empty search lists recent mail. `semantic=False`/`--keyword` uses only
 keywords; search diagnostics explain when semantic search is unavailable.
 The initial `thunderbird-mcp-index` command builds the keyword index. Run the
-embedding command separately to enable semantic retrieval; its first run may
-download the embedding model.
+embedding command (`tbmail reindex --embeddings`) separately to enable semantic
+retrieval; its first run downloads the embedding model, about 250 MB. Models are
+kept in a per-user cache directory that survives a reboot
+(`$XDG_CACHE_HOME/thunderbird-mcp/models` or `~/.cache/thunderbird-mcp/models`;
+`~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows), or in
+`FASTEMBED_CACHE_PATH` when that is set. Models an earlier version downloaded
+under the system temp directory (`/tmp/fastembed_cache`) are used from there
+until a reboot clears it; the next download then goes to the per-user
+directory. `tbmail status` shows the directory in use as `search.model_cache`.
 
 ```bash
 uv run thunderbird-mcp-embed            # Incremental semantic vectors
@@ -786,6 +793,7 @@ Environment overrides:
 | `TB_NETWORK_TIMEOUT` | Connection timeout in seconds; default 15 |
 | `TB_SEARCH_REFRESH_SECONDS` | Time limit for refreshing changed folders before a local search; default 3, `0` disables |
 | `TB_EMBED_THREADS` | Local model CPU threads per process; default 2 |
+| `FASTEMBED_CACHE_PATH` | Directory for the downloaded embedding and reranking models; default a per-user cache directory (see [search and indexing](#search-and-indexing)) |
 | `MAIL_WEB_HOST`, `MAIL_WEB_PORT` | Web bind address and port |
 
 Global `TB_IMAP_*`, `TB_SMTP_*`, and identity overrides apply to the default

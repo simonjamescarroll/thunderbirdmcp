@@ -1,5 +1,10 @@
 """Search filtering, vector cache invalidation, and model failure recovery."""
 
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
 import numpy as np
 from unittest.mock import patch
 
@@ -210,6 +215,52 @@ class SearchTests(MailFixture):
         conn.execute("UPDATE emails SET body='revised synthetic body' WHERE stable_key=?", (key,))
         self.assertEqual(conn.execute("SELECT count(*) FROM embeddings").fetchone()[0], 0)
         conn.close()
+
+
+class ModelCacheTests(unittest.TestCase):
+    """Where models are kept: decided in one place, and never downloaded here."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.persistent = self.root / "cache" / "thunderbird-mcp" / "models"
+        self.earlier = self.root / "tmp" / "fastembed_cache"
+        for context in (patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root / "cache"), "HOME": str(self.root)}, clear=True),
+                        patch.object(search.tempfile, "gettempdir", return_value=str(self.root / "tmp")),
+                        patch.object(search.sys, "platform", "linux")):
+            context.start()
+            self.addCleanup(context.stop)
+
+    def test_per_user_directory_unless_only_the_temp_directory_holds_a_model(self):
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.persistent, False))
+        self.assertFalse(self.persistent.exists())  # asking where creates nothing
+        # A model an earlier version downloaded is not downloaded again.
+        (self.earlier / "models--qdrant--some-model").mkdir(parents=True)
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.earlier, True))
+        # Once the per-user directory has one, it is the place, whatever the temp directory holds.
+        (self.persistent / "models--qdrant--some-model").mkdir(parents=True)
+        self.assertEqual(search.model_cache_dir(), self.persistent)
+        with patch.dict(os.environ, {"FASTEMBED_CACHE_PATH": str(self.root / "chosen")}):
+            self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.root / "chosen", False))
+
+    def test_other_systems_and_a_home_without_xdg(self):
+        del os.environ["XDG_CACHE_HOME"]
+        self.assertEqual(search.model_cache_dir(), self.root / ".cache/thunderbird-mcp/models")
+        with patch.object(search.sys, "platform", "darwin"):
+            self.assertEqual(search.model_cache_dir(), self.root / "Library/Caches/thunderbird-mcp/models")
+        with patch.object(search.sys, "platform", "win32"), patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / "Local")}):
+            self.assertEqual(search.model_cache_dir(), self.root / "Local/thunderbird-mcp/models")
+
+    def test_both_models_are_loaded_from_that_directory(self):
+        import fastembed
+        from fastembed.rerank import cross_encoder
+        with patch.object(search, "_model", None), patch.object(search, "_reranker", None), \
+                patch.object(fastembed, "TextEmbedding") as embedding, patch.object(cross_encoder, "TextCrossEncoder") as reranker:
+            search._embedder()
+            search._cross_encoder()
+        for loaded in (embedding, reranker):
+            self.assertEqual(loaded.call_args.kwargs["cache_dir"], str(self.persistent))
 
 
 class FakeModel:
@@ -479,7 +530,8 @@ class MatchTests(MailFixture):
         self.assertEqual(why("glacier", use=("fts", "vec"), folder="Sent"), [
             "No message has the search word within the filters. Try wider filters.",
             "Search by meaning is off because no embeddings are stored: `tbmail reindex --embeddings` (reindex with "
-            "embeddings=True) builds them, and the first run downloads a local model; only the words were compared."])
+            "embeddings=True) builds them, and the first run downloads a local model (about 250 MB); only the words "
+            "were compared."])
 
     def test_default_search_without_usable_meaning_falls_back_to_messages_sharing_a_word(self):
         default = ("fts", "vec")
@@ -491,8 +543,8 @@ class MatchTests(MailFixture):
         self.assertEqual(found.diagnostics["warnings"], [
             "No message has every search word, or enough of them to count as related (xylophone: in no searched "
             "mail). Search by meaning could not help, because no embeddings are stored: `tbmail reindex --embeddings` "
-            "(reindex with embeddings=True) builds them, and the first run downloads a local model. These are the "
-            "closest messages that share at least one search word."])
+            "(reindex with embeddings=True) builds them, and the first run downloads a local model (about 250 MB). "
+            "These are the closest messages that share at least one search word."])
         # Few, like results by meaning alone, and one per conversation counts once.
         capped = self.find("weekly xylophone", use=default, limit=50)
         self.assertEqual((len(capped), capped.diagnostics["keyword_matched"]), (search.MEANING_RESULTS, 7))

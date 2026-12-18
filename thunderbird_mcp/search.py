@@ -21,6 +21,8 @@ import math
 import os
 import re
 import sqlite3
+import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -32,6 +34,7 @@ from . import index as _index
 from . import messages as _messages
 
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+MODEL_DOWNLOAD = "about 250 MB"  # what its first use fetches; said wherever embeddings are suggested
 EMBED_CHARS = 600  # the model truncates at 128 tokens anyway
 RRF_K = 60
 RECENCY_HALF_LIFE_DAYS = 365
@@ -104,11 +107,51 @@ def _threads() -> int:
         return 2
 
 
+def _holds_models(directory: Path) -> bool:
+    try:
+        return any(directory.glob("models--*"))
+    except OSError:
+        return False
+
+
+def model_cache_dir() -> Path:
+    """Where the embedding and reranking models are downloaded to and loaded from.
+
+    FASTEMBED_CACHE_PATH decides when set. Otherwise it is a per-user cache
+    directory: fastembed's own default is under the system temp directory, which
+    a reboot clears, and search by meaning then needs the download again. Models
+    an earlier version left there are used where they are for as long as the
+    per-user directory has none, so that nobody downloads them twice.
+    """
+    override = os.environ.get("FASTEMBED_CACHE_PATH")
+    if override:
+        return Path(override).expanduser()
+    root = os.environ.get("XDG_CACHE_HOME")
+    if root and Path(root).expanduser().is_absolute():
+        cache = Path(root).expanduser()
+    elif sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        cache = (Path(local).expanduser() if local and Path(local).expanduser().is_absolute()
+                 else Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        cache = Path.home() / "Library" / "Caches"
+    else:
+        cache = Path.home() / ".cache"
+    persistent = cache / "thunderbird-mcp" / "models"
+    earlier = Path(tempfile.gettempdir()) / "fastembed_cache"
+    return earlier if not _holds_models(persistent) and _holds_models(earlier) else persistent
+
+
+def models_cached() -> bool:
+    """Whether a model has been downloaded to the cache directory in use."""
+    return _holds_models(model_cache_dir())
+
+
 def _cross_encoder():
     global _reranker
     if _reranker is None:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
-        _reranker = TextCrossEncoder(RERANK_MODEL, threads=_threads())
+        _reranker = TextCrossEncoder(RERANK_MODEL, threads=_threads(), cache_dir=str(model_cache_dir()))
     return _reranker
 
 
@@ -118,7 +161,7 @@ def _embedder():
         with _model_lock:
             if _model is None:
                 from fastembed import TextEmbedding
-                _model = TextEmbedding(MODEL, threads=_threads())
+                _model = TextEmbedding(MODEL, threads=_threads(), cache_dir=str(model_cache_dir()))
     return _model
 
 
@@ -891,7 +934,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 returned[-1].update(unread=bool(rows[k]["unread"]), starred=bool(rows[k]["starred"]))
         stored = diagnostics["semantic"] != "not_indexed"
         embeddings_hint = ("no embeddings are stored: `tbmail reindex --embeddings` (reindex with embeddings=True) "
-                           "builds them, and the first run downloads a local model")
+                           f"builds them, and the first run downloads a local model ({MODEL_DOWNLOAD})")
         missing = [word for word in groups if not holders[word]]
         if returned and last_resort:
             diagnostics["warnings"].append(

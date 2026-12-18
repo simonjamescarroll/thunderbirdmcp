@@ -80,6 +80,17 @@
   defaults to "conversations for a search with words, messages for a listing";
   `true`/`false` and `tbmail search --conversations`/`--all-messages` force
   either.
+- **The embedding model is kept where a reboot does not delete it.** fastembed
+  caches models under the system temp directory by default, so search by
+  meaning could need its download again after every reboot. The models now go
+  to a per-user cache directory (`$XDG_CACHE_HOME/thunderbird-mcp/models` or
+  `~/.cache/thunderbird-mcp/models`; `~/Library/Caches` on macOS,
+  `%LOCALAPPDATA%` on Windows); `FASTEMBED_CACHE_PATH` still decides when set.
+  Nobody downloads twice: while the per-user directory holds no model and the
+  temp directory does, the models are used from there. `tbmail status` shows
+  `search.model_cache` and `search.model_cached`, and `thunderbird-mcp-setup`
+  ends with the note that search by meaning needs `tbmail reindex
+  --embeddings`, the size of that download (about 250 MB) and where it goes.
 - The `search_email` tool description is shorter: 1,328 characters instead of
   1,693 (0.6.0: 728), for clients with small local models, and it now says that
   an empty answer explains itself in `diagnostics.warnings`. Left to the README:

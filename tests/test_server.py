@@ -197,6 +197,10 @@ class BackgroundIndexTests(unittest.TestCase):
                 expected = {"folder": "Local Folders/Inbox", "in_file": 2, "skipped": {"deleted": 1}}
                 built = server.reindex()
                 self.assertEqual(built["folders"], [{**expected, "indexed": 1}])
+                # Status says where search by meaning keeps its model; nothing is downloaded to say so.
+                with patch.dict(os.environ, {"FASTEMBED_CACHE_PATH": str(root / "models")}):
+                    shown = server.mail_status()["search"]
+                self.assertEqual((shown["model_cache"], shown["model_cached"]), (str(root / "models"), False))
                 listed = server.list_folders()["folders"]
                 self.assertEqual([{key: row[key] for key in (*expected, "messages")} for row in listed],
                                  [{**expected, "messages": 1}])

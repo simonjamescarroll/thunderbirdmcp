@@ -399,6 +399,11 @@ def build_plan(
         if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
             report["notes"].append(f"Add {bin_dir} to PATH to run tbmail by name; MCP uses an absolute command.")
         report["notes"].append("Reconnect or reload MCP in an existing agent session after setup; restart it if the client cannot reload. Use tbmail immediately from shell tools. See https://github.com/simonjamescarroll/thunderbirdmcp#reload-an-existing-session.")
+        from . import search  # Imported late: setup's other paths need neither numpy nor the index.
+        report["notes"].append(
+            "Search by meaning is not set up by this command: run `tbmail reindex --embeddings` once. Its first "
+            f"run downloads the embedding model ({search.MODEL_DOWNLOAD}) to {search.model_cache_dir()} and can take "
+            "a few minutes; until then search compares words only.")
     report["change_count"] = len(changes)
     return {"report": report, "changes": changes}
 

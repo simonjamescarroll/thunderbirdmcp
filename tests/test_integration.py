@@ -47,6 +47,11 @@ class IntegrationTests(unittest.TestCase):
         old = {p: p.read_bytes() for p in [claude, codex, opencode]}
         plan = self.plan()
         self.assertNotIn("private-key", json.dumps(plan["report"]))
+        # The last note: what setup does not do, how large it is and where it goes.
+        with patch.dict(os.environ, {"FASTEMBED_CACHE_PATH": str(self.home / "models")}):
+            closing = self.plan()["report"]["notes"][-1]
+        self.assertIn("`tbmail reindex --embeddings`", closing)
+        self.assertIn(f"(about 250 MB) to {self.home / 'models'}", closing)
         self.assertFalse((self.home / ".local/bin/tbmail").exists())
         report = setup.apply_plan(plan)
         self.assertEqual(len(report["backups"]), 3)
