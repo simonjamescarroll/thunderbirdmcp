@@ -91,7 +91,12 @@ def parser() -> argparse.ArgumentParser:
     search.add_argument("--sender", help="Literal sender filter")
     search.add_argument("--recipient", help="Literal recipient filter")
     search.add_argument("--keyword", action="store_true", help="Use quick keyword search without the semantic model")
-    search.add_argument("--all-messages", action="store_true", help="Show individual messages instead of one result per conversation")
+    # Neither: a search with words lists conversations, a plain listing messages.
+    grouping = search.add_mutually_exclusive_group()
+    grouping.add_argument("--all-messages", action="store_false", dest="conversations", default=None,
+                          help="List every matching message (the default without search words)")
+    grouping.add_argument("--conversations", action="store_true", dest="conversations",
+                          help="One result per conversation (the default with search words)")
     search.add_argument("--account", help="Restrict search to this Thunderbird account")
     search.add_argument("--live", action="store_true", help="Search IMAP directly; default folder INBOX, server text matching")
     search.add_argument("--live-inbox", action="store_true",
@@ -330,7 +335,7 @@ def dispatch(args: argparse.Namespace) -> dict:
             raise ValueError("--subject needs --live.")
         return server.search_email(" ".join(args.query), limit=args.limit, folder=args.folder,
             since=args.since, until=args.until, sender=args.sender, recipient=args.recipient,
-            semantic=not args.keyword, deduplicate_threads=not args.all_messages,
+            semantic=not args.keyword, deduplicate_threads=args.conversations,
             has_attachment=args.has_attachment, attachment=args.attachment, account=args.account,
             live_inbox=args.live_inbox, unread=args.unread, starred=args.starred, match=args.match)
     if args.command == "read":
@@ -419,6 +424,70 @@ def _freshness(fresh: dict) -> str:
     return line
 
 
+def _local_counts(result: dict, args: argparse.Namespace) -> str:
+    """What a local result count leaves out, so a short list is not read as all there is."""
+    diagnostics = result.get("diagnostics", {})
+    grouping = diagnostics.get("grouping", {})
+    count, matched = result.get("count", 0), diagnostics.get("keyword_matched", 0)
+    listing = diagnostics.get("listing")  # Filters only: every message that passes them, newest first.
+    parts = []
+    if grouping.get("by") == "conversation":
+        parts.append("one per conversation")
+        if grouping.get("folded_messages"):
+            parts.append(f"{grouping['folded_messages']} more matching message(s) are in these conversations; "
+                         "--all-messages lists each")
+    elif listing and matched > count:
+        parts.append(f"the newest of {matched} messages; "
+                     + ("raise --limit or " if args.limit < 100 else "") + "narrow with --since/--until")
+    elif listing:
+        parts.append("every message, newest first")
+    if not listing and diagnostics.get("omitted_ranked_candidates"):
+        parts.append(f"{diagnostics['omitted_ranked_candidates']} more not shown; raise --limit")
+    if diagnostics.get("duplicate_copies"):
+        parts.append(f"{diagnostics['duplicate_copies']} further copies with the same Message-ID not listed")
+    return "".join(" · " + part for part in parts)
+
+
+_SKIP_REASONS = {"deleted": "deleted in Thunderbird, in the file until the folder is compacted",
+                 "unparseable": "could not be parsed", "too_large": "over the size limit"}
+# Why a folder's indexed count differs from Thunderbird's, and what to do: said once, not per folder.
+_COUNT_CAUSES = {
+    "awaiting_compaction": ("deleted or moved mail not yet compacted away",
+                            "Mail deleted or moved in Thunderbird stays in an IMAP folder's file until the folder is "
+                            "compacted, and is indexed until then: compact the folder in Thunderbird (right-click > "
+                            "Compact), then run tbmail reindex."),
+    "not_downloaded": ("not downloaded for offline use",
+                       "Mail that Thunderbird has not downloaded for offline use is not in the folder's file: "
+                       "search it with --live."),
+}
+
+
+def _count_advice(folders: list[dict]) -> list[str]:
+    causes = {folder.get("cause") for folder in folders}
+    return [advice for cause, (_, advice) in _COUNT_CAUSES.items() if cause in causes]
+
+
+def _folder_line(folder: dict, indexed: int) -> list[str]:
+    """One folder of `tbmail folders` or `tbmail reindex`: what its file holds against what is indexed."""
+    line = f"{_safe(folder['folder'])}: {indexed} indexed"
+    if "in_file" in folder:
+        line += f" of {folder['in_file']} in the file"
+    if "thunderbird" in folder:
+        listed = folder["thunderbird"]["messages"]
+        line += f" · Thunderbird lists {listed}"
+        if folder.get("cause") in _COUNT_CAUSES:
+            line += (f" ({abs(indexed - listed)} {'fewer' if listed < indexed else 'more'}: "
+                     f"{_COUNT_CAUSES[folder['cause']][0]})")
+    lines = [line]
+    for reason, count in folder.get("skipped", {}).items():
+        lines.append(f"  {count} not indexed: {_SKIP_REASONS.get(reason, _safe(reason))}")
+    for item in folder.get("skipped_at", []):
+        where = f"byte {item['offset']}" if item.get("offset") is not None else _safe(item.get("file", "?"))
+        lines.append(f"    {_safe(item['reason'])} at {where} ({item.get('bytes', '?')} bytes"
+                     + (f", {_safe(item['error'])}" if item.get("error") else "") + ")")
+    return lines
+
+
 def _message(message: dict) -> str:
     lines = []
     for key, title in (("subject", "Subject"), ("date", "Date"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("account_id", "Account"), ("folder", "Folder"), ("reference", "Reference"), ("id", "ID")):
@@ -443,6 +512,14 @@ def render(result: dict, args: argparse.Namespace) -> str:
             if result.get("truncated"):
                 lines[0] += f" · showing {result.get('count', 0)} of {result.get('matched', 'more')} matches"
             lines.append("Folder: " + _safe(result.get("folder", "INBOX")))
+        else:
+            lines[0] += _local_counts(result, args)
+            searched = result.get("diagnostics", {}).get("folders_searched")
+            if searched:
+                # The folder filter is a substring; show what it took in.
+                names = ", ".join(f"{_safe(f['folder'])} ({f['messages']})" for f in searched["folders"])
+                more = searched["count"] - len(searched["folders"])
+                lines.append(f"In {searched['count']} folder(s): {names}" + (f" and {more} more" if more > 0 else ""))
         if result.get("notice"):
             lines.append(_safe(result["notice"]))
         for row in result.get("results", []):
@@ -454,6 +531,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
                 lines.append("  " + _safe(row["reference"]))
             if row.get("match_source") in ("attachment", "attachments"):
                 lines.append("  Match in attachment text")
+            if row.get("more_in_conversation"):
+                lines.append(f"  +{row['more_in_conversation']} more matching in this conversation")
         if result.get("results"):
             lines.append("\nRead: tbmail read <id-or-reference> · Cite: tbmail reference <id-or-reference>")
         diagnostics = result.get("diagnostics", {})
@@ -465,6 +544,13 @@ def render(result: dict, args: argparse.Namespace) -> str:
             lines.append("\n" + _safe(warning))
         if result.get("diagnostics", {}).get("state", {}).get("note"):
             lines.append("\n" + _safe(result["diagnostics"]["state"]["note"]))
+        if diagnostics.get("uncompacted"):
+            stale = diagnostics["uncompacted"]
+            first, others = stale["folders"][0], stale["count"] - 1
+            lines.append("\nResults can include mail already deleted or moved in Thunderbird: "
+                         f"{_safe(first['folder'])} holds {first['indexed'] - first['thunderbird']} more messages than the "
+                         f"{first['thunderbird']} Thunderbird lists" + (f", and {others} more folder(s) likewise" if others else "")
+                         + ". tbmail folders shows each and what to do.")
         if result.get("freshness"):
             lines.append("\n" + _freshness(result["freshness"]))
         inbox = result.get("live_inbox")
@@ -479,6 +565,34 @@ def render(result: dict, args: argparse.Namespace) -> str:
             if inbox.get("error"):
                 lines.append("  " + _safe(inbox["error"]))
         return "\n".join(lines)
+    if args.command == "reindex" and "folders_indexed" in result:
+        lines = [f"Parsed {result['folders_indexed']} folder(s) ({result['messages_added']} messages) in "
+                 f"{result['seconds']}s; {result['folders_unchanged']} unchanged"]
+        if result.get("folders_state_refreshed"):
+            lines[0] += f"; read/starred state re-read in {result['folders_state_refreshed']}"
+        if result.get("folders_removed"):
+            lines.append(f"Removed {result['folders_removed']} folder(s) no longer on disk "
+                         f"({result['messages_removed']} messages)")
+        for folder in result.get("folders", []):
+            lines.extend(_folder_line(folder, folder["indexed"]))
+        lines.extend(_count_advice(result.get("folders", [])))
+        if result.get("deferred_folders"):
+            lines.append("Changed while being read, previous index kept (run tbmail reindex again): "
+                         + ", ".join(_safe(name) for name in result["deferred_folders"]))
+        if "embeddings_added" in result:
+            lines.append(f"{result['embeddings_added']} embeddings added")
+        # Which profile was read, when the result says (the profile discovery of #13 adds it).
+        if result.get("profile"):
+            lines.append("Profile: " + _safe(result["profile"]))
+        for key in ("profile_note", "notice", "last_background_build"):
+            if result.get(key):
+                lines.append(_safe(result[key]))
+        return "\n".join(lines)
+    if args.command == "folders" and "total_messages" in result:
+        lines = [f"{result['folder_count']} folders, {result['total_messages']} messages indexed"]
+        for folder in result["folders"]:
+            lines.extend(_folder_line(folder, folder["messages"]))
+        return "\n".join(lines + _count_advice(result["folders"]))
     if args.command == "password-import":
         lines = []
         for entry in result.get("entries", []):

@@ -57,6 +57,8 @@ _IDENTITY_CHUNK = 8 * 1024
 _IDENTITY_MAX_BYTES = 256 * 1024
 _HEADERS_END = re.compile(rb"\n\r?\n")
 _HEADER_VALUE = re.compile(rb"(?:[^\r\n]*\r?\n[ \t])*[^\r\n]*")  # Folded lines included.
+# How many skipped messages a folder's record locates (all of them are counted).
+SKIP_EXAMPLES = 20
 SCHEMA_VERSION = 6
 # Lets a search by read/starred state count each folder's messages of unknown
 # state and find the few unread or starred ones without reading every row.
@@ -529,6 +531,38 @@ def parse_message(msg, *, extract_attachments: bool = True, **location) -> Parse
     return item
 
 
+@dataclass
+class FolderAudit:
+    """What a parse found in a folder's file(s), and what it did not index and why.
+
+    Reasons: ``deleted`` (Thunderbird marked the message deleted; it stays in
+    the file until the folder is compacted), ``unparseable`` (Python's email
+    parser raised on it) and ``too_large`` (a Maildir file over the size limit).
+    Skipped messages other than deleted ones are located in ``examples``, up
+    to SKIP_EXAMPLES per folder, by where they are and the error's type only:
+    an error's text can quote the message.
+    """
+    found: int = 0
+    skipped: dict[str, int] = field(default_factory=dict)
+    examples: list[dict] = field(default_factory=list)
+
+    def skip(self, reason: str, **where) -> None:
+        self.skipped[reason] = self.skipped.get(reason, 0) + 1
+        if where and len(self.examples) < SKIP_EXAMPLES:
+            self.examples.append({"reason": reason, **where})
+
+
+def ensure_audit_schema(conn: sqlite3.Connection) -> None:
+    """Add the per-folder record of the last full parse; no existing row changes.
+
+    ``size`` and ``mtime`` are those of the folders row it belongs to: a writer
+    that does not know this table (an older version still running) re-parses a
+    folder without updating it, and the record is then ignored.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS folder_audit(folder TEXT PRIMARY KEY, size INTEGER, mtime REAL,"
+                 " found INTEGER NOT NULL, skipped TEXT NOT NULL)")
+
+
 def _toc_from(file, start: int, first_key: int, deadline: float | None) -> dict:
     """mailbox.mbox._generate_toc, but scanning only from ``start``, a "From " line."""
     linesep = mailbox.linesep
@@ -555,8 +589,13 @@ def _toc_from(file, start: int, first_key: int, deadline: float | None) -> dict:
 
 def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0, *,
                    deadline: float | None = None, extract_attachments: bool = True,
-                   state: bool = False) -> Iterable[ParsedMessage]:
-    """Parse an mbox; ``state`` also reads read/starred state, for folders that keep it."""
+                   state: bool = False, audit: FolderAudit | None = None) -> Iterable[ParsedMessage]:
+    """Parse an mbox; ``state`` also reads read/starred state, for folders that keep it.
+
+    Every message of the file (from ``start``) is counted in ``audit``, and one
+    that is not yielded is recorded there with the reason.
+    """
+    audit = FolderAudit() if audit is None else audit
     box = mailbox.mbox(
         str(mbox_path),
         factory=lambda f: email.message_from_binary_file(f, policy=_POLICY),
@@ -571,21 +610,33 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
             box._toc = _toc_from(box._file, start, first_key, deadline)
             box._next_key = first_key + len(box._toc)
         for key in box.iterkeys():
-            msg = box[key]
-            try:
-                expunged = int(_header(msg, "x-mozilla-status") or "0", 16) & 0x0008
-            except ValueError:
-                expunged = False
-            if expunged:
-                continue
+            audit.found += 1
             # mbox has no public offset API. PartialFile's bounds are optional
             # acceleration only; readers validate identity and can scan instead.
             with box.get_file(key) as source:
                 offset = getattr(source, "_start", None)
                 stop = getattr(source, "_stop", None)
-            yield parse_message(msg, extract_attachments=extract_attachments, source_key=key, source_offset=offset,
-                                source_length=stop - offset if offset is not None and stop is not None else None,
-                                **(_state_at(states, offset) if states else {}))
+            length = stop - offset if offset is not None and stop is not None else None
+            try:
+                msg = box[key]
+                try:
+                    expunged = int(_header(msg, "x-mozilla-status") or "0", 16) & 0x0008
+                except ValueError:
+                    expunged = False
+                if expunged:
+                    audit.skip("deleted")
+                    continue
+                parsed = parse_message(msg, extract_attachments=extract_attachments, source_key=key,
+                                       source_offset=offset, source_length=length,
+                                       **(_state_at(states, offset) if states else {}))
+            except OSError:
+                raise  # The file could not be read: not a property of this message.
+            except Exception as error:
+                # The email parser raises on some malformed headers. One such
+                # message must not stop the folder and every folder after it.
+                audit.skip("unparseable", offset=offset, bytes=length, error=type(error).__name__)
+                continue
+            yield parsed
     finally:
         box.close()
         if states:
@@ -621,6 +672,10 @@ class IndexStats:
     # The Thunderbird profile that was read, and what to know about how it was chosen.
     profile: Path | None = None
     profile_note: str | None = None
+    # Folders left as they were because their files changed while being read.
+    deferred: list[str] = field(default_factory=list)
+    # For each folder this run parsed in full: what its files held and what was skipped.
+    audits: dict[str, FolderAudit] = field(default_factory=dict)
 
 
 class _DeadlineReached(Exception):
@@ -975,6 +1030,7 @@ def reindex(
     try:
         _wait_at_most(conn, deadline)
         maildir.ensure_schema(conn)
+        ensure_audit_schema(conn)
         if deadline is None:
             conn.execute(_STATE_INDEX)  # An index migrated by a search has none yet.
         if fresh:
@@ -1035,6 +1091,7 @@ def reindex(
                         continue
                     except OSError:  # Includes SnapshotChanged: still being written.
                         stats.folders_deferred += 1
+                        stats.deferred.append(folder.name)
                         continue
                     listing_seconds[folder.name] = time.monotonic() - listing_started
                 elif not full and time.monotonic() < deadline:
@@ -1137,6 +1194,7 @@ def reindex(
                 if after.st_size != folder.size or after.st_mtime != folder.mtime:
                     conn.rollback()
                     stats.folders_deferred += 1
+                    stats.deferred.append(folder.name)
                     continue
                 conn.execute("UPDATE folders SET keeps_state=1, state_size=?, state_mtime=? WHERE folder=?",
                              (folder.size, folder.mtime, folder.name))
@@ -1163,14 +1221,15 @@ def reindex(
             # Rows written without attachment extraction, which may now carry
             # stale or missing attachment text until a full refresh.
             unextracted = 0
+            audit = FolderAudit()
             if is_maildir:
-                iterator = maildir.iter_messages(folder, conn, fill_state=state, full=full or prior is None or
-                                                 prior["schema_version"] != FOLDER_SCHEMA_VERSION)
+                iterator = maildir.iter_messages(folder, conn, fill_state=state, audit=audit, full=full or prior is None
+                                                 or prior["schema_version"] != FOLDER_SCHEMA_VERSION)
             elif anchor:
-                iterator = _iter_messages(folder.path, anchor["from_offset"], anchor["source_key"],
+                iterator = _iter_messages(folder.path, anchor["from_offset"], anchor["source_key"], audit=audit,
                                           deadline=deadline, extract_attachments=False, state=folder.keeps_state)
             else:
-                iterator = _iter_messages(folder.path, **({} if extract else {"extract_attachments": False}),
+                iterator = _iter_messages(folder.path, audit=audit, **({} if extract else {"extract_attachments": False}),
                                           **({"state": True} if folder.keeps_state else {}))
             try:
                 for m in iterator:
@@ -1250,6 +1309,7 @@ def reindex(
             if changed_during_read:
                 conn.rollback()
                 stats.folders_deferred += 1
+                stats.deferred.append(folder.name)
                 if progress:
                     progress(f"deferred changing folder {folder.name}; retaining prior index")
                 continue
@@ -1297,6 +1357,15 @@ def reindex(
                 (folder.name, str(folder.path), size, mtime, count, int(time.time()), FOLDER_SCHEMA_VERSION,
                  getattr(folder, "dir_mtime", None), *tail, int(folder.keeps_state), *state_baseline),
             )
+            if reconciled:
+                conn.execute("INSERT OR REPLACE INTO folder_audit(folder,size,mtime,found,skipped) VALUES (?,?,?,?,?)",
+                             (folder.name, size, mtime, audit.found,
+                              json.dumps({"counts": audit.skipped, "examples": audit.examples})))
+                stats.audits[folder.name] = audit
+            else:
+                # Only part of the file was read, or its rows await a full
+                # refresh: what the whole file holds is not known until then.
+                conn.execute("DELETE FROM folder_audit WHERE folder=?", (folder.name,))
             conn.commit()
             stats.folders_indexed += 1
             stats.messages_added += count
@@ -1315,6 +1384,7 @@ def reindex(
             for name in stale:
                 stats.messages_removed += conn.execute("DELETE FROM emails WHERE folder = ?", (name,)).rowcount
                 conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
+                conn.execute("DELETE FROM folder_audit WHERE folder = ?", (name,))
             stats.folders_removed = len(stale)
             maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
             for row in conn.execute("SELECT folder FROM maildir_folders").fetchall() if deadline is None else ():

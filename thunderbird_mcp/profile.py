@@ -397,6 +397,44 @@ def discover_folders(profile: Path, *, files: bool = True) -> list[Folder]:
     return folders
 
 
+# Thunderbird's folder cache holds a few hundred bytes per folder.
+MAX_FOLDER_CACHE_BYTES = 32 * 1024 * 1024
+
+
+def thunderbird_counts(profile: Path) -> tuple[dict[str, dict], float | None]:
+    """Thunderbird's own count of each folder's messages, by mail file path, and when it was saved.
+
+    folderCache.json in the profile keeps, per folder summary (``<file>.msf``),
+    ``totalMsgs``, the messages in Thunderbird's folder database, and
+    ``expungedBytes``, the size of deleted or moved messages that wait in the
+    mail file for compaction (nsMsgDBFolder::WriteToFolderCacheElem).
+    Thunderbird saves it about a minute after a change and when it exits, so
+    the counts are those of the file's modification time, returned second.
+    It is the one place that says how many messages a folder has without
+    parsing the Mork summary files. Nothing is returned for a profile without
+    the file or with one that is not as expected: it is a cache, not a
+    contract, and Thunderbird's planned global database does away with it.
+    """
+    path = profile / "folderCache.json"
+    try:
+        with open_regular(path) as stream:
+            saved = os.fstat(stream.fileno()).st_mtime
+            raw = stream.read(MAX_FOLDER_CACHE_BYTES + 1)
+        cache = json.loads(raw) if len(raw) <= MAX_FOLDER_CACHE_BYTES else None
+    except (OSError, ValueError):
+        return {}, None
+    counts = {}
+    for key, entry in cache.items() if isinstance(cache, dict) else ():
+        if not key.endswith(".msf") or not isinstance(entry, dict):
+            continue
+        total, waiting = entry.get("totalMsgs"), entry.get("expungedBytes", 0)
+        # Thunderbird writes -1 for a count it has not established yet.
+        if type(total) is int and total >= 0:
+            counts[os.path.normcase(key[:-4])] = {
+                "messages": total, "awaiting_compaction_bytes": waiting if type(waiting) is int and waiting > 0 else 0}
+    return counts, saved
+
+
 class NotRegularFile(OSError):
     """A profile path is a FIFO, device or directory, not a regular file."""
 

@@ -12,7 +12,7 @@ from email.utils import format_datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import cli, freshness, imap, index, live, maildir, oauth, outgoing, server
+from thunderbird_mcp import cli, freshness, imap, index, live, maildir, oauth, outgoing, server, status
 from test_accounts import account_prefs
 from test_index import FakeClock, MailFixture, mail
 from test_live import FakeIMAP
@@ -239,6 +239,21 @@ class FreshnessTests(MailFixture):
         after = self.search()
         self.assertEqual(after["results"][0]["reference"], reference)
         self.assertNotIn("pending_full_refresh", after["freshness"])
+
+    def test_a_tail_refresh_drops_the_parse_record_until_the_folder_is_parsed_in_full(self):
+        def recorded():
+            conn = index.connect(self.db, read_only=True)
+            try:
+                return status.folder_audits(conn).get("imap.example.test-1/INBOX")
+            finally:
+                conn.close()
+        self.refresh()
+        self.assertEqual(recorded(), {"in_file": 2})
+        self.append(mail("later", subject="Echidna", body="Echidna"))
+        self.search()  # Indexes the appended message only: the whole file was not read.
+        self.assertIsNone(recorded())
+        self.assertEqual(self.refresh().audits["imap.example.test-1/INBOX"].found, 3)
+        self.assertEqual(recorded(), {"in_file": 3})
 
     def test_status_flag_rewritten_in_place_is_not_reported_stale(self):
         self.refresh()

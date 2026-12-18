@@ -2,22 +2,40 @@
 
 ## Unreleased
 
-### Fixed
+### Added
 
-- **A missing or empty Thunderbird profile is no longer silent** (#13).
-  `tbmail reindex` built an empty index and reported 0 messages, and
-  `tbmail accounts` listed a blank `environment` account, when the profile in
-  use held no mail: typically an unused `~/.thunderbird` beside the profile of
-  a Snap installation, which was read first. Now `reindex` and
-  `thunderbird-mcp-index` fail with "No mail folders were found in the
-  Thunderbird profile …", `accounts` fails when there is neither a profile
-  account nor a `TB_*` one, and local search reports an empty profile in
-  `freshness`. When no profile is found at all, `accounts`, `reindex`,
-  `status` and the MCP tools list every place that was searched and how to
-  set `TB_PROFILE`; `thunderbird-mcp-setup` prints the same as a warning
-  after its report and still installs the commands and client entries. An
-  unreadable `profiles.ini` no longer stops the search of other locations and
-  is named in the result.
+- **Per-folder tally of what was indexed and what was not.** Every message a
+  folder's file holds is now indexed or counted as skipped with its reason:
+  `deleted` (marked deleted by Thunderbird, in the file until the folder is
+  compacted), `unparseable` or `too_large`. `tbmail reindex` prints, for each
+  folder it parsed, `NAME: 45 indexed of 49 in the file` and the skipped
+  counts; `tbmail folders` / `list_folders` report the same record afterwards
+  (`in_file`, `skipped`, `skipped_at`), `tbmail status` totals it in
+  `index.skipped_messages` and warns when a message could not be indexed, and
+  the `reindex` tool returns `folders` and `deferred_folders` (folders that
+  changed while being read, previously only counted). The record lives in a
+  new `folder_audit` table, added in place without a schema migration; a
+  folder gets one when this version parses it in full (`tbmail reindex --full`
+  for folders that have not changed since an earlier version) (#12).
+
+- **Thunderbird's own message count next to the indexed one.** On IMAP
+  accounts Thunderbird leaves a deleted or moved message in the
+  folder's local file, unmarked, until the folder is compacted, so the index
+  holds mail the folder no longer shows (#12). It cannot tell which messages
+  those are, but Thunderbird's `folderCache.json` says how many messages each
+  folder has. `tbmail folders` / `list_folders` and `tbmail reindex` now show
+  that count beside the indexed one with the `cause` of a difference
+  (`awaiting_compaction` or `not_downloaded`), and `tbmail folders` says what
+  to do; `tbmail status` lists the largest differences in
+  `index.thunderbird_counts`, as information, not as a warning; and a search
+  (`search_email`, `search_page`) whose results come from a folder with more
+  messages than Thunderbird lists counts such folders in
+  `diagnostics.uncompacted` (one line in `tbmail search`). Counts are compared
+  only while both describe the same file. README and FAQ have a new section on
+  counts that do not match.
+
+- **`index.bodies_truncated` in `tbmail status` / `mail_status`:** how many
+  messages have a body longer than the 50,000 characters that are indexed.
 
 ### Changed
 
@@ -51,6 +69,50 @@
   `list_accounts`, `reindex` and setup say so in `profile_note` (`note` in
   the setup report). Remote principals still receive no paths.
   Setup notes when `TB_PROFILE` is set only in the calling shell.
+- **`tbmail reindex` and `tbmail folders` print a summary, not JSON.** As with
+  every command, `--json` gives the structured result; scripts that read the
+  output of these two without `--json` need to add it.
+- **A folder listing shows every message.** A search without search words
+  (filters only, such as `tbmail search --folder INBOX`) returned one result per
+  conversation, like a ranked search, and said nothing about it: a folder of 45
+  messages in 35 conversations listed as "35 matches" (#12). It now returns one
+  result per message. `deduplicate_threads` (`search_email`, `search_page`)
+  defaults to "conversations for a search with words, messages for a listing";
+  `true`/`false` and `tbmail search --conversations`/`--all-messages` force
+  either.
+
+### Fixed
+
+- **A missing or empty Thunderbird profile is no longer silent** (#13).
+  `tbmail reindex` built an empty index and reported 0 messages, and
+  `tbmail accounts` listed a blank `environment` account, when the profile in
+  use held no mail: typically an unused `~/.thunderbird` beside the profile of
+  a Snap installation, which was read first. Now `reindex` and
+  `thunderbird-mcp-index` fail with "No mail folders were found in the
+  Thunderbird profile …", `accounts` fails when there is neither a profile
+  account nor a `TB_*` one, and local search reports an empty profile in
+  `freshness`. When no profile is found at all, `accounts`, `reindex`,
+  `status` and the MCP tools list every place that was searched and how to
+  set `TB_PROFILE`; `thunderbird-mcp-setup` prints the same as a warning
+  after its report and still installs the commands and client entries. An
+  unreadable `profiles.ini` no longer stops the search of other locations and
+  is named in the result.
+- **One malformed message no longer stops indexing.** Python's email parser
+  raises on some malformed `Content-Type` and `Content-Disposition` headers.
+  `tbmail reindex` then ended with `Error: string index out of range`, and that
+  folder and every folder after it stayed unindexed on every later run. Such a
+  message is now skipped, counted as `unparseable` and located by byte offset
+  (file name in a Maildir) and error type, and the rest is indexed. A Maildir
+  message over 100 MiB, which stopped the refresh the same way, is skipped and
+  reported as `too_large` (#12).
+- **Search says what its count leaves out.** A result that stands for further
+  matching messages of its conversation has `more_in_conversation`, and
+  `diagnostics.grouping` has the sum and how to list them all. With a folder
+  filter, `diagnostics.folders_searched` names the folders the filter matched
+  (it is a substring, so `INBOX` also takes in other accounts' inboxes and
+  subfolders), and a listing counts copies with the same Message-ID in
+  `diagnostics.duplicate_copies`. `tbmail search` prints all of it in its first
+  lines, and says when a listing shows only the newest of more messages (#12).
 
 ## 0.7.0 — 2026-12-18
 
