@@ -627,8 +627,11 @@ login, so the one HTTP login for the calendar's origin and username is used and
 its realm is shown (also with `--dry-run`); several such logins are refused. It
 copies passwords only: OAuth tokens are never imported. It refuses a profile
 with a primary password (use `password-set`), needs the system NSS library
-(`libnss3`), and reads a private temporary copy of `logins.json`, `key4.db` and
-`cert9.db` that is deleted afterwards, so a running Thunderbird is not touched.
+(`libnss3`), and reads a temporary copy of `logins.json`, `key4.db` and
+`cert9.db` in your private runtime directory (`$XDG_RUNTIME_DIR` or
+`/run/user/<uid>`; without one it refuses). The keyring is checked before the
+copy is made, and the copy is deleted afterwards, also on SIGTERM or SIGHUP, so
+a running Thunderbird is not touched.
 It is a terminal command only, never an MCP tool. It is untested on macOS and
 Windows and refuses to run there.
 

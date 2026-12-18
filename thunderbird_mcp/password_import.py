@@ -27,6 +27,7 @@ import ctypes.util
 import json
 import os
 import shutil
+import signal
 import string
 import sys
 import tempfile
@@ -34,7 +35,7 @@ from pathlib import Path
 
 import keyring
 
-from . import caldav, calendars, outgoing
+from . import bridge, caldav, calendars, outgoing
 from .profile import find_profile
 
 _NSS_INIT_READONLY, _NSS_INIT_NOMODDB, _NSS_INIT_NOROOTINIT = 0x1, 0x4, 0x10
@@ -90,9 +91,19 @@ class _SavedLogins:
 
     def __init__(self, profile: Path):
         self.profile, self.directory, self.context, self.lib = profile, None, None, None
+        self.handlers, self.closing, self.pending = {}, False, None
+
+    def _terminate(self, number, frame):
+        # Unwind through __exit__ so the copy of the key database is deleted.
+        if self.closing:
+            self.pending = number
+            return
+        raise SystemExit(128 + number)
 
     def __enter__(self):
         try:
+            for number in (signal.SIGTERM, signal.SIGHUP):
+                self.handlers[number] = signal.signal(number, self._terminate)
             self._open()
         except BaseException:
             self.__exit__(None, None, None)
@@ -107,7 +118,13 @@ class _SavedLogins:
                 hint = " (profiles older than Thunderbird 58 use key3.db, which is not supported)" \
                     if name == "key4.db" and (self.profile / "key3.db").is_file() else ""
                 raise RuntimeError(f"The Thunderbird profile has no {name}; nothing to import{hint}")
-        self.directory = Path(tempfile.mkdtemp(prefix="tbmail-logins-"))
+        base = next((path for path in bridge.runtime_bases() if bridge._private_base(path)), None)
+        if base is None:
+            # TMPDIR may be shared, persistent or on a network mount; the copy can decrypt every saved password.
+            raise RuntimeError("Importing needs a private per-user runtime directory for its temporary copy "
+                               "($XDG_RUNTIME_DIR or /run/user/<uid>, owned by you and closed to others); "
+                               "none was found. Use tbmail password-set instead.")
+        self.directory = Path(tempfile.mkdtemp(prefix="tbmail-logins-", dir=base))
         for name in names:
             with (self.profile / name).open("rb") as source, \
                     os.fdopen(os.open(self.directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as copy:
@@ -136,12 +153,18 @@ class _SavedLogins:
                                "is not supported. Use tbmail password-set for each account instead.")
 
     def __exit__(self, *exc):
+        self.closing = True
         if self.context:
             self.lib.NSS_ShutdownContext(self.context)
             self.context = None
         if self.directory:
             shutil.rmtree(self.directory, ignore_errors=True)
             self.directory = None
+        for number, handler in self.handlers.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        self.handlers, self.closing = {}, False
+        if self.pending is not None:
+            raise SystemExit(128 + self.pending)
 
     def decrypt(self, encoded) -> str:
         try:
@@ -228,6 +251,26 @@ def _caldav_targets(calendar: str | None) -> list[dict]:
     return targets
 
 
+def _import_one(saved: _SavedLogins, target: dict, entry: dict, present: bool, dry_run: bool) -> None:
+    found = saved.matching(target["origin"], target["username"], target["realm"])
+    if not found:
+        entry.update(status="not_found", reason=f"no saved password for {target['username']} at {target['origin']}")
+        return
+    if len(found) > 1:
+        realms = ", ".join(f'"{login["httpRealm"]}"' for login in found)
+        entry.update(status="not_found", reason=f"several saved passwords match (realms {realms}); use tbmail password-set")
+        return
+    # The CalDAV realm is not in prefs, so show the user which saved login is used.
+    if target["realm"] is None:
+        entry["realm"] = found[0]["httpRealm"]
+    if dry_run:
+        entry.update(status="would_import")
+        return
+    # Decrypted straight into the keyring call so no name holds the password.
+    target["store"](saved.decrypt(found[0].get("encryptedPassword")))
+    entry.update(status="imported", overwrote=present)
+
+
 def import_passwords(account: str | None = None, protocol: str | None = None, calendar: str | None = None,
                      dry_run: bool = False, force: bool = False) -> dict:
     """Copy matching saved passwords into the keyring; the result never contains one."""
@@ -239,44 +282,31 @@ def import_passwords(account: str | None = None, protocol: str | None = None, ca
     targets = _mail_targets(account, mail) if mail else []
     if protocol in (None, "caldav") and account is None:
         targets += _caldav_targets(calendar)
-    entries = []
-    with _SavedLogins(find_profile()) as saved:
-        oauth = sum(1 for login in saved.logins
-                    if isinstance(login.get("hostname"), str) and _lower(login["hostname"]).startswith("oauth://"))
-        for target in targets:
-            entry = {key: target[key] for key in ("account_id", "calendar_id", "protocol") if key in target}
-            entries.append(entry)
-            if "problem" in target:
-                entry.update(status="skipped", reason=target["problem"])
-                continue
-            try:
-                present = keyring.get_password(target["service"], target["key"]) is not None
-            except Exception as exc:
-                raise RuntimeError(f"Cannot access the system keyring ({type(exc).__name__})") from None
-            if present and not force:
-                entry.update(status="skipped", reason=_ALREADY)
-                continue
-            try:
-                found = saved.matching(target["origin"], target["username"], target["realm"])
-                if not found:
-                    entry.update(status="not_found", reason=f"no saved password for {target['username']} at {target['origin']}")
-                    continue
-                if len(found) > 1:
-                    realms = ", ".join(f'"{login["httpRealm"]}"' for login in found)
-                    entry.update(status="not_found", reason=f"several saved passwords match (realms {realms}); "
-                                                            "use tbmail password-set")
-                    continue
-                # The CalDAV realm is not in prefs, so show the user which saved login is used.
-                if target["realm"] is None:
-                    entry["realm"] = found[0]["httpRealm"]
-                if dry_run:
-                    entry.update(status="would_import")
-                else:
-                    # Decrypted straight into the keyring call so no name holds the password.
-                    target["store"](saved.decrypt(found[0].get("encryptedPassword")))
-                    entry.update(status="imported", overwrote=present)
-            except (RuntimeError, ValueError, LookupError) as error:
-                entry.update(status="error", reason=str(error))
+    entries, pending, oauth = [], [], 0
+    # The keyring is asked first, so an unlock prompt never waits while the copy exists.
+    for target in targets:
+        entry = {key: target[key] for key in ("account_id", "calendar_id", "protocol") if key in target}
+        entries.append(entry)
+        if "problem" in target:
+            entry.update(status="skipped", reason=target["problem"])
+            continue
+        try:
+            present = keyring.get_password(target["service"], target["key"]) is not None
+        except Exception as exc:
+            raise RuntimeError(f"Cannot access the system keyring ({type(exc).__name__})") from None
+        if present and not force:
+            entry.update(status="skipped", reason=_ALREADY)
+        else:
+            pending.append((target, entry, present))
+    if pending:
+        with _SavedLogins(find_profile()) as saved:
+            oauth = sum(1 for login in saved.logins
+                        if isinstance(login.get("hostname"), str) and _lower(login["hostname"]).startswith("oauth://"))
+            for target, entry, present in pending:
+                try:
+                    _import_one(saved, target, entry, present, dry_run)
+                except (RuntimeError, ValueError, LookupError) as error:
+                    entry.update(status="error", reason=str(error))
     counts = {}
     for entry in entries:
         counts[entry["status"]] = counts.get(entry["status"], 0) + 1

@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import signal
 import stat
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from unittest.mock import patch
 
 import keyring
 
-from thunderbird_mcp import caldav, cli, outgoing, password_import, policy, server
+from thunderbird_mcp import bridge, caldav, cli, outgoing, password_import, policy, server
 from test_accounts import account_prefs
 
 MARKER = "Synthetic-Secret"
@@ -138,12 +139,13 @@ class ImportTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.profile = self.root / "profile"
         self.profile.mkdir()
-        environment = patch.dict(os.environ, {"TB_PROFILE": str(self.profile), "TMPDIR": str(self.root),
+        self.runtime = self.root / "run"
+        self.runtime.mkdir(mode=0o700)
+        environment = patch.dict(os.environ, {"TB_PROFILE": str(self.profile), "XDG_RUNTIME_DIR": str(self.runtime),
+                                              "TMPDIR": str(self.root / "shared"),
                                               "TB_OUTBOX_DB": str(self.root / "outbox.sqlite")}, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
-        tempfile.tempdir = None  # TMPDIR is read again: copies land in this test's directory.
-        self.addCleanup(setattr, tempfile, "tempdir", None)
         self.prefs = prefs()
         started = patch.object(outgoing, "_prefs", side_effect=lambda: self.prefs)
         started.start()
@@ -199,6 +201,7 @@ class ImportTests(unittest.TestCase):
 
     def assertCleanedUp(self):
         self.assertTrue(self.copies)
+        self.assertEqual({path.parent for path in self.copies}, {self.runtime})
         self.assertFalse([path for path in self.copies if path.exists()])
         self.assertTrue(all(path != self.profile and self.profile not in path.parents for path in self.configdirs))
 
@@ -355,6 +358,40 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(result["entries"][0]["status"], "error")
         self.assertIn("Cannot store IMAP password in keyring (RuntimeError)", result["entries"][0]["reason"])
         self.assertCleanedUp()
+
+    def test_copy_needs_a_private_runtime_directory(self):
+        make_profile(self.profile)
+        shared = self.root / "shared"
+        shared.mkdir(mode=0o755)
+        with patch.object(bridge, "runtime_bases", return_value=[shared]):
+            code, result = self.run_json()
+        self.assertEqual(code, 1)
+        self.assertIn("private per-user runtime directory", result["error"])
+        self.assertEqual((self.copies, list(shared.iterdir()), self.writes), ([], [], []))
+
+    def test_keyring_is_consulted_before_the_copy_exists(self):
+        make_profile(self.profile)
+        seen = []
+
+        def get(service, name):
+            seen.append([path for path in self.copies if path.exists()])
+            return None
+        with patch.object(keyring, "get_password", side_effect=get):
+            self.run_json("--dry-run")
+        self.assertEqual(len(seen), 6)
+        self.assertEqual(seen, [[]] * 6)
+
+    def test_termination_signals_remove_the_copy_and_restore_handlers(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=number):
+                self.reset_profile()
+                self.secrets.clear()
+                previous = signal.getsignal(number)
+                with patch.object(keyring, "set_password", side_effect=lambda *args: os.kill(os.getpid(), number)), \
+                        self.assertRaises(SystemExit):
+                    password_import.import_passwords(account="account1", protocol="imap")
+                self.assertIs(signal.getsignal(number), previous)
+                self.assertCleanedUp()
 
     def test_unexpected_exception_still_removes_copy(self):
         make_profile(self.profile)
