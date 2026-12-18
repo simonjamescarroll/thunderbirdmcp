@@ -8,8 +8,10 @@ directly and does not need a local index.
 
 ## Requirements
 
-- Python 3.10 or later; CI covers 3.10–3.12 on Linux and 3.12 on macOS,
-  with a separate native Windows installation job on 3.12.
+- Python 3.10 or later; CI covers 3.10–3.13 on Linux and 3.12 on macOS,
+  with a separate native Windows installation job on 3.12. The commands below
+  name 3.12 as an example, not a requirement: on Linux any of 3.10 to 3.13
+  is tested.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) for the commands below.
 - Thunderbird for account settings and, for local search, downloaded messages.
 - A working system keyring for stored IMAP/SMTP credentials.

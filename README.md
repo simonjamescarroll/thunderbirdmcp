@@ -747,7 +747,7 @@ exports, exact draft delivery, duplicate/ambiguous-send prevention, client-confi
 preservation, and a real MCP stdio client/server handshake. No tests send mail.
 
 GitHub Actions runs the synthetic suite, keyword benchmark, package build, and
-clean wheel installation checks on Linux (Python 3.10–3.12) and macOS (Python 3.12).
+clean wheel installation checks on Linux (Python 3.10–3.13) and macOS (Python 3.12).
 The native Windows job verifies installation, profile paths, `.cmd` launchers,
 direct Python MCP configuration and a synthetic stdio mail workflow on Python 3.12.
 The installation check uses a fresh virtual environment and temporary home,
