@@ -9,6 +9,7 @@ import ctypes
 import hashlib
 import io
 import json
+import logging
 import os
 import signal
 import stat
@@ -51,7 +52,9 @@ LOGINS = [
     login("imap://other.example.test", "personal", DECOY),  # another host
     login("mailbox://smtp.example.test", "personal", DECOY),  # another scheme (POP3)
     login("smtp://smtp.example.test:465", "personal", DECOY),  # origin with a port
-    login("https://dav.example.test:8443", "other", DECOY, realm="SabreDAV"),  # calendar port differs
+    # Same users on the other calendar's port: an origin without its port would take these.
+    login("https://dav.example.test:8443", "work", DECOY, realm="SabreDAV"),
+    login("https://dav.example.test", "personal", DECOY, realm="SabreDAV"),
 ]
 
 
@@ -120,9 +123,16 @@ class PlatformTests(unittest.TestCase):
             password_import.load_nss()
 
     def test_not_an_mcp_tool_nor_reachable_through_call(self):
-        names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
-        self.assertFalse({name for name in names if "password" in name or "import" in name})
-        self.assertFalse(any("password" in name for toolset in policy.TOOLSETS.values() for name in toolset))
+        def suspicious(names):
+            return sorted(name for name in names if "password" in name or "import" in name)
+        # Unfiltered registry and no TB_MCP_* selection, so a hidden registration is still seen.
+        with patch.dict(os.environ, {key: value for key, value in os.environ.items()
+                                     if not key.startswith("TB_MCP_")}, clear=True):
+            self.assertEqual(suspicious(tool.name for tool in server.mcp._tool_manager.list_tools()), [])
+            self.assertEqual(suspicious(tool.name for tool in asyncio.run(server.mcp.list_tools())), [])
+        self.assertEqual(suspicious(policy.TOOL_CAPABILITIES), [])
+        self.assertEqual(suspicious(name for toolset in policy.TOOLSETS.values() for name in toolset), [])
+        self.assertEqual(suspicious(policy.PROFILE_WIDE_TOOLS), [])
         for name in ("password_import", "password-import", "import_passwords"):
             output = io.StringIO()
             with self.subTest(name=name), contextlib.redirect_stdout(output):
@@ -188,6 +198,8 @@ class ImportTests(unittest.TestCase):
                                  {"logins.json": 0o600, "key4.db": 0o600, "cert9.db": 0o600})
                 return init(configdir, *rest)
             lib.NSS_InitContext = spy
+            for name in ("NSS_Init", "NSS_InitReadOnly", "NSS_Initialize", "NSS_NoDB_Init"):
+                setattr(lib, name, lambda *args, name=name: self.fail(f"{name} would open a database outside the copy"))
             return lib
         for target, replacement in ((password_import.tempfile, ("mkdtemp", mkdtemp)),
                                     (password_import, ("load_nss", load))):
@@ -195,22 +207,51 @@ class ImportTests(unittest.TestCase):
             started.start()
             self.addCleanup(started.stop)
 
+    @contextlib.contextmanager
+    def no_secret_anywhere(self):
+        """Python streams, logging at every level and the process's own fds 1 and 2."""
+        output, records = io.StringIO(), []
+        handler = logging.Handler(logging.DEBUG)
+        handler.emit = lambda record: records.append(record.getMessage() + (record.exc_text or ""))
+        root, level = logging.getLogger(), logging.getLogger().level
+        root.addHandler(handler)
+        root.setLevel(logging.DEBUG)
+        sys.stdout.flush(), sys.stderr.flush()
+        saved = [os.dup(1), os.dup(2)]
+        with tempfile.TemporaryFile() as raw:
+            os.dup2(raw.fileno(), 1), os.dup2(raw.fileno(), 2)
+            try:
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    yield output
+            finally:
+                os.dup2(saved[0], 1), os.dup2(saved[1], 2)
+                for descriptor in saved:
+                    os.close(descriptor)
+                root.removeHandler(handler)
+                root.setLevel(level)
+                raw.seek(0)
+                low_level = raw.read().decode(errors="replace")
+        for text in (output.getvalue(), low_level, *records):
+            self.assertNotIn(MARKER, text)
+
     def run_json(self, *argv: str) -> tuple[int, dict]:
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        with self.no_secret_anywhere() as output:
             code = cli.main(["--json", "password-import", "--from-thunderbird", *argv])
-        self.assertNotIn(MARKER, output.getvalue())
         return code, json.loads(output.getvalue())
 
     def stored(self, protocol: str, account: str = "account1") -> str | None:
         config = outgoing.account_config(account)
         return self.secrets.get((config[f"{protocol}_keyring_service"], outgoing.credential_key(config, protocol)))
 
-    def assertCleanedUp(self):
+    def assertCleanedUp(self, nss_opened: bool = True):
         self.assertTrue(self.copies)
         self.assertEqual({path.parent for path in self.copies}, {self.runtime})
         self.assertFalse([path for path in self.copies if path.exists()])
-        self.assertTrue(all(path != self.profile and self.profile not in path.parents for path in self.configdirs))
+        # NSS was given exactly the private copies and nothing else.
+        self.assertEqual([path.resolve() for path in self.configdirs],
+                         [path.resolve() for path in self.copies] if nss_opened else [])
+        self.configdirs.clear()
+        self.copies.clear()
 
     def reset_profile(self, logins=LOGINS, **options):
         for path in self.profile.iterdir():
@@ -361,7 +402,7 @@ class ImportTests(unittest.TestCase):
         code, result = self.run_json()
         self.assertEqual(code, 1)
         self.assertIn("not a readable login store", result["error"])
-        self.assertCleanedUp()
+        self.assertCleanedUp(nss_opened=False)
         for name in ("logins.json", "key4.db"):
             for path in self.profile.iterdir():
                 path.unlink()
@@ -383,7 +424,7 @@ class ImportTests(unittest.TestCase):
         code, result = self.run_json()
         self.assertEqual(code, 1)
         self.assertIn("logins.json is not a regular file", result["error"])
-        self.assertCleanedUp()
+        self.assertCleanedUp(nss_opened=False)
         self.reset_profile()
         (self.profile / "cert9.db").unlink()
         os.mkfifo(self.profile / "cert9.db")
@@ -400,7 +441,7 @@ class ImportTests(unittest.TestCase):
         code, result = self.run_json()
         self.assertIn("key4.db is larger than 64 MiB", result["error"])
         self.assertEqual(self.writes, [])
-        self.assertCleanedUp()
+        self.assertCleanedUp(nss_opened=False)
 
     def test_nss_already_initialised_in_the_process_is_refused(self):
         other = self.root / "other"
@@ -474,6 +515,36 @@ class ImportTests(unittest.TestCase):
             self.assertIn("could not be decrypted", entries[key]["reason"])
         self.assertEqual(code, 1)
         self.assertNotIn(DECOY, self.secrets.values())
+
+    def test_missing_cert_database_is_reported(self):
+        make_profile(self.profile)
+        (self.profile / "cert9.db").unlink()
+        code, result = self.run_json()
+        self.assertEqual(code, 1)
+        self.assertIn("no cert9.db", result["error"])
+        self.assertCleanedUp(nss_opened=False)
+
+    def test_duplicate_mail_logins_are_refused(self):
+        self.reset_profile([login("imap://imap.example.test", "work", IMAP_WORK),
+                            login("imap://imap.example.test", "work", DECOY)])
+        code, result = self.run_json("--account", "account1", "--protocol", "imap")
+        self.assertEqual(result["entries"][0]["status"], "not_found")
+        self.assertIn("several saved passwords match", result["entries"][0]["reason"])
+        self.assertEqual(self.secrets, {})
+
+    def test_keyring_failures_are_redacted_on_every_path(self):
+        make_profile(self.profile)
+        failure = RuntimeError(f"backend echoed {DAV_WORK} {IMAP_WORK}")
+        with patch.object(keyring, "set_password", side_effect=failure):
+            code, result = self.run_json("--calendar", "cal-dav")
+        self.assertEqual(result["entries"][0]["reason"], "Cannot store the CalDAV password in the keyring (RuntimeError)")
+        with patch.object(keyring, "get_password", side_effect=failure):
+            code, result = self.run_json()
+        self.assertEqual((code, result["error"]), (1, "Cannot access the system keyring (RuntimeError)"))
+        human = io.StringIO()
+        with patch.object(keyring, "set_password", side_effect=failure), self.no_secret_anywhere() as human:
+            self.assertEqual(cli.main(["password-import", "--from-thunderbird"]), 1)
+        self.assertIn("Cannot store IMAP password in keyring (RuntimeError)", human.getvalue())
 
     def test_logins_from_another_key_database_report_errors_without_secrets(self):
         other = self.root / "other"
