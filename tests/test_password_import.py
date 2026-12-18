@@ -431,6 +431,34 @@ class ImportTests(unittest.TestCase):
         self.assertIn("NSS did not shut down cleanly", result["warning"])
         self.assertCleanedUp()
 
+    def test_malformed_login_stores_are_refused(self):
+        for text in ('{"logins": "corrupt"}', '{"logins": {"k": {}}}', '[]', '[' * 100_000):
+            with self.subTest(text=text[:20]):
+                self.reset_profile()
+                (self.profile / "logins.json").write_text(text)
+                code, result = self.run_json()
+                self.assertEqual(code, 1)
+                self.assertEqual(result["error"], "Thunderbird's logins.json is not a readable login store")
+        self.assertEqual(self.writes, [])
+
+    def test_an_unreadable_login_blocks_only_a_target_it_could_be(self):
+        self.reset_profile(LOGINS + [login("imap://imap.example.test", "personal", DECOY, encType=0),
+                                     login("smtp://smtp.example.test", "personal", DECOY)])
+        logins = json.loads((self.profile / "logins.json").read_text())
+        logins["logins"][-1]["encryptedUsername"] = base64.b64encode(b"not an SDR blob").decode()
+        (self.profile / "logins.json").write_text(json.dumps(logins))
+        code, result = self.run_json()
+        entries = self.by_target(result)
+        # Thunderbird's login manager skips logins it cannot decrypt, so a readable match still wins ...
+        self.assertEqual(entries[("account1", "imap")]["status"], "imported")
+        self.assertEqual(entries[("account1", "smtp")]["status"], "imported")
+        # ... but with no readable match the unreadable login might be the one asked for.
+        for key in (("account2", "imap"), ("account2", "smtp")):
+            self.assertEqual(entries[key]["status"], "error")
+            self.assertIn("could not be decrypted", entries[key]["reason"])
+        self.assertEqual(code, 1)
+        self.assertNotIn(DECOY, self.secrets.values())
+
     def test_logins_from_another_key_database_report_errors_without_secrets(self):
         other = self.root / "other"
         other.mkdir()

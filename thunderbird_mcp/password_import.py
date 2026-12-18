@@ -134,9 +134,11 @@ class _SavedLogins:
             self._copy(name, limit)
         try:
             data = json.loads((self.directory / "logins.json").read_bytes().decode("utf-8"))
-            self.logins = [login for login in data["logins"] if isinstance(login, dict)]
-        except (ValueError, KeyError, TypeError):
-            raise RuntimeError("Thunderbird's logins.json is not a readable login store") from None
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("logins"), list):
+            raise RuntimeError("Thunderbird's logins.json is not a readable login store")
+        self.logins = [login for login in data["logins"] if isinstance(login, dict)]
         self.context = self.lib.NSS_InitContext(f"sql:{self.directory}".encode(), b"", b"", b"", None,
                                                 _NSS_INIT_READONLY | _NSS_INIT_NOMODDB | _NSS_INIT_NOROOTINIT)
         if not self.context:
@@ -209,7 +211,7 @@ class _SavedLogins:
 
     def matching(self, origin: str, username: str, realm: str | None) -> list[dict]:
         """HTTP-auth logins for exactly this origin and username; realm None accepts any one realm."""
-        found = []
+        found, unreadable = [], False
         for login in self.logins:
             # A formSubmitURL, even an empty one, marks a web form login, not HTTP auth.
             hostname, stored_realm = login.get("hostname"), login.get("httpRealm")
@@ -219,8 +221,18 @@ class _SavedLogins:
             if not isinstance(stored_realm, str) or not stored_realm \
                     or (realm is not None and _lower(stored_realm) != _lower(realm)):
                 continue
-            if self.decrypt(login.get("encryptedUsername")) == username:
-                found.append(login)
+            try:
+                if login.get("encType") != 1:
+                    raise RuntimeError("not encrypted with the key database")
+                if self.decrypt(login.get("encryptedUsername")) == username:
+                    found.append(login)
+            except RuntimeError:
+                unreadable = True
+        # Thunderbird's login manager skips logins it cannot decrypt, so a readable match is the one
+        # it uses; without one, an unreadable login on this origin may be the one asked for.
+        if unreadable and not found:
+            raise RuntimeError("A saved login for this server could not be decrypted and no other matches; "
+                               "use tbmail password-set")
         return found
 
 
