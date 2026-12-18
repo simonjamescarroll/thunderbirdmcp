@@ -367,10 +367,12 @@ def _index_build_status() -> dict | None:
         done = _build.get("folders_started", 0)
         total = _build.get("folders_total")
         folders = f"{done} of {total} folders" if total else f"{done} folders"
+        began = f"{folders} started, began {int(time.time() - _build['started'])}s ago"
+        # A refresh of a finished index, as at the first start after an upgrade, is not a build.
         return {"folders_started": done, "folders_total": total, "message": (
-            f"The search index is still being built ({folders} started, began "
-            f"{int(time.time() - _build['started'])}s ago); results may be incomplete. "
-            "Try again shortly.")}
+            f"The search index is being refreshed ({began}); results come from the index as it was and may "
+            "miss recent changes. Try again shortly." if _build.get("refresh") else
+            f"The search index is still being built ({began}); results may be incomplete. Try again shortly.")}
 
 
 def _refresh_before_search(query: str, folder: str | None, account_prefix: str | None,
@@ -415,7 +417,8 @@ def _start_background_build(full: bool) -> dict:
         if _build and not _build.get("finished"):
             return {"status": "building", "folders_started": _build.get("folders_started", 0)}
         _build.clear()
-        _build.update(started=time.time(), folders_started=0)
+        _build.update(started=time.time(), folders_started=0,
+                      refresh=_index.default_db_path().is_file() and not _index.build_incomplete())
 
     def progress(message: str) -> None:
         with _build_lock:

@@ -187,6 +187,10 @@
   account pointed to the MCP tool call `search_live_email(unread=True)` only;
   the notice now also gives the terminal command, `tbmail search --live
   --unread`.
+- The refresh the MCP server runs at its first start after an upgrade was
+  announced to a search as "The search index is still being built … results
+  may be incomplete". For an index that is already complete the notice now
+  says it is being refreshed and that results come from the index as it was.
 - A live search or a send without a stored password named "its scoped
   environment variable or system keyring". The error now gives the commands:
   `tbmail password-set --account ID --protocol imap`, and on Linux `tbmail

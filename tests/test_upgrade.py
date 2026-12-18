@@ -46,6 +46,11 @@ class UpgradedIndexStartupTests(MailFixture):
         self.start()
         self.assertNotIn("error", server._build["outcome"])
         self.assertFalse(index.tail_state_missing(self.db))
+        # While it ran, a search was told of a refresh of an index that is whole, not of a build.
+        with patch.dict(server._build, {"finished": None}):
+            notice = server.search_email("wombat", semantic=False)["notice"]
+        self.assertIn("is being refreshed", notice)
+        self.assertIn("results come from the index as it was", notice)
         # Nothing to record: no refresh at the next start.
         server._build.clear()
         with patch.object(server, "_start_background_build") as started:
