@@ -110,32 +110,45 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(choice.path, self.home / ".thunderbird/abcd1234.default")
         self.assertEqual(choice.others, ())
 
-    def test_default_profile_of_a_location_follows_thunderbird(self):
+    def test_largest_mail_store_of_a_location_is_kept_and_thunderbirds_default_is_reported(self):
         root = self.home / ".thunderbird"
         small, large = root / "small.default", root / "large.default-release"
         for folder, size in ((small, 1), (large, 100)):
             (folder / "Mail").mkdir(parents=True)
             (folder / "Mail/Inbox").write_bytes(b"x" * size)
         listed = "[Profile0]\nName=a\nIsRelative=1\nPath=small.default\n[Profile1]\nName=b\nIsRelative=1\nPath=large.default-release\n"
-        cases = (
-            ("", large),  # No default named: the largest mail store, as before.
-            ("[Profile2]\nName=gone\nIsRelative=1\nPath=missing.default\nDefault=1\n", large),
-            ("[InstallABCDEF0123456789]\nDefault=small.default\nLocked=1\n", small),
-            (f"[InstallABCDEF0123456789]\nDefault={small}\n", small),
-            # Two installations disagree, so neither is known to be the one in use.
-            ("[Install01]\nDefault=small.default\n[Install02]\nDefault=large.default-release\n", large),
-            ("[Install01]\nDefault=missing.default\n", large),
-        )
-        for extra, expected in cases:
-            with self.subTest(extra=extra):
-                (root / "profiles.ini").write_text(listed + extra, encoding="utf-8")
-                self.assertEqual(profile.find_profile(), expected)
         marked = listed.replace("Path=small.default\n", "Path=small.default\nDefault=1\n")
+        # Each case: profiles.ini, and the default Thunderbird opens when it is not the profile read.
+        cases = (
+            (listed, None),
+            (listed + "[Profile2]\nName=gone\nIsRelative=1\nPath=missing.default\nDefault=1\n", None),
+            (listed + "[InstallABCDEF0123456789]\nDefault=small.default\nLocked=1\n", small),
+            (listed + f"[InstallABCDEF0123456789]\nDefault={small}\n", small),
+            (listed + "[InstallABCDEF0123456789]\nDefault=large.default-release\n", None),
+            # Two installations disagree, so neither is known to be the one in use.
+            (listed + "[Install01]\nDefault=small.default\n[Install02]\nDefault=large.default-release\n", None),
+            (listed + "[Install01]\nDefault=missing.default\n[Install02]\nDefault=\n", None),
+            (marked, small),
+            # An installation's own default is what Thunderbird opens, before Default=1.
+            (marked + "[Install01]\nDefault=large.default-release\n", None),
+        )
+        for contents, default in cases:
+            with self.subTest(contents=contents):
+                (root / "profiles.ini").write_text(contents, encoding="utf-8")
+                choice = profile.locate_profile()
+                # The profile earlier versions read: an existing index keeps it.
+                self.assertEqual((choice.path, choice.default), (large, default))
+                if default is None:
+                    self.assertIsNone(choice.note())
+                else:
+                    self.assertIn(f"Thunderbird's default profile is {small}", choice.note())
+                    self.assertIn("TB_PROFILE", choice.note())
+        # A default without mail is reported as well; the profile with mail is read.
+        (small / "Mail/Inbox").unlink()
+        (small / "Mail").rmdir()
         (root / "profiles.ini").write_text(marked, encoding="utf-8")
-        self.assertEqual(profile.find_profile(), small)
-        # An installation's own default is what Thunderbird opens, before Default=1.
-        (root / "profiles.ini").write_text(marked + "[Install01]\nDefault=large.default-release\n", encoding="utf-8")
-        self.assertEqual(profile.find_profile(), large)
+        choice = profile.locate_profile()
+        self.assertEqual((choice.path, choice.default), (large, small))
 
     def test_profiles_file_paths_follow_thunderbird(self):
         root = self.home / ".thunderbird"

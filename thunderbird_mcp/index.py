@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
-from .profile import Folder, discover_folders, find_profile
+from .profile import Folder, discover_folders, find_profile, locate_profile
 
 # Cap stored body length so the index stays manageable on huge newsletters.
 MAX_BODY_CHARS = 50_000
@@ -618,8 +618,9 @@ class IndexStats:
     # Folders no longer on disk, and their messages, dropped by a run without a deadline.
     folders_removed: int = 0
     messages_removed: int = 0
-    # The Thunderbird profile that was read.
+    # The Thunderbird profile that was read, and what to know about how it was chosen.
     profile: Path | None = None
+    profile_note: str | None = None
 
 
 class _DeadlineReached(Exception):
@@ -909,7 +910,10 @@ def reindex(
     policy.require("index", tool="reindex")
     started = time.time()
     budget = deadline - time.monotonic() if deadline is not None else None
-    profile = profile or find_profile()
+    note = None
+    if profile is None:
+        choice = locate_profile()
+        profile, note = choice.path, choice.note()
     # At search time, list Maildir message files only for folders to refresh.
     folders = discover_folders(profile, files=deadline is None)
     # The loop below reuses the name ``folder`` for each discovered folder.
@@ -920,7 +924,7 @@ def reindex(
     if only is not None:
         selected = [f for f in selected if f.name in only]
     unknown = ValueError(f"Unknown folder: {wanted}. Use a name from `tbmail folders` or the folder's file path.")
-    stats = IndexStats(profile=profile)
+    stats = IndexStats(profile=profile, profile_note=note)
 
     # Folders commit one at a time, so an interrupted first build leaves a
     # usable but partial index. Mark it until a run finishes every folder.

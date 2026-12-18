@@ -107,6 +107,7 @@ def list_accounts() -> dict:
     if _policy.current().principal is not None:
         # Remote principals never receive filesystem paths.
         result.pop("profile", None)
+        result.pop("profile_note", None)
         for key in ("error", "warning"):
             if key in result:
                 result[key] = "Thunderbird's profile or its mail accounts were not found on the server."
@@ -436,6 +437,8 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
     # Which profile was read; remote principals never receive filesystem paths.
     if _policy.current().principal is None and getattr(stats, "profile", None):
         result["profile"] = str(stats.profile)
+        if stats.profile_note:
+            result["profile_note"] = stats.profile_note
     if getattr(stats, "state_refreshed", 0):
         result["folders_state_refreshed"] = stats.state_refreshed
     if getattr(stats, "folders_removed", 0):

@@ -25,6 +25,8 @@ class ProfileChoice:
     source: str  # "TB_PROFILE", or the profiles.ini that lists the profile
     # Profiles of other locations that could have been chosen instead.
     others: tuple[Path, ...] = ()
+    # The profile Thunderbird opens by default in the same location, when it is not this one.
+    default: Path | None = None
     # profiles.ini files that could not be read; their profiles were not considered.
     unreadable: tuple[Path, ...] = ()
 
@@ -34,6 +36,9 @@ class ProfileChoice:
         if self.others:
             parts.append("Thunderbird profiles were found in more than one place; using the one Thunderbird "
                          f"wrote to most recently ({self.path}), not " + ", ".join(map(str, self.others)) + ".")
+        if self.default:
+            parts.append(f"Thunderbird's default profile is {self.default}; {self.path} is read instead, because "
+                         "of the profiles one profiles.ini lists, the one with the largest mail store is used.")
         if self.unreadable:
             parts.append("Could not read " + ", ".join(map(str, self.unreadable)) + "; its profiles were not considered.")
         return " ".join(parts) + " Set TB_PROFILE to a profile folder to choose it yourself." if parts else None
@@ -135,12 +140,13 @@ def locate_profile(home: Path | None = None, env: Mapping[str, str] | None = Non
 
     TB_PROFILE (a profile folder) always wins. Otherwise every standard
     location is read. Within one location the profile is the one that holds
-    mail; among several that do, Thunderbird's default, else the one with the
-    largest mail store. This avoids Thunderbird's empty default-profile stub.
-    When more than one location has such a profile (a .deb installation
-    migrated to the Snap leaves both), the one Thunderbird wrote to most
-    recently wins, so that a stale copy is not read, and the others are
-    reported.
+    mail, and among several the one with the largest mail store. This avoids
+    Thunderbird's empty default-profile stub, and it is what earlier versions
+    chose: an existing index keeps its profile. Thunderbird's own default is
+    reported when it is another profile. When more than one location has a
+    profile (a .deb installation migrated to the Snap leaves both), the one
+    Thunderbird wrote to most recently wins, so that a stale copy is not
+    read, and the others are reported.
     """
     env = os.environ if env is None else env
     override = env.get("TB_PROFILE")
@@ -151,7 +157,8 @@ def locate_profile(home: Path | None = None, env: Mapping[str, str] | None = Non
         return ProfileChoice(p, "TB_PROFILE")
 
     roots = _candidate_roots(home, env)
-    found: dict[Path, tuple[Path, Path]] = {}  # resolved profile -> (profile, profiles.ini)
+    # resolved profile -> (profile, profiles.ini, Thunderbird's default there if another)
+    found: dict[Path, tuple[Path, Path, Path | None]] = {}
     unreadable = []
     for root in roots:
         ini = root / "profiles.ini"
@@ -166,15 +173,12 @@ def locate_profile(home: Path | None = None, env: Mapping[str, str] | None = Non
         candidates = [p for p in profiles if _has_mail(p)] or profiles
         if not candidates:
             continue
-        if len(candidates) == 1:
-            chosen = candidates[0]
-        elif default in candidates:
-            chosen = default
-        else:
-            # Largest mail footprint wins (handles default vs default-release).
-            chosen = max(candidates, key=_mail_footprint)
+        # Largest mail footprint wins (handles default vs default-release).
+        chosen = candidates[0] if len(candidates) == 1 else max(candidates, key=_mail_footprint)
+        if default is not None and default.resolve() == chosen.resolve():
+            default = None
         # One profile reached through two locations (a symlinked ~/.thunderbird) is one profile.
-        found.setdefault(chosen.resolve(), (chosen, ini))
+        found.setdefault(chosen.resolve(), (chosen, ini, default))
 
     if not found:
         message = ("No Thunderbird profile was found. Looked for profiles.ini in: "
@@ -185,8 +189,8 @@ def locate_profile(home: Path | None = None, env: Mapping[str, str] | None = Non
                               "Thunderbird shows it under Help > Troubleshooting Information.")
     pool = [item for item in found.values() if _has_mail(item[0])] or list(found.values())
     # max() keeps the first of equals: a copy not yet used again ties with its original.
-    path, ini = max(pool, key=lambda item: _last_used(item[0]))
-    return ProfileChoice(path, str(ini), tuple(other for other, _ in pool if other != path), tuple(unreadable))
+    path, ini, default = max(pool, key=lambda item: _last_used(item[0]))
+    return ProfileChoice(path, str(ini), tuple(item[0] for item in pool if item[0] != path), default, tuple(unreadable))
 
 
 def find_profile() -> Path:

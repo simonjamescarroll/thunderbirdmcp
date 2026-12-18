@@ -32,6 +32,8 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
         result["profile"] = {"path": str(choice.path), "source": choice.source, "local_folders": len(folders)}
         if choice.others:
             result["profile"]["also_found"] = [str(other) for other in choice.others]
+        if choice.default:
+            result["profile"]["thunderbird_default"] = str(choice.default)
         if choice.note():
             result["warnings"].append(choice.note())
         if not folders:

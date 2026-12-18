@@ -105,10 +105,14 @@ each of these places:
 | macOS | `~/Library/Thunderbird` |
 | Windows | `%APPDATA%\Thunderbird` |
 
-Within one location the profile that holds mail is used. If several do, it is
-the one Thunderbird opens by default (the `Default=` of its `[Install…]`
-section when all such sections agree, otherwise the profile marked
-`Default=1`), and failing that the one with the largest mail store.
+Within one location the profile that holds mail is used, and if several do,
+the one with the largest mail store, as in earlier versions. That is not
+always the profile Thunderbird opens by default (the `Default=` of its
+`[Install…]` section when all such sections agree, otherwise the profile
+marked `Default=1`). When it is not, `tbmail status` names Thunderbird's
+default (`profile.thunderbird_default`) with a warning, and `tbmail accounts`
+and `tbmail reindex` carry the same text as `profile_note`; set `TB_PROFILE`
+to read that profile instead.
 
 More than one location can hold a profile: a system moved from the `.deb`
 package to the Snap can have both the old `~/.thunderbird` and the Snap's

@@ -29,14 +29,17 @@
   already read. A profile with mail is preferred to one without, and among
   profiles with mail in different locations the one Thunderbird wrote to most
   recently is used, so a copy left behind by a move from the `.deb` package
-  to the Snap is not read. Within one location with several profiles that hold mail, the
-  profile Thunderbird opens by default (`[Install…] Default=`, else
-  `Default=1`) is now used before the largest. `TB_PROFILE` still overrides
-  all of it. See [which profile is read](docs/installation.md#which-thunderbird-profile-is-read).
+  to the Snap is not read. Within one location the choice is as before: the
+  profile with the largest mail store. `TB_PROFILE` still overrides all of
+  it. See [which profile is read](docs/installation.md#which-thunderbird-profile-is-read).
 - **The chosen profile is shown.** `mail_status`/`tbmail status` add
   `profile.source` and, when another profile was passed over,
   `profile.also_found` with a warning; `list_accounts`, `reindex` and the
-  setup report add `profile`. Remote principals still receive no paths.
+  setup report add `profile`. When the profile read is not the one
+  Thunderbird opens by default (`[Install…] Default=`, else `Default=1`),
+  status adds `profile.thunderbird_default` and a warning, and
+  `list_accounts`, `reindex` and setup say so in `profile_note` (`note` in
+  the setup report). Remote principals still receive no paths.
   Setup notes when `TB_PROFILE` is set only in the calling shell.
 
 ## 0.7.0 — 2026-12-18

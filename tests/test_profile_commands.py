@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from thunderbird_mcp import cli, index, outgoing, policy, server
+from thunderbird_mcp import cli, freshness, index, outgoing, policy, server
 from test_accounts import account_prefs
 from test_profile import SNAP, mbox, write_prefs
 
@@ -25,6 +25,8 @@ class ProfileCommandTests(unittest.TestCase):
         environment = {"TB_MAIL_INDEX_DB": str(self.index), "TB_OUTBOX_DB": str(self.index.with_name("outbox.sqlite"))}
         for context in (patch.dict(os.environ, environment, clear=True),
                         patch.object(Path, "home", return_value=self.home),
+                        # A search remembers the profile it found for the life of the process.
+                        patch.dict(freshness._profiles, clear=True),
                         # Status must not ask the desktop keyring for a password.
                         patch.object(outgoing, "health_check", return_value={"ready": True})):
             context.start()
@@ -38,7 +40,7 @@ class ProfileCommandTests(unittest.TestCase):
                                            encoding="utf-8")
         if mail:
             write_prefs(folder, account_prefs())
-            mbox(folder / "ImapMail/imap.example.test-1/INBOX")
+            mbox(folder / "ImapMail/imap.example.test-1/INBOX", "Snapmail arrival")
         return folder
 
     def run_cli(self, *arguments: str) -> tuple[int, str]:
@@ -132,6 +134,21 @@ class ProfileCommandTests(unittest.TestCase):
         (folder / "ImapMail/imap.example.test-1/INBOX").unlink()
         status, text = self.run_cli("reindex")
         self.assertEqual((status, json.loads(text)["messages_removed"]), (0, 1))
+
+    def test_profile_that_is_not_thunderbirds_default_is_said_so(self):
+        folder = self.snap_profile()
+        other = folder.parent / "wxyz5678.default"
+        other.mkdir()
+        (folder.parent / "profiles.ini").write_text(
+            "[Profile0]\nName=a\nIsRelative=1\nPath=abcd1234.default\n"
+            "[Profile1]\nName=b\nIsRelative=1\nPath=wxyz5678.default\nDefault=1\n", encoding="utf-8")
+        status = json.loads(self.run_cli("status")[1])
+        self.assertEqual((status["profile"]["path"], status["profile"]["thunderbird_default"]), (str(folder), str(other)))
+        for note in (next(warning for warning in status["warnings"] if "default profile" in warning),
+                     json.loads(self.run_cli("accounts")[1])["profile_note"],
+                     json.loads(self.run_cli("reindex")[1])["profile_note"]):
+            self.assertIn(f"Thunderbird's default profile is {other}", note)
+            self.assertIn("TB_PROFILE", note)
 
     def test_remote_principals_receive_no_profile_path(self):
         folder = self.snap_profile()
