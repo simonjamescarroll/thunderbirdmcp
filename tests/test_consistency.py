@@ -5,7 +5,7 @@ import os
 import time
 from unittest.mock import patch
 
-from thunderbird_mcp import cli, freshness, index, profile, server, status
+from thunderbird_mcp import cli, index, profile, server, status
 from test_state import StateFixture, stored
 
 
@@ -58,15 +58,14 @@ class ThunderbirdCountTests(StateFixture):
         inbox, saved = found[self.INBOX], found[self.SAVED]
         self.assertEqual((inbox["indexed"], inbox["thunderbird"]["messages"], inbox["cause"]), (2, 1, "awaiting_compaction"))
         self.assertEqual(inbox["thunderbird"]["awaiting_compaction_bytes"], 400)
-        self.assertIn("1 more than the 1 Thunderbird lists. Mail deleted or moved", inbox["note"])
-        self.assertIn("Compact", inbox["note"])
         # Local Folders marks deletions in the file, where they are skipped: no such explanation.
-        self.assertEqual((saved["note"], "cause" in saved), ("1 more than the 3 Thunderbird lists.", False))
+        self.assertEqual((saved["indexed"], saved["thunderbird"]["messages"], "cause" in saved), (4, 3, False))
         self.cache({self.imap: {"totalMsgs": 5}, self.local: {"totalMsgs": 4}})
         found = self.differences()
         self.assertEqual(found[self.INBOX]["cause"], "not_downloaded")
-        self.assertIn("3 fewer than the 5 Thunderbird lists. Those are not in the folder's file", found[self.INBOX]["note"])
         self.assertEqual(set(found[self.SAVED]), {"indexed", "thunderbird"})  # Equal: nothing to explain.
+        # Counts only: what a cause means and what to do is in the tool descriptions and tbmail folders.
+        self.assertEqual(set(found[self.INBOX]), {"indexed", "thunderbird", "cause"})
 
     def test_counts_that_do_not_describe_the_indexed_file_are_not_compared(self):
         self.refresh()
@@ -78,23 +77,50 @@ class ThunderbirdCountTests(StateFixture):
         self.arrive(self.imap, "later")  # The file is ahead of the index: its count is not the indexed one.
         self.cache(counts, age=-3600)
         self.assertEqual(list(self.differences()), [self.SAVED])
-        # No profile, no counts: the tools then report the index alone.
-        with patch.dict(os.environ, {"TB_PROFILE": str(self.root / "missing")}), patch.dict(freshness._profiles, clear=True):
-            self.assertEqual(self.differences(), {})
+
+    def test_counts_come_from_the_profile_the_indexed_files_lie_in(self):
+        self.refresh()
+        self.cache({self.imap: {"totalMsgs": 1}})
+        # Whatever profile is selected now, and without looking for one.
+        with patch.dict(os.environ, {"TB_PROFILE": str(self.root / "missing")}), \
+                patch.object(index, "find_profile", side_effect=AssertionError("no discovery")):
+            self.assertEqual(list(self.differences()), [self.INBOX])
+        # A folder kept outside any profile store has no counts to compare with.
+        conn = index.connect(self.db)
+        try:
+            conn.execute("UPDATE folders SET path=? WHERE folder=?", (str(self.root / "elsewhere" / "INBOX"), self.INBOX))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(self.differences(), {})
 
     def test_search_says_when_results_can_include_mail_thunderbird_no_longer_lists(self):
         self.refresh()
         self.cache({self.imap: {"totalMsgs": 1}, self.local: {"totalMsgs": 2}})
         result = self.find("", folder="INBOX")
-        stale = result["diagnostics"]["uncompacted"]
-        self.assertEqual(stale["folders"], [{"folder": self.INBOX, "indexed": 2, "thunderbird": 1}])
-        self.assertIn(f"{self.INBOX} holds 1 more messages than the 1 Thunderbird lists", stale["note"])
+        # Counts and nothing else: on IMAP nearly every answer carries this.
+        self.assertEqual(result["diagnostics"]["uncompacted"],
+                         {"count": 1, "folders": [{"folder": self.INBOX, "indexed": 2, "thunderbird": 1}]})
         args = cli.parser().parse_args(["search", "--folder", "INBOX"])
-        self.assertIn("Results can include mail already deleted or moved in Thunderbird", cli.render(result, args))
+        self.assertIn(f"Results can include mail already deleted or moved in Thunderbird: {self.INBOX} holds 1 more "
+                      "messages than the 1 Thunderbird lists. tbmail folders shows each and what to do.",
+                      cli.render(result, args))
+        many = {"count": 5, "folders": [{"folder": "a/INBOX", "indexed": 9, "thunderbird": 2}]}
+        self.assertIn("a/INBOX holds 7 more messages than the 2 Thunderbird lists, and 4 more folder(s) likewise.",
+                      cli.render({"count": 0, "results": [], "diagnostics": {"uncompacted": many}}, args))
         # Only folders that results came from, and only where deletions are not marked in the file.
         self.assertNotIn("uncompacted", self.find("", folder="Saved")["diagnostics"])
         self.cache({self.imap: {"totalMsgs": 2}})
         self.assertNotIn("uncompacted", self.find("", folder="INBOX")["diagnostics"])
+
+    def test_a_search_names_only_the_folders_with_the_largest_surplus(self):
+        other = self.store("ImapMail/imap.example.test-1/Archive", stored("a", 0), stored("b", 0), stored("c", 0))
+        self.refresh()
+        self.cache({self.imap: {"totalMsgs": 1}, other: {"totalMsgs": 0}})
+        with patch.object(status, "UNCOMPACTED_LISTED", 1):
+            found = self.find("")["diagnostics"]["uncompacted"]
+        self.assertEqual(found, {"count": 2, "folders": [
+            {"folder": "imap.example.test-1/Archive", "indexed": 3, "thunderbird": 0}]})
 
     def test_folders_status_and_reindex_report_thunderbirds_count(self):
         self.cache({self.imap: {"totalMsgs": 1}, self.local: {"totalMsgs": 4}}, age=-3600)
@@ -102,7 +128,7 @@ class ThunderbirdCountTests(StateFixture):
             built = {row["folder"]: row for row in server.reindex(full=True)["folders"]}
         self.assertEqual((built[self.INBOX]["indexed"], built[self.INBOX]["thunderbird"]["messages"],
                           built[self.INBOX]["cause"]), (2, 1, "awaiting_compaction"))
-        self.assertNotIn("note", built[self.SAVED])
+        self.assertNotIn("cause", built[self.SAVED])
         listed = {row["folder"]: row for row in server.list_folders()["folders"]}
         self.assertEqual((listed[self.INBOX]["messages"], listed[self.INBOX]["in_file"],
                           listed[self.INBOX]["thunderbird"]["messages"]), (2, 2, 1))
@@ -115,20 +141,18 @@ class ThunderbirdCountTests(StateFixture):
         self.assertTrue(shown[-1].startswith("Mail deleted or moved in Thunderbird stays in an IMAP folder's file"))
         self.assertEqual(sum("compact the folder" in line for line in shown), 1)
         fewer = {"folder_count": 2, "total_messages": 5, "folders": [
-            {"folder": "a/INBOX", "messages": 2, "thunderbird": {"messages": 5}, "cause": "not_downloaded", "note": "long"},
-            {"folder": "Local Folders/Saved", "messages": 3, "thunderbird": {"messages": 2},
-             "note": "1 more than the 2 Thunderbird lists."}]}
+            {"folder": "a/INBOX", "messages": 2, "thunderbird": {"messages": 5}, "cause": "not_downloaded"},
+            {"folder": "Local Folders/Saved", "messages": 3, "thunderbird": {"messages": 2}}]}
         self.assertEqual(cli.render(fewer, cli.parser().parse_args(["folders"])).splitlines()[1:], [
             "a/INBOX: 2 indexed · Thunderbird lists 5 (3 more: not downloaded for offline use)",
             "Local Folders/Saved: 3 indexed · Thunderbird lists 2",
-            "  1 more than the 2 Thunderbird lists.",
             "Mail that Thunderbird has not downloaded for offline use is not in the folder's file: search it with --live."])
         report = server.mail_status()
         self.assertEqual(report["index"]["thunderbird_counts"], {
             "folders_compared": 2, "folders_differing": 1, "largest_differences": [
                 {"folder": self.INBOX, "indexed": 2, "thunderbird": 1, "cause": "awaiting_compaction"}]})
-        self.assertIn("1 folder(s) hold a different number of messages than Thunderbird lists; "
-                      "tbmail folders explains each.", report["warnings"])
+        # Ordinary on IMAP, so information and not a warning: warnings stay for real problems.
+        self.assertFalse(any("Thunderbird lists" in warning for warning in report["warnings"]))
 
     def test_status_counts_messages_whose_body_was_cut(self):
         self.store("Mail/Local Folders/Long", stored("long", 0, body="word " * 12_000))

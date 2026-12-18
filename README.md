@@ -645,12 +645,17 @@ Thunderbird's own count of each folder comes from `folderCache.json` in the
 profile, which Thunderbird saves about a minute after a change. `tbmail folders`
 prints it next to the indexed count (`45 indexed of 45 in the file · Thunderbird
 lists 45`) and explains a difference; `list_folders` returns it as
-`thunderbird`, `note` and `cause` (`awaiting_compaction` or `not_downloaded`),
-`tbmail status` lists the largest differences in `index.thunderbird_counts`, and
-a search whose results come from a folder holding more messages than Thunderbird
-lists says so in `diagnostics.uncompacted`. A folder is compared only while
-both counts describe the same file: not when the file changed after Thunderbird
-last saved its counts, nor when it changed since it was indexed.
+`thunderbird` and `cause` (`awaiting_compaction` or `not_downloaded`).
+`tbmail status` lists the largest differences in `index.thunderbird_counts`, as
+information and not as a warning, since they are the ordinary state of an IMAP
+account. A search (`search_email`, `search_page`) whose results come from a
+folder holding more messages than Thunderbird lists counts such folders in
+`diagnostics.uncompacted`, naming the three with the most, and `tbmail search`
+adds one line. A folder is compared only while both counts describe the same
+file: not when the file changed after Thunderbird last saved its counts, nor
+when it changed since it was indexed. The counts are read from the profile the
+indexed files lie in; an account whose mail is kept outside the profile
+directory has none.
 
 Two other things make a list shorter than a folder: a search with words returns
 one result per conversation, and copies with the same Message-ID are one result

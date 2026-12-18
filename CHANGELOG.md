@@ -24,12 +24,13 @@
   holds mail the folder no longer shows (#12). It cannot tell which messages
   those are, but Thunderbird's `folderCache.json` says how many messages each
   folder has. `tbmail folders` / `list_folders` and `tbmail reindex` now show
-  that count beside the indexed one and explain a difference (`cause`:
-  `awaiting_compaction`, with the advice to compact the folder and reindex, or
-  `not_downloaded`); `tbmail status` lists the largest differences in
-  `index.thunderbird_counts` and warns about them; and a search whose results
-  come from a folder with more messages than Thunderbird lists says so in
-  `diagnostics.uncompacted` (printed by `tbmail search`). Counts are compared
+  that count beside the indexed one with the `cause` of a difference
+  (`awaiting_compaction` or `not_downloaded`), and `tbmail folders` says what
+  to do; `tbmail status` lists the largest differences in
+  `index.thunderbird_counts`, as information, not as a warning; and a search
+  (`search_email`, `search_page`) whose results come from a folder with more
+  messages than Thunderbird lists counts such folders in
+  `diagnostics.uncompacted` (one line in `tbmail search`). Counts are compared
   only while both describe the same file. README and FAQ have a new section on
   counts that do not match.
 

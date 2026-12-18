@@ -485,8 +485,6 @@ def _folder_line(folder: dict, indexed: int) -> list[str]:
         where = f"byte {item['offset']}" if item.get("offset") is not None else _safe(item.get("file", "?"))
         lines.append(f"    {_safe(item['reason'])} at {where} ({item.get('bytes', '?')} bytes"
                      + (f", {_safe(item['error'])}" if item.get("error") else "") + ")")
-    if folder.get("note") and folder.get("cause") not in _COUNT_CAUSES:
-        lines.append("  " + _safe(folder["note"]))
     return lines
 
 
@@ -547,7 +545,12 @@ def render(result: dict, args: argparse.Namespace) -> str:
         if result.get("diagnostics", {}).get("state", {}).get("note"):
             lines.append("\n" + _safe(result["diagnostics"]["state"]["note"]))
         if diagnostics.get("uncompacted"):
-            lines.append("\n" + _safe(diagnostics["uncompacted"]["note"]))
+            stale = diagnostics["uncompacted"]
+            first, others = stale["folders"][0], stale["count"] - 1
+            lines.append("\nResults can include mail already deleted or moved in Thunderbird: "
+                         f"{_safe(first['folder'])} holds {first['indexed'] - first['thunderbird']} more messages than the "
+                         f"{first['thunderbird']} Thunderbird lists" + (f", and {others} more folder(s) likewise" if others else "")
+                         + ". tbmail folders shows each and what to do.")
         if result.get("freshness"):
             lines.append("\n" + _freshness(result["freshness"]))
         inbox = result.get("live_inbox")

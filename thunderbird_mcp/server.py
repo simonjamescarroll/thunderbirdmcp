@@ -153,9 +153,9 @@ def search_email(
     and get_email_reference for a citation you can reuse in another session.
     Changed folders are refreshed first; freshness says how current results are.
     live_inbox=True also lists newer IMAP INBOX matches separately, unranked.
-    diagnostics.uncompacted, when present, names result folders whose file
-    holds more messages than Thunderbird lists: results from them can include
-    mail the user already deleted or moved, until the folder is compacted.
+    diagnostics.uncompacted, when present, counts result folders whose file
+    holds more messages (indexed) than Thunderbird lists: results from them can
+    include mail the user already deleted or moved; list_folders has the rest.
     """
     building = _index_build_status()
     if not _index.default_db_path().is_file():
@@ -316,9 +316,10 @@ def list_folders(account: str | None = None) -> dict:
     deleted (marked deleted in Thunderbird, in the file until it is compacted),
     unparseable or too_large; skipped_at locates the latter two.
     thunderbird is Thunderbird's own count of the folder, when it is current;
-    note and cause explain a difference: awaiting_compaction (an IMAP folder's
-    file still holds mail deleted or moved in Thunderbird, which is indexed
-    until the folder is compacted) or not_downloaded (not in the file).
+    cause explains a difference from messages: awaiting_compaction (an IMAP
+    folder's file still holds mail deleted or moved in Thunderbird, which is
+    indexed until the user compacts the folder in Thunderbird and reindexes)
+    or not_downloaded (not in the file; live search can read it).
     """
     if not _index.default_db_path().is_file():
         return {"error": "Index not built yet. Run reindex first.", "folders": []}
@@ -438,7 +439,7 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
     folders lists each folder parsed by this call: in_file (messages its file
     holds), indexed, and skipped by reason (deleted: marked deleted in
     Thunderbird and awaiting compaction; unparseable; too_large), with
-    thunderbird, note and cause as in list_folders.
+    thunderbird and cause as in list_folders.
     deferred_folders changed while being read and keep their previous index.
     """
     with _build_lock:
