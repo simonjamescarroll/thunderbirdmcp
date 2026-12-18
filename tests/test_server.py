@@ -203,7 +203,7 @@ class BackgroundIndexTests(unittest.TestCase):
                 self.assertEqual(server.mail_status()["index"]["skipped_messages"], {"folders_checked": 1, "deleted": 1})
                 self.assertNotIn("folders", server.reindex())  # Nothing changed, nothing parsed.
                 shown = cli.render(built, cli.parser().parse_args(["reindex"])).splitlines()
-                self.assertEqual(shown[1:], [
+                self.assertEqual(shown[1:3], [
                     "Local Folders/Inbox: 1 indexed of 2 in the file",
                     "  1 not indexed: deleted in Thunderbird, in the file until the folder is compacted"])
                 self.assertTrue(shown[0].startswith("Parsed 1 folder(s) (1 messages) in "))

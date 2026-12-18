@@ -581,7 +581,10 @@ def render(result: dict, args: argparse.Namespace) -> str:
                          + ", ".join(_safe(name) for name in result["deferred_folders"]))
         if "embeddings_added" in result:
             lines.append(f"{result['embeddings_added']} embeddings added")
-        for key in ("notice", "last_background_build"):
+        # Which profile was read, when the result says (the profile discovery of #13 adds it).
+        if result.get("profile"):
+            lines.append("Profile: " + _safe(result["profile"]))
+        for key in ("profile_note", "notice", "last_background_build"):
             if result.get(key):
                 lines.append(_safe(result[key]))
         return "\n".join(lines)

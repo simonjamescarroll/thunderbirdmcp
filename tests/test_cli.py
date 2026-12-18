@@ -50,6 +50,9 @@ class CliTests(unittest.TestCase):
             "    too_large at cur/big\\x1b[2J (9 bytes)",
             "example.test/Sent: 2 indexed of 2 in the file",
             "Changed while being read, previous index kept (run tbmail reindex again): example.test/Busy"])
+        named = cli.render({**result, "folders": [], "deferred_folders": [], "profile": "/home/u/.thunderbird/a.default",
+                            "profile_note": "Another profile also has mail."}, args).splitlines()
+        self.assertEqual(named[-2:], ["Profile: /home/u/.thunderbird/a.default", "Another profile also has mail."])
         # A background build's answer, and live folders, have no such shape and stay JSON.
         self.assertEqual(json.loads(cli.render({"status": "started"}, args)), {"status": "started"})
         folders = cli.parser().parse_args(["folders"])
