@@ -1048,16 +1048,18 @@ def reindex(
                     continue
                 if deadline is not None and not is_maildir and not full:
                     anchor = _tail_anchor(conn, folder, prior)
-                    # The lock wait and the anchor read came out of the budget.
-                    remaining = deadline - time.monotonic()
-                    if (anchor is None and not only_state
-                            and folder.size > remaining * SEARCH_PARSE_BYTES_PER_SECOND):
-                        # Planned as a tail pass; the full parse it now needs
-                        # is held to the same limit as one planned from the start.
-                        conn.rollback()
+            if deadline is not None and not is_maildir and not full and not only_state and anchor is None:
+                # The lock wait (and any new anchor read) came out of the budget,
+                # and a full parse cannot stop partway through scanning the file.
+                # This also holds a pass planned as a tail, now needing a full
+                # parse, to the same limit as one planned from the start.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or folder.size > remaining * SEARCH_PARSE_BYTES_PER_SECOND:
+                    conn.rollback()
+                    if remaining > 0:
                         stats.too_large.append(folder.name)
-                        stats.unrefreshed.append(folder.name)
-                        continue
+                    stats.unrefreshed.append(folder.name)
+                    continue
             if only_state:
                 # No row is added, removed or moved, so the folder stays as
                 # unreconciled as it was: only its state baseline advances.

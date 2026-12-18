@@ -6,6 +6,7 @@ import mailbox
 import os
 import shutil
 import sqlite3
+import threading
 import time
 from email.utils import format_datetime
 from pathlib import Path
@@ -846,6 +847,38 @@ class FreshnessTests(MailFixture):
         self.assertEqual(len(calls), 2)
         parsed.assert_not_called()
         self.assertEqual(result["freshness"]["stale"]["reason"], "needs_background_refresh")
+
+    def test_full_parse_is_weighed_against_the_budget_left_after_a_long_lock_wait(self):
+        # Rewritten, not appended to: only a full parse can index it.
+        data = self.inbox.read_bytes()
+        self.inbox.write_bytes(b"From MAILER-DAEMON Wed Dec 16 08:00:00 2026\n"
+                               + mail("first", body="Prepended").as_bytes() + b"\n" + data)
+        self.touch(self.inbox, 30)
+        before = self.rows()
+        writer, waits = sqlite3.connect(self.db, check_same_thread=False), []
+        real_anchor = index._tail_anchor
+
+        def another_writer_takes_the_lock(*args):
+            # Planning is done without the write lock; the parse needs it.
+            if not waits:
+                writer.execute("BEGIN IMMEDIATE")
+                waits.append(threading.Timer(0.8, writer.rollback))
+                waits[0].start()
+            return real_anchor(*args)
+        try:
+            with patch.object(index, "_tail_anchor", side_effect=another_writer_takes_the_lock), \
+                    patch.object(index, "SEARCH_PARSE_BYTES_PER_SECOND", 2 * self.inbox.stat().st_size), \
+                    patch.object(index, "_iter_messages") as parsed:
+                stats = self.refresh(deadline=time.monotonic() + 1, only={"imap.example.test-1/INBOX"})
+        finally:
+            for wait in waits:
+                wait.join()
+            writer.close()
+        self.assertEqual(len(waits), 1)
+        parsed.assert_not_called()  # Its row did not change; the wait still spent the budget.
+        self.assertEqual((stats.unrefreshed, stats.too_large, stats.folders_indexed),
+                         (["imap.example.test-1/INBOX"], ["imap.example.test-1/INBOX"], 0))
+        self.assertEqual(self.rows(), before)
 
     def test_tail_state_repair_is_retried_when_the_anchor_cannot_be_read(self):
         self.search()
