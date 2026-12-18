@@ -461,7 +461,8 @@ def _state_at(source, offset: int | None, message_id: str = "") -> dict:
     ``message_id`` is that of the indexed row the offset was recorded for. A
     file rewritten by something other than Thunderbird can hold another
     message there with every size and offset still fitting; if the headers
-    name another Message-ID, the row's state is unknown, not that message's.
+    name another Message-ID, or run past _IDENTITY_MAX_BYTES unchecked, the
+    row's state is unknown, not that message's.
     A row indexed without a Message-ID is taken to be where it was.
     """
     if offset is None:
@@ -477,14 +478,17 @@ def _state_at(source, offset: int | None, message_id: str = "") -> dict:
     if message_id:
         # From the line break that ends the "From " line: a message without
         # headers has its blank line right there.
-        start = offset - begin - 1
+        start, stop = offset - begin - 1, None
         while not (end := _HEADERS_END.search(data, start)) and len(data) - start < _IDENTITY_MAX_BYTES:
             more = source.read(_IDENTITY_CHUNK)
             if not more:
+                stop = len(data)  # The file ends inside the headers: they are all there is.
                 break
             data += more
-        # Headers not read to their end cannot show that this is another message.
-        if end and not _has_message_id(data[start:end.end()], message_id):
+        if end:
+            stop = end.end()
+        # Headers not read to their end cannot show that this is the indexed message.
+        if stop is None or not _has_message_id(data[start:stop], message_id):
             return message_state(b"")
     return message_state(data[line:line + STATUS_WINDOW])
 

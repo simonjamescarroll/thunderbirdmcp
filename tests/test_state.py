@@ -644,6 +644,24 @@ class StateRefreshTests(StateFixture):
         state = self.state()
         self.assertEqual((state["<aaaa@example.test>"], state["<bbbb@example.test>"]), ((1, 0), (0, 1)))
 
+    def test_message_moved_with_headers_too_long_to_verify_gets_unknown_state(self):
+        def long(mid, status):
+            return stored(mid, status).replace(b"X-Mozilla-Status2: 00000000\n",
+                                               b"X-Mozilla-Status2: 00000000\nX-Filler: " + b"x" * 300000 + b"\n")
+        first, second, last = long("aaaa", 0), long("bbbb", READ | STARRED), stored("last", READ)
+        self.assertEqual(len(first), len(second))
+        self.store("Mail/Local Folders/Saved", first, second, last)
+        self.refresh()
+        self.local.write_bytes(second + first + last)
+        later = time.time() + 10
+        os.utime(self.local, (later, later))
+        with patch.object(index, "_iter_messages", side_effect=AssertionError("must not parse")):
+            result = self.find(starred=True, deduplicate_threads=False)
+        self.assertEqual(self.found(result), [])
+        state = self.state()
+        self.assertEqual((state["<aaaa@example.test>"], state["<bbbb@example.test>"]), ((None, None), (None, None)))
+        self.assertEqual(result["freshness"]["pending_full_refresh"], 1)
+
     def test_identity_check_reads_the_message_id_the_way_the_index_does(self):
         def state(headers, message_id):
             path = self.root / "probe"
@@ -666,8 +684,9 @@ class StateRefreshTests(StateFixture):
                 (b"Message-ID: <caf\xc3\xa9@example.test>\n", "<cafe@example.test>", None),
                 # No Message-ID was indexed: nothing to compare, the offset is trusted.
                 (b"Subject: none\n", "", 1),
-                # Headers too long to read through: not known to be another message.
-                (b"X-Filler: " + b"x" * 300000 + b"\nMessage-ID: <two@example.test>\n", "<one@example.test>", 1)):
+                # Headers too long to read through: not known to be this message.
+                (b"X-Filler: " + b"x" * 300000 + b"\nMessage-ID: <two@example.test>\n", "<one@example.test>", None),
+                (b"X-Filler: " + b"x" * 300000 + b"\nMessage-ID: <one@example.test>\n", "<one@example.test>", None)):
             with self.subTest(headers=headers[:40], message_id=message_id):
                 self.assertEqual(state(headers, message_id), unread)
 
