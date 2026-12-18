@@ -136,7 +136,9 @@ event, optionally with attendees, on a writable CalDAV calendar that Thunderbird
 syncs, after a preview and explicit confirmation. With attendees the calendar
 server may email them as soon as it is written, so attendees are accepted only
 when `send_draft` is permitted too. Its password is stored with
-`tbmail password-set --protocol caldav --calendar CALENDAR_ID`. Whether the
+`tbmail password-set --protocol caldav --calendar CALENDAR_ID`, or copied once
+from Thunderbird's saved passwords with
+`tbmail password-import --from-thunderbird --calendar CALENDAR_ID` (Linux). Whether the
 server emails the attendees depends on the server and is reported only when
 the server says so; `invite_by_mail` instead prepares an invitation draft that
 only `send_draft` sends. Real-server use so far is one accepted write to a SOGo

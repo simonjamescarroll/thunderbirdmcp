@@ -105,7 +105,11 @@ tbmail status --account account1 --network
 
 The password commands prompt without echoing the value. Use a provider-issued
 app password when your provider requires one. Profile discovery reads account
-settings; it does not copy passwords out of Thunderbird's password database.
+settings; it does not read Thunderbird's password database. On Linux,
+`tbmail password-import --from-thunderbird` instead copies passwords Thunderbird
+already saved into the keyring once, under the same keys (passwords only, not
+OAuth tokens, and not for a profile with a primary password; see the
+[README](../README.md#configuration)).
 OAuth accounts can use [guided browser enrollment](workflows.md#gmail-api-graph-and-interactive-enrollment)
 with a registered app, or the existing [token import setup](../README.md#oauth-accounts).
 

@@ -67,6 +67,17 @@ def parser() -> argparse.ArgumentParser:
     password_set.add_argument("--protocol", choices=("imap", "smtp", "caldav"), default="imap")
     password_set.add_argument("--calendar", help="Calendar ID from list_calendars; required for caldav")
     password_set.add_argument("--stdin", action="store_true", help="Read one password line from stdin instead of a hidden prompt")
+    password_import = command("password-import", "Copy passwords Thunderbird saved into the system keyring, once",
+                              description="Copy passwords Thunderbird saved into the system keyring, under the keys "
+                                          "password-set uses. Passwords only: OAuth tokens are never imported. "
+                                          "Not available for a profile with a primary password. Linux only.")
+    password_import.add_argument("--from-thunderbird", action="store_true", required=True,
+                                 help="Read the saved logins of the selected Thunderbird profile")
+    password_import.add_argument("--account", help="Only this Thunderbird account (default: all)")
+    password_import.add_argument("--protocol", choices=("imap", "smtp", "caldav"), help="Only this protocol")
+    password_import.add_argument("--calendar", help="Only this CalDAV calendar ID from list_calendars")
+    password_import.add_argument("--dry-run", action="store_true", help="Report what would be imported; store nothing")
+    password_import.add_argument("--force", action="store_true", help="Overwrite passwords already in the keyring")
     search = command("search", "Search mail by keywords, meaning or filters")
     search.add_argument("query", nargs="*", help='Search text; a "quoted phrase" and subject:word must match exactly; '
                         'filters include from:, folder:, after: and before:; omit for recent mail')
@@ -299,6 +310,10 @@ def dispatch(args: argparse.Namespace) -> dict:
             from . import caldav
             return caldav.store_password(args.calendar, secret)
         return outgoing.store_password(config, args.protocol, secret)
+    if args.command == "password-import":
+        from . import password_import
+        return password_import.import_passwords(account=args.account, protocol=args.protocol, calendar=args.calendar,
+                                                dry_run=args.dry_run, force=args.force)
     if args.command == "search":
         if args.live:
             if args.has_attachment is not None or args.attachment is not None:
@@ -464,6 +479,22 @@ def render(result: dict, args: argparse.Namespace) -> str:
             if inbox.get("error"):
                 lines.append("  " + _safe(inbox["error"]))
         return "\n".join(lines)
+    if args.command == "password-import":
+        lines = []
+        for entry in result.get("entries", []):
+            target = entry.get("calendar_id") or entry.get("account_id")
+            line = f"{_safe(entry['status']):<13} {_safe(target)} {_safe(entry['protocol'])}"
+            if entry.get("realm"):
+                line += f' (realm "{_safe(entry["realm"])}")'
+            lines.append(line + (f": {_safe(entry['reason'])}" if entry.get("reason") else ""))
+        if not lines:
+            lines.append("No accounts or CalDAV calendars selected.")
+        for key in ("note", "warning"):
+            if result.get(key):
+                lines.append(_safe(result[key]))
+        if result.get("dry_run"):
+            lines.append("Dry run: nothing was stored.")
+        return "\n".join(lines)
     if args.command == "read":
         return _message(result)
     if args.command == "thread":
@@ -506,6 +537,8 @@ def main(argv: list[str] | None = None) -> int:
         result = {"error": str(error)}
     print(render(result, args))
     failed = bool(result.get("error")) or result.get("ok") is False or result.get("complete") is False
+    if args.command == "password-import":
+        failed = failed or bool(result.get("counts", {}).get("error"))
     if args.command == "save-draft":
         failed = failed or result.get("saved") is not True
     if args.command == "send" and args.confirm:

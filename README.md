@@ -626,6 +626,35 @@ on that server; it has no environment override, and the mail password is never
 reused for it.
 No passwords or OAuth tokens are placed in MCP client configurations.
 
+On Linux, passwords Thunderbird has already saved can be copied into the keyring
+once instead of typed:
+
+```bash
+tbmail password-import --from-thunderbird --dry-run   # report only
+tbmail password-import --from-thunderbird             # every account and CalDAV calendar
+tbmail password-import --from-thunderbird --account account1 --protocol imap
+```
+
+It stores each password under exactly the key `password-set` would use, so
+nothing else changes, and reports each account/protocol or calendar as
+imported, skipped (already in the keyring; `--force` overwrites) or not found.
+A login matches only on scheme, host and the account's exact username. For
+CalDAV, Thunderbird keeps the server's authentication realm only in the saved
+login, so the one HTTP login for the calendar's origin and username is used and
+its realm is shown (also with `--dry-run`); several such logins are refused. A
+mail server is skipped when its host, user or port comes from a `TB_*` override
+rather than Thunderbird, or when Thunderbird does not authenticate to it with a
+password (e.g. an SMTP relay without authentication); use `password-set` there. It
+copies passwords only: OAuth tokens are never imported. It refuses a profile
+with a primary password (use `password-set`), needs the system NSS library
+(`libnss3`), and reads a temporary copy of `logins.json`, `key4.db` and
+`cert9.db` in your private runtime directory (`$XDG_RUNTIME_DIR` or
+`/run/user/<uid>`; without one it refuses). The keyring is checked before the
+copy is made, and the copy is deleted afterwards, also on SIGTERM or SIGHUP, so
+a running Thunderbird is not touched.
+It is a terminal command only, never an MCP tool. It is untested on macOS and
+Windows and refuses to run there.
+
 Environment overrides:
 
 | Variable | Meaning |
