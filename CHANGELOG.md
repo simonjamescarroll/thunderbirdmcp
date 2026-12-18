@@ -170,12 +170,13 @@
   an account's own directory in prefs.js) that is missing now, for example
   unmounted, or from an account's own directory that is there but holds nothing
   at all (the mount point of a volume that is not mounted), and when the
-  profile in use has no mail folders and the indexed one is no longer on disk. Only `tbmail reindex --full` makes the index match
-  the profile in use whatever it held. A search under a profile without mail
-  folders, or under another profile than the indexed one, reports that as its
-  one freshness message instead of "up to date" or a list of "changed
-  folders". A folder deleted in Thunderbird and an account removed with its
-  mail are handled as before.
+  profile in use has no mail folders and the indexed one is no longer on disk.
+  Only `tbmail reindex --full` makes the index match the profile in use
+  whatever it held. A search under a profile without mail folders, or under
+  another profile than the indexed one, reports that as its one freshness
+  message instead of "up to date" or a list of "changed folders". A folder
+  deleted in Thunderbird and an account removed with its mail are handled as
+  before.
 - `thunderbird-mcp-setup --bridge` no longer points an installed package's
   user to an `addon` directory that does not exist (the add-on is only in a
   source checkout) or to a `docs/bridge.md` they do not have: it says where the
