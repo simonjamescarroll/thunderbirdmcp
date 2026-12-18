@@ -502,7 +502,10 @@ row of the folders it covers.
 Deletions that Thunderbird writes in place and status flags outside such a
 search do not make results stale; they, attachment text and folders that
 disappeared are handled by the next full refresh (`tbmail reindex` or the
-timer), which keeps the IDs of mail indexed at search time. A search-time refresh never deletes another folder's
+timer), which keeps the IDs of mail indexed at search time. That refresh also
+drops messages of folders that are neither on disk nor recorded as indexed
+(an index upgraded from an earlier version can hold such rows), and its result
+reports `folders_removed` and `messages_removed`. A search-time refresh never deletes another folder's
 messages. Nothing is refreshed, and the index schema is not upgraded, while a
 background build runs, when refresh is off, or when the policy does not permit
 `reindex`. If another process holds the index, the search uses the index as it

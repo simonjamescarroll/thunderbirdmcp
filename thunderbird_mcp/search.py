@@ -339,9 +339,10 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
             "This index was built before read/starred state was recorded; run reindex once to add it.")}
     info = {"searched_messages": 0, "unknown_messages": 0, "excluded_messages": 0}
     stores = set()
+    unvisited = unlisted = 0
     for row in conn.execute(
-            "SELECT g.folder, s.keeps_state AS kept, g.messages, g.unknown FROM (SELECT e.folder AS folder, "
-            "COUNT(*) AS messages, SUM(e.unread IS NULL OR e.starred IS NULL) AS unknown "
+            "SELECT g.folder, s.keeps_state AS kept, s.folder IS NULL AS unlisted, g.messages, g.unknown FROM "
+            "(SELECT e.folder AS folder, COUNT(*) AS messages, SUM(e.unread IS NULL OR e.starred IS NULL) AS unknown "
             f"FROM emails e WHERE 1=1{filt} GROUP BY e.folder) g LEFT JOIN folders s ON s.folder=g.folder", params):
         if row["kept"] == 0:
             info["excluded_messages"] += row["messages"]
@@ -351,6 +352,10 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
             unknown_here = row["unknown"] if row["kept"] else row["messages"]
             info["unknown_messages"] += unknown_here
             info["searched_messages"] += row["messages"] - unknown_here
+            if row["unlisted"]:
+                unlisted += unknown_here
+            elif row["kept"] is None:
+                unvisited += unknown_here
     if stores:
         info["excluded_accounts"] = sorted(_account_for(store) for store in stores)
         # Short: the server repeats it as the response's top-level notice.
@@ -359,8 +364,12 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
             "IMAP accounts on the server, not in local mail files; use "
             f"search_live_email({', '.join(f'{name}={value}' for name, value in state.items())}) for them.")
     if info["unknown_messages"]:
-        info["note"] = (f"{info['unknown_messages']} message(s) whose state could not be read from the mail files "
-                        "were left out; reindex reads it where a folder has not been visited yet.")
+        # Only some of these can get their state: say which, not "reindex fixes it".
+        info["note"] = " ".join([
+            f"{info['unknown_messages']} message(s) whose state could not be read from the mail files were left out.",
+            *([f"Reindex reads it for {unvisited} in folders it has not visited yet."] if unvisited else []),
+            *([f"{unlisted} are in folders the index has no record of, removed from disk or not refreshed "
+               "since an upgrade; a reindex without a folder removes or reads them."] if unlisted else [])])
     if (stores or info["unknown_messages"]) and not info["searched_messages"]:
         info["unavailable"] = True
     # Both columns come from one header, so known state means both are set:

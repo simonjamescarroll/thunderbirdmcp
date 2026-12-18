@@ -429,6 +429,8 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
               "folders_deferred": getattr(stats, "folders_deferred", 0)}
     if getattr(stats, "state_refreshed", 0):
         result["folders_state_refreshed"] = stats.state_refreshed
+    if getattr(stats, "folders_removed", 0):
+        result.update(folders_removed=stats.folders_removed, messages_removed=stats.messages_removed)
     if last:
         result["last_background_build"] = last["outcome"]
     if embeddings:

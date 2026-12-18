@@ -173,6 +173,18 @@
   backslashes twice) instead of 20,000, so every event it writes can be read
   back, edited and deleted.
 
+### Fixed
+
+- A full refresh also removes messages of folders that are neither on disk nor
+  recorded as indexed, which an index upgraded from schema 3 could keep: they
+  were still found by search and counted as `unknown_messages` by state
+  filters. It removes them under the same conditions as missing folders (never
+  at search time; a run limited to some folders still judges every discovered
+  folder), and `reindex` reports `folders_removed` and `messages_removed`. The
+  state note no longer says a reindex reads their state: it says which unknown
+  messages are in folders not visited yet and which in folders the index has no
+  record of.
+
 ## 0.6.0 — 2026-12-14
 
 Calendars and invitations, as an opt-in `calendar` toolset.

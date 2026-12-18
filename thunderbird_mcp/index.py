@@ -615,6 +615,9 @@ class IndexStats:
     state_unrefreshed: list[str] = field(default_factory=list)
     # Folders that needed nothing but their read/starred state re-read.
     state_refreshed: int = 0
+    # Folders no longer on disk, and their messages, dropped by a run without a deadline.
+    folders_removed: int = 0
+    messages_removed: int = 0
 
 
 class _DeadlineReached(Exception):
@@ -1248,11 +1251,15 @@ def reindex(
         try:
             # Drop rows for folders that no longer exist on disk. Not at search
             # time: an unmounted store would lose its rows and, later, its IDs.
+            # Rows can also outlive their folder record: an index upgraded from
+            # an older schema may hold messages of folders it no longer lists.
             live = {f.name for f in folders}
-            stale = [name for name in seen if name not in live] if deadline is None else []
+            stale = [] if deadline is not None else sorted(
+                {*seen, *(row[0] for row in conn.execute("SELECT DISTINCT folder FROM emails"))} - live)
             for name in stale:
-                conn.execute("DELETE FROM emails WHERE folder = ?", (name,))
+                stats.messages_removed += conn.execute("DELETE FROM emails WHERE folder = ?", (name,)).rowcount
                 conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
+            stats.folders_removed = len(stale)
             maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
             for row in conn.execute("SELECT folder FROM maildir_folders").fetchall() if deadline is None else ():
                 if row[0] not in maildir_names:
