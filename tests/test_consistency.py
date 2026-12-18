@@ -253,7 +253,8 @@ class ThunderbirdCountTests(StateFixture):
         listed = {row["folder"]: row for row in server.list_folders()["folders"]}
         self.assertEqual((listed[self.INBOX]["messages"], listed[self.INBOX]["in_file"],
                           listed[self.INBOX]["thunderbird"]["messages"]), (2, 2, 1))
-        self.assertNotIn("indexed", listed[self.INBOX]["thunderbird"])
+        # The time it was indexed is not overwritten by the comparison's count of the same name.
+        self.assertRegex(listed[self.INBOX]["indexed"], r"^20\d\d-\d\d-\d\dT")
         shown = cli.render(server.list_folders(), cli.parser().parse_args(["folders"])).splitlines()
         self.assertIn(f"{self.INBOX}: 2 indexed of 2 in the file · Thunderbird lists 1 "
                       "(1 fewer: deleted or moved mail not yet compacted away)", shown)
