@@ -182,7 +182,8 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
                 "refresh_needed": bool(changed or missing),
                 "schema_version": conn.execute("PRAGMA user_version").fetchone()[0],
             })
-            built_from = index.other_profile(indexed.values(), choice.path, folders) if folders is not None else None
+            built_from = (index.other_profile(conn, indexed.values(), choice.path, folders)
+                          if folders is not None else None)
             if built_from is not None:
                 result["index"]["built_from"] = str(built_from)
                 result["warnings"].append(

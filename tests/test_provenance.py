@@ -1,0 +1,254 @@
+"""Which profile an index belongs to: no start, search or plain reindex may put another profile's mail in its place.
+
+Each test is a sequence a user can reach without choosing it: a decoy profile,
+a second profile with mail, a mail store two profiles share, a volume that is
+not mounted, a moved profile, a profile reached through a link.
+"""
+
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from thunderbird_mcp import freshness, index, server
+from test_accounts import account_prefs
+from test_profile import mbox, write_prefs
+
+
+class ProvenanceTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+        self.db = self.root / "index.sqlite"
+        for context in (patch.dict(os.environ, {"TB_MAIL_INDEX_DB": str(self.db)}, clear=True),
+                        patch.dict(freshness._profiles, clear=True), patch.dict(server._build, clear=True),
+                        patch.object(server, "_background_builds", False)):
+            context.start()
+            self.addCleanup(context.stop)
+        # A is the profile the index is built from; B is the one found instead.
+        self.a = self.root / "classic" / "aaaa.default"
+        self.b = self.root / "snap" / "bbbb.default"
+        mbox(self.a / "ImapMail/work.test/INBOX", "Work inbox")
+        mbox(self.a / "Mail/Local Folders/Notes", "Work note")
+        mbox(self.b / "ImapMail/home.test/INBOX", "Home inbox")
+        for profile in (self.a, self.b):
+            write_prefs(profile, {})  # every Thunderbird profile has a prefs.js
+
+    def build(self, profile=None, **options):
+        return index.reindex(db_path=self.db, profile=profile or self.a, **options)
+
+    def column(self, name):
+        conn = sqlite3.connect(self.db)
+        try:
+            return sorted(row[0] for row in conn.execute(f"SELECT {name} FROM emails"))
+        finally:
+            conn.close()
+
+    def subjects(self):
+        return self.column("subject")
+
+    def forget_origin(self):
+        """Leave the index as a version without the record built it."""
+        conn = sqlite3.connect(self.db)
+        conn.execute("DROP TABLE IF EXISTS index_origin")
+        conn.commit()
+        conn.close()
+
+    def refused(self, profile, **options):
+        before = self.subjects()
+        with self.assertRaises(index.ProfileChanged) as stop:
+            self.build(profile, **options)
+        self.assertEqual(self.subjects(), before)
+        return str(stop.exception)
+
+    def test_decoy_empty_profile_is_refused_by_reindex_start_and_search(self):
+        self.build()
+        decoy = self.root / "decoy.default"
+        decoy.mkdir()
+        self.assertIn(f"TB_PROFILE={self.a}", self.refused(decoy))
+        with patch.dict(os.environ, {"TB_PROFILE": str(decoy)}):
+            found = server.search_email("work", semantic=False, deduplicate_threads=False)
+            self.assertEqual(found["count"], 2)
+            with self.assertRaises(index.ProfileChanged):
+                server.reindex()
+            server._start_background_build(full=False)
+            deadline = time.monotonic() + 30
+            while not server._build.get("finished") and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertIn("This index was built from", server._build["outcome"]["error"])
+        self.assertEqual(self.subjects(), ["Work inbox", "Work note"])
+
+    def test_wrong_profile_with_mail_is_refused_also_at_search_time(self):
+        self.build()
+        message = self.refused(self.b)
+        self.assertIn(f"built from the Thunderbird profile {self.a}", message)
+        self.assertIn(f"now {self.b}", message)
+        with patch.dict(os.environ, {"TB_PROFILE": str(self.b)}):
+            found = server.search_email("inbox", semantic=False)
+        self.assertEqual([row["subject"] for row in found["results"]], ["Work inbox"])
+        self.assertTrue(found["freshness"]["error"].startswith("This index was built from"))
+        self.assertEqual(self.subjects(), ["Work inbox", "Work note"])
+
+    def shared_store(self):
+        """An account directory outside both profiles that both name in prefs.js."""
+        shared = self.root / "data" / "shared"
+        mbox(shared / "Archive", "Shared archive")
+        for profile in (self.a, self.b):
+            write_prefs(profile, {"mail.server.server9.directory": str(shared)})
+        return shared
+
+    def test_shared_external_store_does_not_let_another_profile_in(self):
+        self.shared_store()
+        self.build()
+        self.assertEqual(self.subjects(), ["Shared archive", "Work inbox", "Work note"])
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                if legacy:
+                    self.forget_origin()
+                self.refused(self.b)
+                self.refused(self.b, deadline=time.monotonic() + 30)
+                self.refused(self.b, folder="shared/Archive")
+
+    def test_profile_on_a_volume_that_is_not_mounted_is_not_replaced(self):
+        self.build()
+        offline = self.a.parent.with_name("classic.offline")
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                if legacy:
+                    self.forget_origin()
+                self.a.parent.rename(offline)
+                try:
+                    self.assertIn("is not on disk now", self.refused(self.b))
+                    self.refused(self.b, deadline=time.monotonic() + 30)
+                    empty = self.root / "empty.default"
+                    empty.mkdir(exist_ok=True)
+                    self.refused(empty)
+                    with patch.dict(os.environ, {"TB_PROFILE": str(self.b)}), patch.dict(freshness._profiles, clear=True):
+                        self.assertEqual(server.search_email("home", semantic=False)["count"], 0)
+                finally:
+                    offline.rename(self.a.parent)
+                stats = self.build()  # mounted again: the index was not touched
+                self.assertEqual((stats.folders_indexed, stats.messages_removed), (0, 0))
+
+    def test_moving_an_account_directory_is_not_a_profile_change(self):
+        # One profile whose mail is all in an account directory of its own choosing.
+        only = self.root / "only.default"
+        old, new = self.root / "data" / "ext_old", self.root / "data" / "ext_new"
+        mbox(old / "INBOX", "External mail")
+        write_prefs(only, {"mail.server.server1.directory": str(old)})
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.db.unlink(missing_ok=True)
+                shutil.rmtree(new, ignore_errors=True)
+                write_prefs(only, {"mail.server.server1.directory": str(old)})
+                self.build(only)
+                if legacy:
+                    self.forget_origin()
+                # Local Directory changed in Thunderbird; the old copy is still on disk.
+                mbox(new / "INBOX", "External mail")
+                write_prefs(only, {"mail.server.server1.directory": str(new)})
+                stats = self.build(only)
+                self.assertEqual((stats.messages_added, stats.messages_removed), (1, 1))
+                self.assertEqual(self.subjects(), ["External mail"])
+
+    def test_moved_profile_carries_on_and_a_changed_folder_set_needs_a_full_rebuild(self):
+        self.build()
+        ids = self.column("id")
+        moved = self.root / "elsewhere" / "aaaa.default"
+        moved.parent.mkdir()
+        self.a.rename(moved)
+        stats = self.build(moved)
+        self.assertEqual((stats.messages_removed, self.subjects()), (0, ["Work inbox", "Work note"]))
+        self.assertEqual(self.column("id"), ids)
+        self.assertEqual(self.build(moved).folders_indexed, 0)  # and it is that profile's index from now on
+        self.refused(self.b)
+        # Moved again, and not every indexed folder came along: that could be another profile.
+        again = self.root / "third" / "aaaa.default"
+        again.parent.mkdir()
+        moved.rename(again)
+        (again / "Mail/Local Folders/Notes").unlink()
+        self.assertIn("tbmail reindex --full", self.refused(again))
+        stats = self.build(again, full=True)
+        self.assertEqual((stats.messages_removed, self.subjects()), (1, ["Work inbox"]))
+        self.assertEqual(self.build(again).folders_indexed, 0)
+
+    @unittest.skipIf(sys.platform == "win32", "Symbolic links need a privilege on Windows")
+    def test_profile_reached_through_a_link_is_the_same_profile(self):
+        link = self.root / "linked.default"
+        link.symlink_to(self.a, target_is_directory=True)
+        self.build(link)
+        mbox(self.a / "Mail/Local Folders/Later", "Later note")
+        self.assertEqual(self.build(self.a).messages_removed, 0)
+        self.assertEqual(self.build(link).messages_removed, 0)
+        self.assertEqual(self.subjects(), ["Later note", "Work inbox", "Work note"])
+
+    def test_account_and_folder_scope_do_not_get_around_the_guard(self):
+        # Both profiles have the same account directory and folder name, as a copied profile has.
+        for profile, subject in ((self.a, "First copy"), (self.b, "Second copy")):
+            write_prefs(profile, account_prefs())
+            mbox(profile / "ImapMail/imap.example.test-1/INBOX", subject)
+        self.build()
+        self.refused(self.b, folder="imap.example.test-1/INBOX")
+        self.refused(self.b, only={"imap.example.test-1/INBOX"}, deadline=time.monotonic() + 30)
+        with patch.dict(os.environ, {"TB_PROFILE": str(self.b), "TB_MCP_ACCOUNTS": "account1"}):
+            found = server.search_email("copy", account="account1", semantic=False)
+            self.assertEqual([row["subject"] for row in found["results"]], ["First copy"])
+            self.assertIn("error", found["freshness"])
+            with self.assertRaises(Exception):
+                server.reindex(folder="imap.example.test-1/INBOX")
+        self.assertIn("First copy", self.subjects())
+        self.assertNotIn("Second copy", self.subjects())
+
+    def test_index_without_a_record_is_adopted_only_where_the_evidence_agrees(self):
+        self.build()
+        self.forget_origin()
+        self.refused(self.b)  # its folders lie in another profile that is there
+        self.assertIsNone(self.origin())  # a refusal records nothing
+        mbox(self.a / "Mail/Local Folders/Later", "Later note")
+        self.assertEqual(self.build().messages_added, 1)  # the profile its folders lie in adopts it
+        self.assertEqual(self.origin(), str(self.a))
+        self.refused(self.b)
+
+    def test_index_without_a_record_or_any_profile_folder_is_not_emptied_by_an_empty_profile(self):
+        # Every indexed folder is in an account directory of its own: the paths name no profile.
+        only, store = self.root / "only.default", self.root / "data" / "ext"
+        mbox(store / "INBOX", "External mail")
+        write_prefs(only, {"mail.server.server1.directory": str(store)})
+        self.db.unlink(missing_ok=True)
+        self.build(only)
+        self.forget_origin()
+        decoy = self.root / "decoy.default"
+        decoy.mkdir()
+        stats = self.build(decoy)
+        self.assertEqual((stats.messages_removed, stats.folders_kept, self.subjects()), (0, 1, ["External mail"]))
+        self.assertIsNone(self.origin())  # and the empty profile does not become its owner
+        self.assertEqual(self.build(only).folders_indexed, 0)
+        self.assertEqual(self.origin(), str(only))
+
+    def origin(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            row = conn.execute("SELECT value FROM index_origin WHERE key='profile'").fetchone()
+            return row[0] if row else None
+        except sqlite3.OperationalError:
+            return None
+        finally:
+            conn.close()
+
+    def test_full_rebuild_takes_the_profile_in_use_and_records_it(self):
+        self.build()
+        self.assertEqual(self.origin(), str(self.a))
+        stats = self.build(self.b, full=True)
+        self.assertEqual((stats.messages_removed, self.subjects(), self.origin()), (2, ["Home inbox"], str(self.b)))
+        self.assertEqual(self.build(self.b).folders_indexed, 0)
+        self.refused(self.a)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -50,16 +50,24 @@
   to the Snap is not read. Within one location the choice is as before: the
   profile with the largest mail store. `TB_PROFILE` still overrides all of
   it. See [which profile is read](docs/installation.md#which-thunderbird-profile-is-read).
-- **A refresh no longer replaces the index of another profile.** When the
-  profile in use is not the one the index was built from, and that one is
-  still on disk, `reindex` (command and tool), `thunderbird-mcp-index` and
-  the refresh before a search stop with a message that names both; searches
-  keep reading the existing index and `status` shows `index.built_from`. Set
-  `TB_PROFILE` to the first profile to keep the index, or run
-  `tbmail reindex --full` (`reindex(full=true)`) to rebuild it. This can
-  appear once after upgrading, where the wider discovery above now finds a
-  profile used more recently than the indexed one. A moved or renamed
-  profile is refreshed as before.
+- **A refresh no longer replaces the index of another profile.** The index
+  records the profile it was built from (a new `index_origin` table, added in
+  place; no mail is parsed again). When the profile in use is another one,
+  `reindex` (command and tool), `thunderbird-mcp-index`, the refresh at server
+  start and the refresh before a search stop with a message that names both;
+  searches keep reading the existing index and `status` shows
+  `index.built_from`. Set `TB_PROFILE` to the first profile to keep the index,
+  or run `tbmail reindex --full` (`reindex(full=true)`) to rebuild it; a full
+  rebuild records the profile in use. This can appear once after upgrading,
+  where the wider discovery above now finds a profile used more recently than
+  the indexed one. Where mail is kept does not decide: a profile that shares an
+  account directory with the indexed one is still refused, a profile on a
+  volume that is not mounted is not replaced by another, and moving an
+  account's own directory is not a change of profile. A moved or renamed
+  profile carries on when nothing is left at the recorded place and every
+  indexed folder is found in the profile in use; otherwise `--full`. An index
+  from before the record is taken over once by the profile whose `ImapMail` or
+  `Mail` holds its folders.
 - **The chosen profile is shown.** `mail_status`/`tbmail status` add
   `profile.source` and, when another profile was passed over,
   `profile.also_found` with a warning; `list_accounts`, `reindex` and the

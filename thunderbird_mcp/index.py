@@ -690,30 +690,68 @@ class ProfileChanged(RuntimeError):
     """The profile in use is not the one the index was built from."""
 
 
-def other_profile(rows: Iterable, profile: Path, folders: Iterable[Folder]) -> Path | None:
-    """The profile an index was built from, when it is not ``profile`` and is still on disk.
+def ensure_origin_schema(conn: sqlite3.Connection) -> None:
+    """Add the record of the profile an index was built from; no existing row changes."""
+    conn.execute("CREATE TABLE IF NOT EXISTS index_origin(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
+
+def built_from(conn: sqlite3.Connection) -> str | None:
+    """The resolved profile folder the index was built from; None where no version recorded it yet."""
+    try:
+        row = conn.execute("SELECT value FROM index_origin WHERE key='profile'").fetchone()
+    except sqlite3.OperationalError:  # An index from before the record: the table is not there.
+        return None
+    return row[0] if row else None
+
+
+def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path, folders: Iterable[Folder]) -> Path | None:
+    """The profile an index belongs to when that is not ``profile``; None when ``profile`` may refresh it.
 
     ``rows`` are the index's folder records and ``folders`` those now on disk.
-    A refresh would then replace the mail of one profile with another's. The
-    recorded folder paths tell: none of them lies in a mail store of
-    ``profile``, and at least one still exists. A profile that was moved or
-    renamed leaves nothing behind and is refreshed as before.
+    Folders are known by name, so a refresh from another profile would replace
+    or drop the indexed mail without a word. The index records the profile it
+    was built from, and that record decides: where mail is kept says nothing,
+    since two profiles can share an account directory and one profile can move
+    its own. A profile that was moved or renamed carries on: nothing is at the
+    recorded place any more, and every indexed folder is found in ``profile``.
+
+    An index from before the record is judged once by its folder paths: it is
+    ``profile``'s when one of them lies in the profile's own ImapMail or Mail,
+    or when none lies in any profile's (accounts with directories of their own).
     """
-    recorded = [row["path"] for row in rows if row["path"]]
-    current = {str(folder.path) for folder in folders}
-    if not recorded or any(path in current for path in recorded):
+    rows = list(rows)
+    if not rows:
+        return None  # Nothing indexed: nothing to protect.
+    current = os.path.realpath(profile)
+    names = {folder.name for folder in folders}
+
+    def moved(origin: str) -> bool:
+        return not os.path.isdir(origin) and all(row["folder"] in names for row in rows)
+
+    recorded = built_from(conn)
+    if recorded is not None:
+        return None if os.path.realpath(recorded) == current or moved(recorded) else Path(recorded)
+    paths = [os.path.realpath(row["path"]) for row in rows if row["path"]]
+    own = tuple(os.path.join(current, store) + os.sep for store in ("ImapMail", "Mail"))
+    if any(path.startswith(own) for path in paths):
         return None
-    # Only an index with no folder in common gets here: compare real paths, as
-    # the same profile can be reached through a link, and a store's emptied
-    # folders are not among those found on disk.
-    stores = [os.path.realpath(root) for root, _ in mail_stores(profile)]
-    if any(real == store or real.startswith(store + os.sep)
-           for real in map(os.path.realpath, recorded) for store in stores):
-        return None
-    kept = next((Path(path) for path in recorded if os.path.exists(path)), None)
-    if kept is None:
-        return None
-    return next((parent.parent for parent in kept.parents if parent.name in ("ImapMail", "Mail")), kept.parent)
+    for path in paths:
+        origin = next((str(parent.parent) for parent in Path(path).parents if parent.name in ("ImapMail", "Mail")), None)
+        # A folder with prefs.js is a profile; one that is not there may be a profile off disk.
+        if origin and origin != current and (os.path.isfile(os.path.join(origin, "prefs.js"))
+                                             or not os.path.isdir(origin) and not moved(origin)):
+            return Path(origin)
+    return None
+
+
+def profile_changed(origin: Path, profile: Path) -> ProfileChanged:
+    """The refusal to refresh an index of ``origin`` from ``profile``, with both ways out."""
+    gone = "" if origin.is_dir() else ", which is not on disk now (not mounted, or moved with folders changed)"
+    return ProfileChanged(
+        f"This index was built from the Thunderbird profile {origin}{gone}, but the profile in use is now "
+        f"{profile}. Refreshing would replace the indexed mail. To keep the first, set "
+        f"TB_PROFILE={origin}. To rebuild the index from {profile}, run `tbmail reindex --full` "
+        "(the reindex tool with full=true).")
 
 
 def is_busy(error: sqlite3.OperationalError) -> bool:
@@ -1035,6 +1073,7 @@ def reindex(
         _wait_at_most(conn, deadline)
         maildir.ensure_schema(conn)
         ensure_audit_schema(conn)
+        ensure_origin_schema(conn)
         if deadline is None:
             conn.execute(_STATE_INDEX)  # An index migrated by a search has none yet.
         if fresh:
@@ -1043,15 +1082,16 @@ def reindex(
         seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
         if no_mail and not seen:
             raise no_mail
-        # Folders are known by name, so another profile's would replace or drop
-        # the indexed ones without a word. Only a full rebuild asks for that.
-        built_from = None if full else other_profile(seen.values(), profile, folders)
-        if built_from is not None:
-            raise ProfileChanged(
-                f"This index was built from the Thunderbird profile {built_from}, but the profile in use is now "
-                f"{profile}. Refreshing would replace the indexed mail. To keep the first, set "
-                f"TB_PROFILE={built_from}. To rebuild the index from {profile}, run `tbmail reindex --full` "
-                "(the reindex tool with full=true).")
+        # The index belongs to one profile. Only a full rebuild hands it to another;
+        # every other run stops before it reads or writes anything.
+        origin = None if full else other_profile(conn, seen.values(), profile, folders)
+        if origin is not None:
+            raise profile_changed(origin, profile)
+        # A profile without any mail folder is never recorded as the owner of indexed mail.
+        if (folders or not seen) and built_from(conn) != os.path.realpath(profile):
+            conn.execute("INSERT OR REPLACE INTO index_origin(key, value) VALUES ('profile', ?)",
+                         (os.path.realpath(profile),))
+            conn.commit()
         # Discovery skips a folder Thunderbird has emptied to a zero-length file.
         # While it is still indexed it is a valid choice: nothing is parsed and
         # the cleanup below drops its rows.

@@ -501,10 +501,11 @@ class AbsentStoreTests(MailFixture):
         before = self.rows()
         with self.assertRaisesRegex(index.ProfileChanged, f"TB_PROFILE={self.profile}"):
             index.reindex(db_path=self.db, profile=other)
-        # The indexed profile is not on disk either (unmounted, say): nothing tells where its mail went.
+        # The indexed profile is not on disk either (unmounted, say): still not the empty profile's index.
         away = self.root / "profile.away"
         self.profile.rename(away)
-        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=other)), (0, 0, 3, 4))
+        with self.assertRaisesRegex(index.ProfileChanged, "not on disk now"):
+            index.reindex(db_path=self.db, profile=other)
         self.assertEqual(self.rows(), before)
         away.rename(self.profile)
         # The right profile again: nothing to re-parse, nothing lost.
@@ -556,9 +557,10 @@ class AbsentStoreTests(MailFixture):
             f'user_pref("mail.server.server1.directory", "{self.profile}/ImapMail/example.test");\n')
         moved = self.root / "moved"
         self.profile.rename(moved)
+        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=moved)), (0, 0, 0, 0))
+        # The old place in prefs.js is absent for good: it must not hold a deleted folder's rows back.
         (moved / "ImapMail" / "example.test" / "Archive").unlink()
-        stats = index.reindex(db_path=self.db, profile=moved)
-        self.assertEqual(self.outcome(stats), (1, 1, 0, 0))
+        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=moved)), (1, 1, 0, 0))
         self.assertEqual(self.folders(), ["Local Folders/Notes", "example.test/INBOX"])
 
     def test_mail_directory_that_cannot_be_looked_at_counts_as_absent_and_raises_nothing(self):

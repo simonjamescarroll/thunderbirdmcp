@@ -138,21 +138,34 @@ export TB_PROFILE="$HOME/snap/thunderbird/common/.thunderbird/xxxxxxxx.default"
 tbmail status
 ```
 
-An index belongs to the profile it was built from. If another profile is found
-later (a different `TB_PROFILE`, or another location that Thunderbird has
-used more recently) while the first is still on disk, `tbmail reindex`, the
-`reindex` tool and the refresh before a search stop instead of replacing the
-indexed mail, and searches go on reading the index as it is. The message
-names both profiles, and `tbmail status` shows the first as
-`index.built_from`. Then either keep the index or rebuild it:
+An index belongs to the profile it was built from, and records that profile's
+folder (its resolved path, so a link to it is the same profile). If another
+profile is in use later (a different `TB_PROFILE`, or another location that
+Thunderbird has used more recently), `tbmail reindex`, the `reindex` tool, the
+refresh the server runs at start and the refresh before a search stop instead
+of replacing the indexed mail, and searches go on reading the index as it is.
+Where the mail is kept does not decide this: two profiles may share an account
+directory, and a profile may move its own. The message names both profiles, and
+`tbmail status` shows the first as `index.built_from`. Then either keep the
+index or rebuild it:
 
 ```bash
 export TB_PROFILE=/path/to/the/profile/the/index/was/built/from   # keep it
 tbmail reindex --full                                             # or rebuild from the profile now in use
 ```
 
-A profile that was moved or renamed is not held back: nothing of it is left at
-the old path, and its folders are parsed once at the new one.
+A profile that was moved or renamed carries on without a rebuild when nothing
+is left at the recorded place and every indexed folder is found in the profile
+now in use: its folders are parsed once at the new place and the record is
+updated. If folders were also added to or removed from the index's set in
+between, or the old place is only unavailable (a volume that is not mounted),
+the refresh stops as above; `tbmail reindex --full` rebuilds.
+
+An index built before the profile was recorded is taken over once: by the
+profile whose own `ImapMail` or `Mail` holds one of its folders, or, when its
+folders are all in account directories outside any profile, by the profile in
+use. If its folders lie in another profile (one that has a `prefs.js`, or one
+that is not on disk), the refresh stops as above.
 
 Notes for confined installations:
 

@@ -73,13 +73,11 @@ class UpgradedIndexStartupTests(MailFixture):
             self.assertNotIn("current", found["freshness"])
             with self.assertRaisesRegex(index.ProfileChanged, "tbmail reindex --full"):
                 server.reindex()
-            # The indexed profile off disk as well: its mail stays, and the result says why.
+            # The indexed profile off disk as well: still refused, and its mail stays.
             away = self.root / "profile.away"
             self.profile.rename(away)
-            kept = server.reindex()
-            self.assertEqual((kept["folders_kept"], kept["messages_kept"]), (2, 2))
-            self.assertIn("set TB_PROFILE", kept["notice"])
-            self.assertIn("tbmail reindex --full", kept["notice"])
+            with self.assertRaisesRegex(index.ProfileChanged, "not on disk now"):
+                server.reindex()
             away.rename(self.profile)
         found = server.search_email("wombat", semantic=False, deduplicate_threads=False)
         self.assertEqual((found["count"], found["freshness"]["current"]), (2, True))
