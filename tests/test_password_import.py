@@ -256,6 +256,15 @@ class ImportTests(unittest.TestCase):
             self.assertEqual(cli.main(["password-import", "--from-thunderbird", "--calendar", "cal-dav"]), 0)
         self.assertIn('imported      cal-dav caldav (realm "SabreDAV")', output.getvalue())
 
+    def test_hosts_compare_ascii_case_insensitively_only(self):
+        self.prefs["mail.server.server1.hostname"] = "imap.strasse.test"
+        self.reset_profile([login("imap://imap.straße.test", "work", DECOY),
+                            login("smtp://SMTP.Example.TEST", "work", SMTP_WORK)])
+        code, result = self.run_json("--account", "account1")
+        self.assertEqual({key: entry["status"] for key, entry in self.by_target(result).items()},
+                         {("account1", "imap"): "not_found", ("account1", "smtp"): "imported"})
+        self.assertEqual(list(self.secrets.values()), [SMTP_WORK])
+
     def test_human_output_names_each_entry_without_secrets(self):
         make_profile(self.profile)
         output = io.StringIO()

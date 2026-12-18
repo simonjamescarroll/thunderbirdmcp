@@ -27,6 +27,7 @@ import ctypes.util
 import json
 import os
 import shutil
+import string
 import sys
 import tempfile
 from pathlib import Path
@@ -40,6 +41,14 @@ _NSS_INIT_READONLY, _NSS_INIT_NOMODDB, _NSS_INIT_NOROOTINIT = 0x1, 0x4, 0x10
 _MAX_LOGINS_BYTES = 16 * 1024 * 1024
 _PACKAGE_HINT = "install the NSS library (Debian/Ubuntu: libnss3; Fedora/Arch/openSUSE: nss)"
 _ALREADY = "already in the keyring; use --force to overwrite"
+
+
+# Unicode case folding would merge distinct IDNA hosts (straße and strasse); ASCII never does.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _lower(text: str) -> str:
+    return text.translate(_ASCII_LOWER)
 
 
 class _SECItem(ctypes.Structure):
@@ -154,11 +163,12 @@ class _SavedLogins:
         found = []
         for login in self.logins:
             # A formSubmitURL, even an empty one, marks a web form login, not HTTP auth.
-            if str(login.get("hostname", "")).casefold() != origin.casefold() or login.get("formSubmitURL") is not None:
+            hostname, stored_realm = login.get("hostname"), login.get("httpRealm")
+            if not isinstance(hostname, str) or _lower(hostname) != _lower(origin) \
+                    or login.get("formSubmitURL") is not None:
                 continue
-            stored_realm = login.get("httpRealm")
             if not isinstance(stored_realm, str) or not stored_realm \
-                    or (realm is not None and stored_realm.casefold() != realm.casefold()):
+                    or (realm is not None and _lower(stored_realm) != _lower(realm)):
                 continue
             if self.decrypt(login.get("encryptedUsername")) == username:
                 found.append(login)
@@ -231,7 +241,8 @@ def import_passwords(account: str | None = None, protocol: str | None = None, ca
         targets += _caldav_targets(calendar)
     entries = []
     with _SavedLogins(find_profile()) as saved:
-        oauth = sum(1 for login in saved.logins if str(login.get("hostname", "")).lower().startswith("oauth://"))
+        oauth = sum(1 for login in saved.logins
+                    if isinstance(login.get("hostname"), str) and _lower(login["hostname"]).startswith("oauth://"))
         for target in targets:
             entry = {key: target[key] for key in ("account_id", "calendar_id", "protocol") if key in target}
             entries.append(entry)
