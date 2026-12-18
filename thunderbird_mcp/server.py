@@ -133,33 +133,29 @@ def search_email(
 
     query accepts "quoted phrases" (exact), subject:word, from:, to:, folder:,
     after:YYYY-MM-DD, before:YYYY-MM-DD, has:attachment, attachment:filename
-    and is:unread, is:read, is:starred, is:unstarred. Extracted attachment
-    text is searched with message bodies.
+    and is:unread, is:read, is:starred, is:unstarred. Attachment text is
+    searched with message bodies.
     Returns the messages with every query word, or else related ones (most of
     the words, or close in meaning); match_type says which. Nothing pads the
-    list: it may be short or empty, and diagnostics.warnings then says why and
-    which words to drop. match="all" never falls back; match="any" lists
-    both, exact first. If neither exists and search by meaning cannot run (no
-    embeddings stored), up to 5 messages sharing a query word are returned as
-    match_type any_term, with a warning; semantic=False never does that.
-    account limits the search to one account. Separate sender/recipient/folder
-    filters are literal substring matches ("INBOX" finds every account's Inbox
-    and its subfolders; diagnostics.folders_searched names them). since and
-    until accept ISO dates; until includes that whole calendar day.
-    unread/starred cover Local Folders and POP3 mail only; use
-    search_live_email for IMAP accounts.
+    list: it may be short or empty, and diagnostics.warnings says why.
+    match="all" never falls back; match="any" lists both, exact first. With no
+    embeddings stored, a search that finds neither returns up to 5 messages
+    sharing a word (match_type any_term); semantic=False never does.
+    account limits the search to one account. sender/recipient/folder are
+    substring matches ("INBOX" finds every account's Inbox and subfolders).
+    since and until accept ISO dates; until includes that whole day.
+    unread/starred cover Local Folders and POP3 only; use search_live_email
+    for IMAP accounts.
     Empty query lists recent mail, one result per message. A query with words
-    returns one result per conversation; more_in_conversation counts the
-    matching messages it stands for. deduplicate_threads=False lists every
-    matching message; True also groups a listing.
-    Set semantic=False for quick keyword search.
+    returns one result per conversation (more_in_conversation counts the rest);
+    deduplicate_threads=False lists every matching message.
+    semantic=False is a quick keyword search.
     Use get_email(reference=...) for the body, get_thread for its conversation,
     and get_email_reference for a citation you can reuse in another session.
     freshness says how current results are. live_inbox=True also lists newer
-    IMAP INBOX matches separately, unranked.
-    diagnostics.uncompacted, when present, counts result folders whose file
-    still holds mail the user deleted or moved in Thunderbird: results from
-    them can include such mail; list_folders has the rest.
+    IMAP INBOX matches separately.
+    diagnostics.uncompacted counts result folders that still hold mail deleted
+    or moved in Thunderbird; see list_folders.
     """
     building = _index_build_status()
     if not _index.default_db_path().is_file():

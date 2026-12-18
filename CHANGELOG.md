@@ -91,12 +91,14 @@
   `search.model_cache` and `search.model_cached`, and `thunderbird-mcp-setup`
   ends with the note that search by meaning needs `tbmail reindex
   --embeddings`, the size of that download (about 250 MB) and where it goes.
-- The `search_email` tool description is shorter: 1,328 characters instead of
-  1,693 (0.6.0: 728), for clients with small local models, and it now says that
-  an empty answer explains itself in `diagnostics.warnings`. Left to the README:
-  the cap of five results by meaning, `diagnostics.related_withheld`, and that
-  changed folders are refreshed before a search. No tool, argument or default
-  changed.
+- The `search_email` tool description is kept short for clients with small
+  local models: 1,660 characters with everything this release adds to it
+  (grouping, the last-resort tier, uncompacted folders), against 1,693 in
+  0.7.0 and 728 in 0.6.0. It says that an empty answer explains itself in
+  `diagnostics.warnings`. Left to the README: the cap of five results by
+  meaning, `diagnostics.related_withheld`, `diagnostics.folders_searched` and
+  that changed folders are refreshed before a search. No tool, argument or
+  default changed.
 
 ### Fixed
 
