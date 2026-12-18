@@ -223,6 +223,25 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(self.build(link).messages_removed, 0)
         self.assertEqual(self.subjects(), ["Later note", "Work inbox", "Work note"])
 
+    @unittest.skipIf(sys.platform == "win32", "Symbolic links need a privilege on Windows")
+    def test_run_reads_the_directory_its_link_named_when_it_started(self):
+        link = self.root / "linked.default"
+        link.symlink_to(self.a, target_is_directory=True)
+        mbox(self.b / "Mail/Local Folders/Notes", "Home note")  # the same folder name in the other profile
+        self.build(link)
+        mbox(self.a / "Mail/Local Folders/Notes", "Work note two")
+        retargeted = []
+
+        def point_the_link_elsewhere(line):
+            if not retargeted:
+                link.unlink()
+                link.symlink_to(self.b, target_is_directory=True)
+                retargeted.append(line)
+        self.build(link, progress=point_the_link_elsewhere)
+        self.assertTrue(retargeted)
+        self.assertEqual(self.subjects(), ["Work inbox", "Work note", "Work note two"])
+        self.assertIn(f"now {link}", self.refused(link))  # the next run finds another profile there
+
     def test_account_and_folder_scope_do_not_get_around_the_guard(self):
         # Both profiles have the same account directory and folder name, as a copied profile has.
         for profile, subject in ((self.a, "First copy"), (self.b, "Second copy")):

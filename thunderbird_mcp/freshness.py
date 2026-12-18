@@ -39,7 +39,8 @@ _profiles: dict[str | None, Path] = {}
 def _profile() -> Path:
     key = os.environ.get("TB_PROFILE")
     if key not in _profiles:
-        _profiles[key] = index.find_profile()
+        # Resolved, as a refresh resolves it: the folders it compares are found under the same paths.
+        _profiles[key] = Path(os.path.realpath(index.find_profile()))
     return _profiles[key]
 
 

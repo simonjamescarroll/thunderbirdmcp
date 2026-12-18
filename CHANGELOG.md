@@ -94,12 +94,18 @@
     completes. Embeddings of the discarded mail are ignored by search and
     removed at the next embedding run.
   - An index from 0.7.1 or earlier, which has no record, is taken over at its
-    first refresh by the profile that reads the very files it was built from
-    (at least one indexed folder is one of that profile's folders by file
-    identity, and every other lies in its mail directories); an unchanged
-    profile is taken over silently, anything else is refused.
-  - Not covered: an index file copied to another machine where a different
-    profile has the recorded path.
+    first refresh by the profile that reads the very files it was built from,
+    judged folder by folder: each indexed folder is, by file identity, the
+    folder that profile finds under that name, or is gone from disk, or is the
+    empty file it would find under that name, and at least one is the first.
+    An unchanged profile is taken over silently; anything else is refused,
+    including an index with messages but no folder records.
+  - A refresh settles the profile's directory once, when it starts, and reads
+    every folder from there.
+  - Not covered, and said so in the installation guide: a profile link that is
+    pointed elsewhere between two folders of a running refresh is settled
+    only at the start, and an index file copied to another machine where a
+    different profile has the recorded path is not told apart.
 - **The chosen profile is shown.** `mail_status`/`tbmail status` add
   `profile.source` and, when another profile was passed over,
   `profile.also_found` with a warning; `list_accounts`, `reindex` and the

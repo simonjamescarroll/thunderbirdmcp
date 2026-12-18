@@ -825,7 +825,7 @@ def profile_changed(origin: Path | None, profile: Path, example: Path | None = N
             f"This index was built from the Thunderbird profile {origin}{gone}, but the profile in use is now "
             f"{profile}. Refreshing would replace the indexed mail. To keep the first, set "
             f"TB_PROFILE={origin}. {rebuild}")
-    refusal.origin = origin
+    refusal.origin, refusal.example = origin, example
     return refusal
 
 
@@ -1116,12 +1116,15 @@ def reindex(
     if profile is None:
         choice = locate_profile()
         profile, note = choice.path, choice.note()
+    # The directory is settled once: a link to the profile that is pointed elsewhere
+    # while this run reads mail does not lead its later folders into another profile.
+    source = Path(os.path.realpath(profile))
     # At search time, list Maildir message files only for folders to refresh.
-    folders = discover_folders(profile, files=deadline is None)
+    folders = discover_folders(source, files=deadline is None)
     # The loop below reuses the name ``folder`` for each discovered folder.
     wanted, scoped, selected = folder, folder is not None, folders
     if scoped:
-        wanted_path = Path(os.path.abspath(Path(wanted).expanduser()))
+        wanted_path = Path(os.path.realpath(Path(wanted).expanduser()))
         selected = [f for f in folders if f.name == wanted or f.path == wanted_path]
     if only is not None:
         selected = [f for f in selected if f.name in only]
@@ -1162,10 +1165,11 @@ def reindex(
             raise no_mail
         # The index belongs to one profile. Only a full rebuild hands it to another;
         # every other run stops before it reads or writes anything.
-        refusal = other_profile(conn, seen.values(), profile, folders)
+        refusal = other_profile(conn, seen.values(), source, folders)
         if refusal is not None:
             if not full:
-                raise refusal
+                # Said with the path as the user gave it.
+                raise profile_changed(refusal.origin, profile, refusal.example)
             # The rebuild that was asked for: the other profile's mail goes in the
             # transaction that records the new owner, before anything is indexed.
             # Interrupted after it, the index is this profile's, incomplete, and a
@@ -1183,8 +1187,8 @@ def reindex(
         if not folders and refusal is not None:
             owner = None
             conn.execute("DELETE FROM index_origin WHERE key='profile'")
-        elif folders and (owner is None or not _same_place(owner, profile)):
-            owner = os.path.realpath(profile)
+        elif folders and (owner is None or not _same_place(owner, source)):
+            owner = str(source)
             conn.execute("INSERT OR REPLACE INTO index_origin(key, value) VALUES ('profile', ?)", (owner,))
         conn.commit()
 
@@ -1533,7 +1537,7 @@ def reindex(
             stale = [] if deadline is not None else sorted(
                 {*seen, *(row[0] for row in conn.execute("SELECT DISTINCT folder FROM emails"))} - live)
             # A full rebuild is the request to make the index match the profile as it is now.
-            kept = set() if full else store_absent(profile, stale, seen, bool(folders))
+            kept = set() if full else store_absent(source, stale, seen, bool(folders))
             for name in stale:
                 if name in kept:
                     stats.messages_kept += conn.execute("SELECT count(*) FROM emails WHERE folder = ?", (name,)).fetchone()[0]

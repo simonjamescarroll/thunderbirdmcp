@@ -171,19 +171,26 @@ index that belongs to no profile.
 
 A profile folder that was moved or renamed is another directory as far as the
 index can tell, so the refresh stops with the same message; run
-`tbmail reindex --full` once at the new place. The same goes for an index file
-copied to another computer: it carries the path of the profile it was built
-from, and if a different profile happens to have that very path there, nothing
-tells them apart. Build the index on the machine it is used on.
+`tbmail reindex --full` once at the new place.
+
+The guard is against a wrong, missing or decoy profile, a volume that is not
+mounted, and an upgrade; it does not follow files that are rearranged under
+it. A refresh settles which directory the profile is when it starts, so a link
+that is pointed at another profile while it runs is not followed, but nothing
+checks that directory again before each folder is read. And an index file
+copied to another computer carries the path of the profile it was built from:
+if a different profile has that very path there, nothing tells them apart, so
+build the index on the machine it is used on.
 
 An index built before the profile was recorded (0.7.1 and earlier) is taken
 over at its first refresh by the profile that reads the files it was built
-from: at least one indexed folder must be, as a file, one of the folders found
-for the profile in use, and every other indexed folder must lie in one of that
-profile's mail directories (a folder deleted or emptied since does). A profile
-that has not changed since the upgrade is therefore taken over without a word.
-Otherwise the refresh stops, names an indexed folder that is not the
-profile's, and offers the same two ways out.
+from, judged folder by folder. Each indexed folder must be, as a file, the
+folder the profile in use finds under that name; or be gone from disk; or be
+the empty file the profile would find under that name (a bin emptied since).
+At least one must be the first. A profile that has not changed since the
+upgrade is therefore taken over without a word. Otherwise the refresh stops,
+names an indexed folder that is not the profile's, and offers the same two
+ways out; so does an index that holds messages but no record of their folders.
 
 Notes for confined installations:
 

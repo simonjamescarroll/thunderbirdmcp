@@ -830,9 +830,14 @@ class FreshnessTests(MailFixture):
         report = mail("report", subject="Report", body="See the attached report")
         report.add_attachment("Zephyrlattice findings", subtype="plain", filename="findings.txt")
         self.append(report)
-        # The same profile reached through a link: its folders have other paths than the indexed ones.
+        # An index that wrote the profile's folders under another path than the one they are found
+        # under now, as an earlier version did for a profile reached through a link.
         moved = self.root / "linked-profile"
         moved.symlink_to(self.profile, target_is_directory=True)
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE folders SET path=replace(path, ?, ?)", (str(self.profile), str(moved)))
+        conn.commit()
+        conn.close()
         with patch.dict(os.environ, {"TB_PROFILE": str(moved)}):
             with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
                 first = self.search()
