@@ -184,17 +184,26 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state
                 state = index.message_state(read_entry(folder.path, entry, head=index.STATUS_WINDOW))
                 parsed.unread, parsed.starred = state["unread"], state["starred"]
         else:
-            raw = read_entry(folder.path, entry)
-            message = email.message_from_bytes(raw, policy=email.policy.default)
-            try:
-                expunged = int(index._header(message, "x-mozilla-status") or "0", 16) & 0x0008
-            except ValueError:
-                expunged = False
-            if expunged:
-                audit.skip("deleted")
+            if entry.size > MAX_MESSAGE_BYTES:
+                # Not read at all: one oversized file must not stop the refresh.
+                audit.skip("too_large", file=entry.relative, bytes=entry.size)
                 continue
-            parsed = index.parse_message(message, source_length=len(raw),
-                                         **(index.message_state(raw) if folder.keeps_state else {}))
+            raw = read_entry(folder.path, entry)
+            try:
+                message = email.message_from_bytes(raw, policy=email.policy.default)
+                try:
+                    expunged = int(index._header(message, "x-mozilla-status") or "0", 16) & 0x0008
+                except ValueError:
+                    expunged = False
+                if expunged:
+                    audit.skip("deleted")
+                    continue
+                parsed = index.parse_message(message, source_length=len(raw),
+                                             **(index.message_state(raw) if folder.keeps_state else {}))
+            except Exception as error:
+                # As for an mbox: the parser raises on some malformed headers.
+                audit.skip("unparseable", file=entry.relative, bytes=entry.size, error=type(error).__name__)
+                continue
         parsed._maildir_entry = entry
         parsed._maildir_previous_id = old["email_id"] if old is not None else None
         yield parsed

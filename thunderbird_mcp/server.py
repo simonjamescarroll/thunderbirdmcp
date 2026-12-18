@@ -306,7 +306,8 @@ def list_folders(account: str | None = None) -> dict:
 
     For a folder parsed in full by this version, in_file is the number of
     messages its file held and skipped counts those not indexed, by reason:
-    deleted (marked deleted in Thunderbird, in the file until it is compacted).
+    deleted (marked deleted in Thunderbird, in the file until it is compacted),
+    unparseable or too_large; skipped_at locates the latter two.
     """
     if not _index.default_db_path().is_file():
         return {"error": "Index not built yet. Run reindex first.", "folders": []}
@@ -422,7 +423,7 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
     running it is not refreshed and the result says so.
     folders lists each folder parsed by this call: in_file (messages its file
     holds), indexed, and skipped by reason (deleted: marked deleted in
-    Thunderbird and awaiting compaction).
+    Thunderbird and awaiting compaction; unparseable; too_large).
     deferred_folders changed while being read and keep their previous index.
     """
     with _build_lock:

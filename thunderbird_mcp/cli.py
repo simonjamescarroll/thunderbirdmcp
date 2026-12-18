@@ -448,7 +448,8 @@ def _local_counts(result: dict, args: argparse.Namespace) -> str:
     return "".join(" · " + part for part in parts)
 
 
-_SKIP_REASONS = {"deleted": "deleted in Thunderbird, in the file until the folder is compacted"}
+_SKIP_REASONS = {"deleted": "deleted in Thunderbird, in the file until the folder is compacted",
+                 "unparseable": "could not be parsed", "too_large": "over the size limit"}
 
 
 def _folder_line(folder: dict, indexed: int) -> list[str]:

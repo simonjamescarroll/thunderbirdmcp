@@ -7,11 +7,11 @@
 - **Per-folder tally of what was indexed and what was not.** Every message a
   folder's file holds is now indexed or counted as skipped with its reason:
   `deleted` (marked deleted by Thunderbird, in the file until the folder is
-  compacted). `tbmail reindex` prints, for each
+  compacted), `unparseable` or `too_large`. `tbmail reindex` prints, for each
   folder it parsed, `NAME: 45 indexed of 49 in the file` and the skipped
   counts; `tbmail folders` / `list_folders` report the same record afterwards
-  (`in_file`, `skipped`), `tbmail status` totals it in
-  `index.skipped_messages`, and
+  (`in_file`, `skipped`, `skipped_at`), `tbmail status` totals it in
+  `index.skipped_messages` and warns when a message could not be indexed, and
   the `reindex` tool returns `folders` and `deferred_folders` (folders that
   changed while being read, previously only counted). The record lives in a
   new `folder_audit` table, added in place without a schema migration; a
@@ -34,6 +34,14 @@
 
 ### Fixed
 
+- **One malformed message no longer stops indexing.** Python's email parser
+  raises on some malformed `Content-Type` and `Content-Disposition` headers.
+  `tbmail reindex` then ended with `Error: string index out of range`, and that
+  folder and every folder after it stayed unindexed on every later run. Such a
+  message is now skipped, counted as `unparseable` and located by byte offset
+  (file name in a Maildir) and error type, and the rest is indexed. A Maildir
+  message over 100 MiB, which stopped the refresh the same way, is skipped and
+  reported as `too_large` (#12).
 - **Search says what its count leaves out.** A result that stands for further
   matching messages of its conversation has `more_in_conversation`, and
   `diagnostics.grouping` has the sum and how to list them all. With a folder

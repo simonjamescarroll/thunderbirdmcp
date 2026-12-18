@@ -31,18 +31,23 @@ class CliTests(unittest.TestCase):
                          {"full": False, "embeddings": False, "folder": "example.test/INBOX"})
         self.assertEqual(reindex.call_args_list[1].kwargs, {"full": True, "embeddings": False, "folder": None})
 
-    def test_reindex_and_folders_are_readable(self):
+    def test_reindex_and_folders_are_readable_and_locate_skipped_messages(self):
         args = cli.parser().parse_args(["reindex"])
         result = {"folders_indexed": 2, "folders_unchanged": 3, "messages_added": 7, "seconds": 0.5, "folders_deferred": 1,
                   "folders_state_refreshed": 1, "folders_removed": 1, "messages_removed": 4,
                   "deferred_folders": ["example.test/Busy"], "folders": [
-                      {"folder": "example.test/INBOX", "indexed": 5, "in_file": 7, "skipped": {"deleted": 2}},
+                      {"folder": "example.test/INBOX", "indexed": 5, "in_file": 7, "skipped": {"unparseable": 1, "too_large": 1},
+                       "skipped_at": [{"reason": "unparseable", "offset": 120, "bytes": 300, "error": "IndexError"},
+                                      {"reason": "too_large", "file": "cur/big\x1b[2J", "bytes": 9}]},
                       {"folder": "example.test/Sent", "indexed": 2, "in_file": 2}]}
         self.assertEqual(cli.render(result, args).splitlines(), [
             "Parsed 2 folder(s) (7 messages) in 0.5s; 3 unchanged; read/starred state re-read in 1",
             "Removed 1 folder(s) no longer on disk (4 messages)",
             "example.test/INBOX: 5 indexed of 7 in the file",
-            "  2 not indexed: deleted in Thunderbird, in the file until the folder is compacted",
+            "  1 not indexed: could not be parsed",
+            "  1 not indexed: over the size limit",
+            "    unparseable at byte 120 (300 bytes, IndexError)",
+            "    too_large at cur/big\\x1b[2J (9 bytes)",
             "example.test/Sent: 2 indexed of 2 in the file",
             "Changed while being read, previous index kept (run tbmail reindex again): example.test/Busy"])
         # A background build's answer, and live folders, have no such shape and stay JSON.

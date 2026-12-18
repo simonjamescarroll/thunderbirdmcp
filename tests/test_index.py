@@ -248,6 +248,16 @@ class IndexTests(MailFixture):
         finally:
             conn.close()
 
+    def break_parsing_of(self, subject):
+        """Make the email parser fail on one message, as it does on some malformed headers."""
+        real = index.parse_message
+
+        def parse(message, **options):
+            if message["subject"] == subject:
+                raise IndexError("string index out of range: " + subject)
+            return real(message, **options)
+        return patch.object(index, "parse_message", side_effect=parse)
+
     def test_each_parsed_folder_reports_what_its_file_holds_and_what_was_skipped(self):
         self.folder("INBOX", [mail("one"), mail("two", **{"X-Mozilla-Status": "0008"}),
                               mail("three", **{"X-Mozilla-Status": "0009"})])
@@ -260,6 +270,35 @@ class IndexTests(MailFixture):
         # An unchanged folder is not parsed again and keeps its record.
         self.assertEqual(self.refresh().audits, {})
         self.assertEqual(len(self.audits()), 2)
+
+    def test_a_message_the_parser_fails_on_is_skipped_and_located_without_stopping_the_refresh(self):
+        path = self.folder("INBOX", [mail("one"), mail("bad", subject="Broken"), mail("three")])
+        self.folder("Sent", [mail("four")])
+        with self.break_parsing_of("Broken"):
+            stats = self.refresh()
+        # The folder's other messages and the folders after it are indexed.
+        self.assertEqual(sorted(row["message_id"] for row in self.rows()),
+                         ["<four@example.test>", "<one@example.test>", "<three@example.test>"])
+        audit = stats.audits["example.test/INBOX"]
+        self.assertEqual((audit.found, audit.skipped), (3, {"unparseable": 1}))
+        [where] = audit.examples
+        # Located by position and error type only: an error's text can quote the message.
+        self.assertEqual(set(where), {"reason", "offset", "bytes", "error"})
+        self.assertEqual((where["reason"], where["error"]), ("unparseable", "IndexError"))
+        data = path.read_bytes()
+        self.assertIn(b"Subject: Broken", data[where["offset"]:where["offset"] + where["bytes"]])
+        self.assertNotIn(b"Subject: Project update", data[where["offset"]:where["offset"] + where["bytes"]])
+
+    def test_only_the_first_skipped_messages_are_located_and_all_are_counted(self):
+        self.folder("INBOX", [mail(f"bad{n}", subject="Broken") for n in range(4)])
+        with self.break_parsing_of("Broken"), patch.object(index, "SKIP_EXAMPLES", 2):
+            audit = self.refresh().audits["example.test/INBOX"]
+        self.assertEqual((audit.skipped, len(audit.examples)), ({"unparseable": 4}, 2))
+
+    def test_a_file_that_cannot_be_read_still_stops_the_refresh(self):
+        self.folder("INBOX", [mail("one")])
+        with patch.object(index, "parse_message", side_effect=OSError("disk trouble")), self.assertRaises(OSError):
+            self.refresh()
 
     def test_parse_record_follows_its_folder(self):
         inbox = self.folder("INBOX", [mail("one")])

@@ -606,11 +606,13 @@ messages with the same subject.
 
 Every message a folder's file holds is either indexed or counted as skipped
 with the reason, and `tbmail reindex` prints the tally for each folder it
-parsed: `mail.example.org/INBOX: 45 indexed of 49 in the file`. The reason is
-`deleted`: a Local Folders or POP3 message deleted in Thunderbird, which stays
-in the file with a deleted mark until the folder is compacted.
+parsed: `mail.example.org/INBOX: 45 indexed of 49 in the file`. The reasons are
+`deleted` (a Local Folders or POP3 message deleted in Thunderbird, which stays
+in the file with a deleted mark until the folder is compacted), `unparseable`
+(Python's email parser raised on it) and `too_large` (a Maildir file over
+100 MiB). The last two are located by byte offset or file name and error type.
 `tbmail folders` (`list_folders`) shows the same record for every folder later
-(`in_file`, `skipped`), `tbmail status` totals it in
+(`in_file`, `skipped`, `skipped_at`), `tbmail status` totals it in
 `index.skipped_messages`, and the `reindex` tool returns it in `folders`, with
 the names of folders that changed while being read in `deferred_folders`. A
 folder has a record once this version has parsed it in full: a folder unchanged

@@ -57,6 +57,8 @@ _IDENTITY_CHUNK = 8 * 1024
 _IDENTITY_MAX_BYTES = 256 * 1024
 _HEADERS_END = re.compile(rb"\n\r?\n")
 _HEADER_VALUE = re.compile(rb"(?:[^\r\n]*\r?\n[ \t])*[^\r\n]*")  # Folded lines included.
+# How many skipped messages a folder's record locates (all of them are counted).
+SKIP_EXAMPLES = 20
 SCHEMA_VERSION = 6
 # Lets a search by read/starred state count each folder's messages of unknown
 # state and find the few unread or starred ones without reading every row.
@@ -533,16 +535,21 @@ def parse_message(msg, *, extract_attachments: bool = True, **location) -> Parse
 class FolderAudit:
     """What a parse found in a folder's file(s), and what it did not index and why.
 
-    The one reason so far is ``deleted``: Thunderbird marked the message
-    deleted, and it stays in the file until the folder is compacted.
-    ``examples`` locates skipped messages that the user did not delete.
+    Reasons: ``deleted`` (Thunderbird marked the message deleted; it stays in
+    the file until the folder is compacted), ``unparseable`` (Python's email
+    parser raised on it) and ``too_large`` (a Maildir file over the size limit).
+    Skipped messages other than deleted ones are located in ``examples``, up
+    to SKIP_EXAMPLES per folder, by where they are and the error's type only:
+    an error's text can quote the message.
     """
     found: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
     examples: list[dict] = field(default_factory=list)
 
-    def skip(self, reason: str) -> None:
+    def skip(self, reason: str, **where) -> None:
         self.skipped[reason] = self.skipped.get(reason, 0) + 1
+        if where and len(self.examples) < SKIP_EXAMPLES:
+            self.examples.append({"reason": reason, **where})
 
 
 def ensure_audit_schema(conn: sqlite3.Connection) -> None:
@@ -610,17 +617,26 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
                 offset = getattr(source, "_start", None)
                 stop = getattr(source, "_stop", None)
             length = stop - offset if offset is not None and stop is not None else None
-            msg = box[key]
             try:
-                expunged = int(_header(msg, "x-mozilla-status") or "0", 16) & 0x0008
-            except ValueError:
-                expunged = False
-            if expunged:
-                audit.skip("deleted")
+                msg = box[key]
+                try:
+                    expunged = int(_header(msg, "x-mozilla-status") or "0", 16) & 0x0008
+                except ValueError:
+                    expunged = False
+                if expunged:
+                    audit.skip("deleted")
+                    continue
+                parsed = parse_message(msg, extract_attachments=extract_attachments, source_key=key,
+                                       source_offset=offset, source_length=length,
+                                       **(_state_at(states, offset) if states else {}))
+            except OSError:
+                raise  # The file could not be read: not a property of this message.
+            except Exception as error:
+                # The email parser raises on some malformed headers. One such
+                # message must not stop the folder and every folder after it.
+                audit.skip("unparseable", offset=offset, bytes=length, error=type(error).__name__)
                 continue
-            yield parse_message(msg, extract_attachments=extract_attachments, source_key=key,
-                                source_offset=offset, source_length=length,
-                                **(_state_at(states, offset) if states else {}))
+            yield parsed
     finally:
         box.close()
         if states:
