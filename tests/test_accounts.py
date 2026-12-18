@@ -96,8 +96,17 @@ class AccountsTests(unittest.TestCase):
         config = outgoing.account_config()
         with patch.dict(os.environ, {"TB_ACCOUNT": "account2", "TB_IMAP_PASSWORD": "new-default-secret"}), \
                 patch.object(outgoing.keyring, "get_password", return_value=None) as keyring:
-            with self.assertRaisesRegex(RuntimeError, "No IMAP password"):
+            with patch.object(outgoing.sys, "platform", "linux"), self.assertRaises(RuntimeError) as missing:
                 outgoing.password(config, "imap")
+            # The error names the commands that fix it, for this account.
+            self.assertEqual(str(missing.exception), (
+                "No IMAP password configured for this account. Store one in the system keyring with "
+                "`tbmail password-set --account account1 --protocol imap`, or copy the one Thunderbird saved with "
+                "`tbmail password-import --from-thunderbird`; the account's scoped environment variable also works. "
+                "Local search and reading need no password."))
+            with patch.object(outgoing.sys, "platform", "darwin"), self.assertRaises(RuntimeError) as missing:
+                outgoing.password(config, "smtp")
+            self.assertIn("`tbmail password-set --account account1 --protocol smtp`; the", str(missing.exception))
             self.assertTrue(all(call.args[1].startswith("account:") for call in keyring.call_args_list))
         with patch.dict(os.environ, {"TB_IMAP_HOST": "changed.example.test", "TB_IMAP_PASSWORD": "changed-secret"}), \
                 patch.object(outgoing.keyring, "get_password", return_value=None):

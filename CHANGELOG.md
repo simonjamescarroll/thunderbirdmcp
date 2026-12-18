@@ -187,6 +187,10 @@
   account pointed to the MCP tool call `search_live_email(unread=True)` only;
   the notice now also gives the terminal command, `tbmail search --live
   --unread`.
+- A live search or a send without a stored password named "its scoped
+  environment variable or system keyring". The error now gives the commands:
+  `tbmail password-set --account ID --protocol imap`, and on Linux `tbmail
+  password-import --from-thunderbird` for the password Thunderbird saved.
 - `tbmail search` says in plain words why a changed folder was not refreshed
   and what to do, instead of a reason code: `needs_background_refresh` reads
   "too large to refresh during a search; run `tbmail reindex`". An index built

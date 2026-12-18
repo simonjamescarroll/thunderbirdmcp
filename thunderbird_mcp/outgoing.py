@@ -16,6 +16,7 @@ import re
 import smtplib
 import sqlite3
 import ssl
+import sys
 import time
 import uuid
 from contextlib import contextmanager
@@ -389,7 +390,15 @@ def password(config: dict, protocol: str) -> str:
         except Exception as exc:
             raise RuntimeError(f"Cannot access {protocol.upper()} keyring ({type(exc).__name__})") from None
     if not value:
-        raise RuntimeError(f"No {protocol.upper()} password configured for this account; use its scoped environment variable or system keyring")
+        account = config.get("account_id")
+        chosen = f" --account {account}" if account and account != "environment" else ""
+        # The import reads Thunderbird's own saved logins, on Linux only so far.
+        saved = (", or copy the one Thunderbird saved with `tbmail password-import --from-thunderbird`"
+                 if sys.platform == "linux" else "")
+        raise RuntimeError(
+            f"No {protocol.upper()} password configured for this account. Store one in the system keyring with "
+            f"`tbmail password-set{chosen} --protocol {protocol}`{saved}; the account's scoped environment "
+            "variable also works. Local search and reading need no password.")
     return value
 
 
