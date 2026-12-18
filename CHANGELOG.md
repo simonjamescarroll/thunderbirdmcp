@@ -158,6 +158,10 @@
   subfolders), and a listing counts copies with the same Message-ID in
   `diagnostics.duplicate_copies`. `tbmail search` prints all of it in its first
   lines, and says when a listing shows only the newest of more messages (#12).
+  A reply found by meaning alone in a conversation that a keyword result
+  stands for is counted there too, a listing reports its number of messages
+  in every `match` mode, and a `search_page` snapshot's grouping counts
+  describe the results the snapshot holds, not ones it cut off.
 - **A default search finds mail again when search by meaning cannot take
   part.** The default mode searches by words and meaning, but setup and a plain
   `tbmail reindex` store no embeddings, and since 0.7.0 one word that occurs in

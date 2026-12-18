@@ -71,6 +71,20 @@ class PaginationExportTests(MailFixture):
         self.assertEqual(pagination.search_page(cursor=resort["next_cursor"], limit=5)["diagnostics"]["tier"], "last_resort")
         self.assertEqual(pagination.search_page("lattice missing98765", semantic=True, match="all")["count"], 0)
 
+    def test_grouping_describes_the_snapshot_not_what_it_cut_off(self):
+        reply = {"In-Reply-To": "<late@example.test>", "References": "<late@example.test>"}
+        self.folder("INBOX", [*[mail(f"exact{i}", body="quantum lattice") for i in range(3)],
+                              mail("late", body="quantum notes"), mail("latereply", body="quantum notes", **reply),
+                              *[mail(f"common{i}", body="lattice everywhere") for i in range(6)]])
+        self.refresh()
+        whole = pagination.search_page("quantum lattice", match="any")
+        self.assertEqual((whole["snapshot_results"], whole["diagnostics"]["grouping"]["folded_messages"]), (4, 1))
+        # Three exact matches fill the snapshot: the conversation with a folded reply is not in it.
+        with patch.object(pagination, "MAX_SNAPSHOT_RESULTS", 3):
+            cut = pagination.search_page("quantum lattice", match="any")
+        self.assertEqual((cut["snapshot_results"], cut["diagnostics"]["grouping"]),
+                         (3, {"by": "conversation", "folded_messages": 0}))
+
     def test_coverage_counts_results_by_meaning_and_what_the_snapshot_cut(self):
         self.folder("INBOX", [*[mail(f"quantum{i}", body="quantum notes") for i in range(3)],
                               mail("glacier", subject="Norway", body="We need a hiking licence.")])

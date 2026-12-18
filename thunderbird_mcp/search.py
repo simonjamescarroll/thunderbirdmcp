@@ -828,6 +828,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             # Filters only: newest first.
             copies, matched_all = conn.execute(
                 f"SELECT COUNT(*), COUNT(DISTINCT e.stable_key) FROM emails e WHERE 1=1{filt}", params).fetchone()
+            matched_enough = matched_all  # A listing has no tiers: every match mode counts the same messages.
             # Copies of one message (same Message-ID) make one result.
             diagnostics["duplicate_copies"] = copies - matched_all
             add(conn.execute(
@@ -876,8 +877,14 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             return _conversation(rows[k], k) if deduplicate_threads else k
         taken = {place(k) for k in ranks if kinds[k] in ("all_terms", "some_terms")}
         by_meaning = set()
+        # Matches by meaning in a conversation a keyword result stands for: not
+        # listed, but counted with that result as other folded matches are.
+        absorbed: dict[str, int] = {}
         for k in sorted((k for k in ranks if kinds[k] == "meaning"), key=cosine, reverse=True):
-            if place(k) in taken or place(k) not in by_meaning and len(by_meaning) >= MEANING_RESULTS:
+            if place(k) in taken:
+                absorbed[place(k)] = absorbed.get(place(k), 0) + 1
+                kinds[k] = None
+            elif place(k) not in by_meaning and len(by_meaning) >= MEANING_RESULTS:
                 kinds[k] = None
             else:
                 by_meaning.add(place(k))
@@ -923,6 +930,9 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             (exact if kinds[k] == "all_terms" else related).append(k)
         if last_resort:
             del related[MEANING_RESULTS:]
+        if with_related and deduplicate_threads:
+            for sig, more in absorbed.items():
+                folded[sig] = folded.get(sig, 0) + more
         out = exact + (related if with_related else [])
         returned = []
         for k in out if _return_all else out[:limit]:
@@ -957,11 +967,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             room = len(related) if _return_all else max(0, limit - len(exact))
             diagnostics["related_withheld"] = 0 if with_related else min(len(related), room)
         # A short list must not read as all the matching mail there is.
-        hidden = sum(r.get("more_in_conversation", 0) for r in returned)
-        diagnostics["grouping"] = {
-            "by": "conversation" if deduplicate_threads else "message", "folded_messages": hidden,
-            **({"note": f"{hidden} more matching message(s) belong to conversations already listed; "
-                        "deduplicate_threads=false lists every message."} if hidden else {})}
+        diagnostics["grouping"] = grouping(returned, deduplicate_threads)
         diagnostics["keyword_matched"] = (matched_any if returned and last_resort
                                           else matched_enough if with_related else matched_all)
         diagnostics["ranked_candidates"] = len(out)
@@ -1001,6 +1007,14 @@ def _why_nothing(missing: list[str], words: int, phrases: bool, subjects: bool, 
     return [("No message has every search word" if words > 1 else "No message has the search word")
             + (", or enough of them to count as related" if words > 1 and match != "all" else "")
             + scope + (f". Try {advice}." if advice else ".")]
+
+
+def grouping(results, deduplicate_threads: bool) -> dict:
+    """What the results fold: said of the results given, so that a part of them describes itself."""
+    hidden = sum(r.get("more_in_conversation", 0) for r in results)
+    return {"by": "conversation" if deduplicate_threads else "message", "folded_messages": hidden,
+            **({"note": f"{hidden} more matching message(s) belong to conversations already listed; "
+                        "deduplicate_threads=false lists every message."} if hidden else {})}
 
 
 def tier(results) -> str:

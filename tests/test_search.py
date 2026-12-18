@@ -576,6 +576,29 @@ class MatchTests(MailFixture):
         usable = self.find("zeppelin xylophone", use=("fts", "vec"))
         self.assertEqual((usable, usable.diagnostics["semantic"], usable.diagnostics["tier"]), ([], "used", "none"))
 
+    def test_reply_found_by_meaning_alone_is_counted_in_its_conversation(self):
+        reply = {"In-Reply-To": "<pangolin@example.test>", "References": "<pangolin@example.test>"}
+        self.folder("Threads", [mail("pangolin", subject="Pangolin", body="The pangolin census."),
+                                mail("answer", subject="Re: census", body="Counting scaly anteaters went well.", **reply)])
+        self.refresh()
+        self.vectors(answer=.9)
+        every = search.search("pangolin", use=("fts", "vec"), db_path=self.db, match="any", deduplicate_threads=False)
+        self.assertEqual(sorted(row["match_type"] for row in every), ["all_terms", "meaning"])
+        grouped = search.search("pangolin", use=("fts", "vec"), db_path=self.db, match="any", deduplicate_threads=True)
+        self.assertEqual([(row["message_id"], row["match_type"], row.get("more_in_conversation"))
+                          for row in grouped], [("<pangolin@example.test>", "all_terms", 1)])
+        self.assertEqual(grouped.diagnostics["grouping"]["folded_messages"], 1)
+        # match="auto" lists no related results beside an exact one, so none is folded into it.
+        exact = search.search("pangolin", use=("fts", "vec"), db_path=self.db, deduplicate_threads=True)
+        self.assertEqual((len(exact), exact.diagnostics["grouping"]["folded_messages"]), (1, 0))
+
+    def test_a_listing_counts_every_message_in_any_match_mode(self):
+        for match in ("auto", "all", "any"):
+            with self.subTest(match=match):
+                listed = self.find("", match=match, limit=5)
+                self.assertEqual((len(listed), listed.diagnostics["listing"], listed.diagnostics["keyword_matched"]),
+                                 (5, True, len(self.rows())))
+
     def test_message_with_exactly_half_of_the_weight_is_related(self):
         # Two pairs of equally rare words in 100 messages: one message has one word of each pair.
         self.account = self.profile / "ImapMail" / "half.test"
