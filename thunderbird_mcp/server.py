@@ -1257,6 +1257,11 @@ def main(argv: list[str] | None = None) -> None:
     # empty database that would disguise a missing first-time index build.
     if _index.default_db_path().is_file():
         _index.connect().close()
+        # An index upgraded from a version without tail state gets it from one
+        # refresh without a deadline; until then, a search-time refresh cannot
+        # index new mail in a large mbox. That refresh is cheap when little changed.
+        if _policy.allowed("reindex", "index") and _index.tail_state_missing():
+            _start_background_build(full=False)
     mcp.run()
 
 

@@ -169,6 +169,11 @@
 - `search_email`, `search_page` and `list_folders` accept a Local Folders, POP3
   or feed account as `account`; they raised "Selected account is not an IMAP
   account". Live search, drafts and sending still require IMAP and SMTP.
+- Upgrading: the MCP server records the tail state an upgraded index lacks by
+  running one refresh without a deadline in the background at startup, when an
+  indexed mbox has none. Until then (and with `tbmail` alone, which never
+  starts it) a change to an mbox over about 6 MB is reported as
+  `needs_background_refresh`; `tbmail reindex` records it at once.
 - Event edits and deletions and task reads no longer need the native companion;
   task changes still do.
 - `create_event` limits the description to what fits one iCalendar line after

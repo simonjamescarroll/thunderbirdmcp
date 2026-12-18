@@ -1295,6 +1295,27 @@ def reindex(
     return stats
 
 
+def tail_state_missing(db_path: Path | None = None) -> bool:
+    """Whether an indexed mbox folder has no tail state, as after an upgrade.
+
+    Until a refresh without a deadline records it, a change to such a folder
+    needs a full parse, which a search-time refresh skips for a large file.
+    """
+    path = Path(db_path or default_db_path()).expanduser()
+    if not path.is_file():
+        return False
+    conn = connect(path, read_only=True)
+    try:
+        maildirs = ({row[0] for row in conn.execute("SELECT folder FROM maildir_folders")}
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='maildir_folders'").fetchone() else set())
+        return any(_tail_state(row) is None for row in conn.execute("SELECT * FROM folders WHERE count > 0")
+                   if row["folder"] not in maildirs)
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
 def build_incomplete(db_path: Path | None = None) -> bool:
     """Whether an existing index is from a first build that has not finished."""
     path = Path(db_path or default_db_path()).expanduser()

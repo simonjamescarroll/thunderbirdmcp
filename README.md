@@ -516,7 +516,11 @@ why, and how many await a full refresh. A refresh error is reported there; the
 search still runs on the existing index. A changed Maildir folder counts as
 possibly holding new mail, even when only a flag (a file rename) changed.
 After upgrading, a large changed mbox gets the tail shortcut only once a full
-refresh has indexed it with this version. Just-indexed mail is found by
+refresh has indexed it with this version: the MCP server runs that refresh in
+the background when it starts and finds an indexed mbox without it (a plain
+`tbmail reindex` does the same; it takes about a second when little changed).
+Until it has run, a change to an mbox over about 6 MB (2 MiB/s for the default
+3-second budget) is reported as `needs_background_refresh`. Just-indexed mail is found by
 keywords; semantic matching includes it after `thunderbird-mcp-embed` runs.
 
 `search_email(live_inbox=true)` / `tbmail search --live-inbox` also asks each
