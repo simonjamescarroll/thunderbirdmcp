@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from thunderbird_mcp import cli, freshness, index, maildir, pagination, profile, search, server
 from test_accounts import account_prefs
-from test_index import MailFixture, mail
+from test_index import FakeClock, MailFixture, mail
 
 READ, STARRED = 0x0001, 0x0004
 
@@ -268,17 +268,15 @@ class StatusParsingTests(StateFixture):
             maildir.snapshot(box, deadline=time.monotonic() - 1)
 
         def slow(state):
-            time.sleep(0.05)
+            clock.advance(0.05)
             return original(state)
-        original = maildir._signature
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.2"}), \
-                patch.object(maildir, "_signature", side_effect=slow), \
+        original, clock = maildir._signature, FakeClock()
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.2"}), \
+                patch.object(maildir, "_signature", side_effect=slow) as listed, \
                 patch.object(index, "reindex") as refresh:
-            started = time.monotonic()
             result = self.find("numbat", unread=True)
-            elapsed = time.monotonic() - started
         refresh.assert_not_called()  # Nothing of the budget was left for it.
-        self.assertLess(elapsed, 1.5)  # One whole listing takes 2 s here.
+        self.assertLessEqual(listed.call_count, 5)  # Of 40 files: one whole listing takes 2 s here.
         self.assertEqual(result["freshness"]["state_stale"],
                          {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"})
         self.assertFalse(result["freshness"]["current"])
@@ -288,11 +286,11 @@ class StatusParsingTests(StateFixture):
         self.refresh()
 
         def slow(state):
-            time.sleep(0.05)
+            clock.advance(0.05)
             return original(state)
-        original = maildir._signature
+        original, clock = maildir._signature, FakeClock()
         stale = {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"}
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.2"}), \
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.2"}), \
                 patch.object(maildir, "_signature", side_effect=slow), \
                 patch.object(maildir, "snapshot", wraps=maildir.snapshot) as listed:
             for _ in range(2):
@@ -313,10 +311,10 @@ class StatusParsingTests(StateFixture):
         self.patch_status(self.local, "unread", READ)
 
         def slow(source, offset, *identity):
-            time.sleep(0.05)
+            clock.advance(0.06)
             return original(source, offset, *identity)
-        original = index._state_at
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+        original, clock = index._state_at, FakeClock()
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
                 patch.object(index, "_state_at", side_effect=slow), \
                 patch.object(maildir, "snapshot", wraps=maildir.snapshot) as listed:
             result = self.find(unread=True)
@@ -454,10 +452,10 @@ class StateRefreshTests(StateFixture):
         self.patch_status(self.local, "unread", READ)
 
         def slow(source, offset, *identity):
-            time.sleep(0.05)
+            clock.advance(0.06)
             return original(source, offset, *identity)
-        original = index._state_at
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+        original, clock = index._state_at, FakeClock()
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
                 patch.object(index, "_state_at", side_effect=slow):
             result = self.find(unread=True, deduplicate_threads=False)
         self.assertEqual(self.state()["<unread@example.test>"], (1, 0))
@@ -477,11 +475,11 @@ class StateRefreshTests(StateFixture):
         self.patch_status(self.local, "unread", READ)
 
         def slow(source, offset, *identity):
-            time.sleep(0.05)
+            clock.advance(0.06)
             return original(source, offset, *identity)
-        original = index._state_at
+        original, clock = index._state_at, FakeClock()
         stale = {"count": 1, "folders": ["Local Folders/Saved"], "reason": "time_budget"}
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
                 patch.object(index, "_state_at", side_effect=slow), \
                 patch.object(index, "_refresh_state", wraps=index._refresh_state) as passed:
             for _ in range(2):
@@ -505,16 +503,16 @@ class StateRefreshTests(StateFixture):
 
         def slow(*args, **kwargs):
             for parsed in original(*args, **kwargs):
-                time.sleep(0.05)
+                clock.advance(0.05)
                 yield parsed
 
         def slow_listing(state):
-            time.sleep(0.01)
+            clock.advance(0.01)
             return signature(state)
-        original, signature = maildir.iter_messages, maildir._signature
+        original, signature, clock = maildir.iter_messages, maildir._signature, FakeClock()
         stale = {"count": 1, "folders": ["pop.example.test/Inbox"], "reason": "time_budget"}
         # Listing the folder is part of its pass: a quarter of the budget here.
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.6"}), \
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.6"}), \
                 patch.object(maildir, "_signature", side_effect=slow_listing), \
                 patch.object(maildir, "iter_messages", side_effect=slow) as walked:
             for _ in range(2):
@@ -532,11 +530,11 @@ class StateRefreshTests(StateFixture):
         os.utime(box / "cur", (directory_time, directory_time))
 
         def slow_listing(state):
-            time.sleep(0.02)
+            clock.advance(0.02)
             return signature(state)
-        signature = maildir._signature
+        signature, clock = maildir._signature, FakeClock()
         # Time to see that the folder changed, but not to list it once more for the refresh.
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.4"}), \
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.4"}), \
                 patch.object(maildir, "_signature", side_effect=slow_listing), \
                 patch.object(index, "reindex", wraps=index.reindex) as refreshed:
             for _ in range(2):
@@ -625,11 +623,11 @@ class StateRefreshTests(StateFixture):
             stream.write(stored("arrived", 0, subject="Platypus invoice"))
 
         def slow(path, *tail, **options):
-            time.sleep(0.3)
+            clock.advance(0.3)
             yield from original(path, *tail, **options)
-        original = index._iter_messages
+        original, clock = index._iter_messages, FakeClock()
         # Also after a refresh that ran out of time, which remembers the folder.
-        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
+        with patch.object(time, "monotonic", clock), patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0.1"}), \
                 patch.object(index, "_iter_messages", side_effect=slow), \
                 patch.object(index, "state_changes", side_effect=AssertionError("no state filter")):
             result = self.find("platypus")
