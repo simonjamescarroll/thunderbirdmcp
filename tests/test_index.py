@@ -611,7 +611,9 @@ class AbsentStoreTests(MailFixture):
             f'user_pref("mail.server.server1.directory", "{self.profile}/ImapMail/example.test");\n')
         moved = self.root / "moved"
         self.profile.rename(moved)
-        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=moved)), (0, 0, 0, 0))
+        with self.assertRaises(index.ProfileChanged):  # a moved profile is another directory
+            index.reindex(db_path=self.db, profile=moved)
+        index.reindex(db_path=self.db, profile=moved, full=True)
         # The old place in prefs.js is absent for good: it must not hold a deleted folder's rows back.
         (moved / "ImapMail" / "example.test" / "Archive").unlink()
         self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=moved)), (1, 1, 0, 0))

@@ -201,7 +201,7 @@ class ProfileCommandTests(unittest.TestCase):
         self.assertEqual(self.run_cli("reindex")[0], 0)
         self.assertNotIn("built_from", json.loads(self.run_cli("status")[1])["index"])
 
-    def test_moved_or_linked_profile_is_refreshed_as_before(self):
+    def test_linked_profile_is_refreshed_as_before_and_a_moved_one_needs_a_full_rebuild(self):
         first = self.classic_profile()
         self.assertEqual(self.run_cli("reindex")[0], 0)
         # Emptied folders are not found on disk; the index is still this profile's.
@@ -213,7 +213,12 @@ class ProfileCommandTests(unittest.TestCase):
         first.rename(renamed)
         (renamed.parent / "profiles.ini").write_text("[Profile0]\nName=default\nIsRelative=1\nPath=renamed.default\n",
                                                      encoding="utf-8")
-        status, text = self.run_cli("reindex", "--json")
+        # A renamed profile is another directory: nothing says it is the same mail.
+        status, text = self.run_cli("reindex")
+        self.assertEqual(status, 1)
+        self.assertIn("is not on disk now", text)
+        self.assertIn("tbmail reindex --full", text)
+        status, text = self.run_cli("reindex", "--full", "--json")
         self.assertEqual((status, json.loads(text)["profile"]), (0, str(renamed)))
         if sys.platform != "win32":  # Symbolic links need a privilege on Windows.
             link = self.home / "linked"

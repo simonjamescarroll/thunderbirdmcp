@@ -157,26 +157,45 @@ class ProvenanceTests(unittest.TestCase):
                 self.assertEqual((stats.messages_added, stats.messages_removed), (1, 1))
                 self.assertEqual(self.subjects(), ["External mail"])
 
-    def test_moved_profile_carries_on_and_a_changed_folder_set_needs_a_full_rebuild(self):
+    def test_folder_names_never_make_another_directory_the_indexed_profile(self):
+        # The indexed profile is not mounted, and the profile found instead has a folder of the same name.
         self.build()
-        ids = self.column("id")
+        same_names = self.root / "other" / "cccc.default"
+        mbox(same_names / "ImapMail/work.test/INBOX", "Somebody else's inbox")
+        mbox(same_names / "Mail/Local Folders/Notes", "Somebody else's note")
+        write_prefs(same_names, {})
+        offline = self.a.parent.with_name("classic.offline")
+        self.a.parent.rename(offline)
+        self.assertIn("tbmail reindex --full", self.refused(same_names))
+        self.refused(same_names, deadline=time.monotonic() + 30, only={"work.test/INBOX"})
+        offline.rename(self.a.parent)
+        self.assertEqual(self.build().folders_indexed, 0)
+
+    def test_moved_profile_is_refused_like_any_other_directory_until_a_full_rebuild(self):
+        self.build()
         moved = self.root / "elsewhere" / "aaaa.default"
         moved.parent.mkdir()
         self.a.rename(moved)
-        stats = self.build(moved)
-        self.assertEqual((stats.messages_removed, self.subjects()), (0, ["Work inbox", "Work note"]))
-        self.assertEqual(self.column("id"), ids)
-        self.assertEqual(self.build(moved).folders_indexed, 0)  # and it is that profile's index from now on
-        self.refused(self.b)
-        # Moved again, and not every indexed folder came along: that could be another profile.
-        again = self.root / "third" / "aaaa.default"
-        again.parent.mkdir()
-        moved.rename(again)
-        (again / "Mail/Local Folders/Notes").unlink()
-        self.assertIn("tbmail reindex --full", self.refused(again))
-        stats = self.build(again, full=True)
-        self.assertEqual((stats.messages_removed, self.subjects()), (1, ["Work inbox"]))
-        self.assertEqual(self.build(again).folders_indexed, 0)
+        message = self.refused(moved)
+        self.assertIn("is not on disk now", message)
+        self.assertIn(f"To rebuild the index from {moved}, run `tbmail reindex --full`", message)
+        stats = self.build(moved, full=True)
+        self.assertEqual((stats.messages_added, self.subjects(), self.origin()), (2, ["Work inbox", "Work note"], str(moved)))
+        self.assertEqual(self.build(moved).folders_indexed, 0)
+
+    def test_the_same_directory_spelled_differently_is_the_same_profile(self):
+        self.build()
+        conn = index.connect(self.db)
+        rows = conn.execute("SELECT * FROM folders").fetchall()
+        folders = index.discover_folders(self.a)
+        spelled = Path(str(self.a).replace("aaaa.default", "AAAA.Default"))  # a file system that ignores case
+        try:
+            self.assertEqual(index.other_profile(conn, rows, spelled, folders), self.a)  # not there: compared by path
+            with patch.object(index.os.path, "samefile", return_value=True) as same:
+                self.assertIsNone(index.other_profile(conn, rows, spelled, folders))
+            same.assert_called_once_with(str(self.a), spelled)
+        finally:
+            conn.close()
 
     @unittest.skipIf(sys.platform == "win32", "Symbolic links need a privilege on Windows")
     def test_profile_reached_through_a_link_is_the_same_profile(self):

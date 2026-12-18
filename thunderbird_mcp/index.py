@@ -717,16 +717,29 @@ def built_from(conn: sqlite3.Connection) -> str | None:
     return row[0] if row else None
 
 
+def _same_place(first, second) -> bool:
+    """Whether two paths are one file or directory: by identity where both exist, else as resolved paths.
+
+    Identity also holds across a link and across letter case on a file system
+    that ignores it, where a resolved path keeps the spelling it was given.
+    """
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return os.path.realpath(first) == os.path.realpath(second)
+
+
 def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path, folders: Iterable[Folder]) -> Path | None:
     """The profile an index belongs to when that is not ``profile``; None when ``profile`` may refresh it.
 
     ``rows`` are the index's folder records and ``folders`` those now on disk.
     Folders are known by name, so a refresh from another profile would replace
     or drop the indexed mail without a word. The index records the profile it
-    was built from, and that record decides: where mail is kept says nothing,
-    since two profiles can share an account directory and one profile can move
-    its own. A profile that was moved or renamed carries on: nothing is at the
-    recorded place any more, and every indexed folder is found in ``profile``.
+    was built from, and only that record decides: where mail is kept says
+    nothing, since two profiles can share an account directory and one profile
+    can move its own, and folder names say nothing either, since any two
+    profiles have an Inbox. A profile that was moved is therefore another
+    directory like any other; a full rebuild takes it over.
 
     An index from before the record is judged once by its folder paths: it is
     ``profile``'s when one of them lies in the profile's own ImapMail or Mail,
@@ -735,15 +748,10 @@ def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path, folde
     rows = list(rows)
     if not rows:
         return None  # Nothing indexed: nothing to protect.
-    current = os.path.realpath(profile)
-    names = {folder.name for folder in folders}
-
-    def moved(origin: str) -> bool:
-        return not os.path.isdir(origin) and all(row["folder"] in names for row in rows)
-
     recorded = built_from(conn)
     if recorded is not None:
-        return None if os.path.realpath(recorded) == current or moved(recorded) else Path(recorded)
+        return None if _same_place(recorded, profile) else Path(recorded)
+    current = os.path.realpath(profile)
     paths = [os.path.realpath(row["path"]) for row in rows if row["path"]]
     own = tuple(os.path.join(current, store) + os.sep for store in ("ImapMail", "Mail"))
     if any(path.startswith(own) for path in paths):
@@ -752,14 +760,14 @@ def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path, folde
         origin = next((str(parent.parent) for parent in Path(path).parents if parent.name in ("ImapMail", "Mail")), None)
         # A folder with prefs.js is a profile; one that is not there may be a profile off disk.
         if origin and origin != current and (os.path.isfile(os.path.join(origin, "prefs.js"))
-                                             or not os.path.isdir(origin) and not moved(origin)):
+                                             or not os.path.isdir(origin)):
             return Path(origin)
     return None
 
 
 def profile_changed(origin: Path, profile: Path) -> ProfileChanged:
     """The refusal to refresh an index of ``origin`` from ``profile``, with both ways out."""
-    gone = "" if origin.is_dir() else ", which is not on disk now (not mounted, or moved with folders changed)"
+    gone = "" if origin.is_dir() else ", which is not on disk now (not mounted, or moved)"
     return ProfileChanged(
         f"This index was built from the Thunderbird profile {origin}{gone}, but the profile in use is now "
         f"{profile}. Refreshing would replace the indexed mail. To keep the first, set "
@@ -1101,7 +1109,8 @@ def reindex(
         if origin is not None:
             raise profile_changed(origin, profile)
         # A profile without any mail folder is never recorded as the owner of indexed mail.
-        if (folders or not seen) and built_from(conn) != os.path.realpath(profile):
+        owner = built_from(conn)
+        if (folders or not seen) and (owner is None or not _same_place(owner, profile)):
             conn.execute("INSERT OR REPLACE INTO index_origin(key, value) VALUES ('profile', ?)",
                          (os.path.realpath(profile),))
             conn.commit()

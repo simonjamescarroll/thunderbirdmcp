@@ -5,9 +5,11 @@ import datetime as dt
 import mailbox
 import os
 import shutil
+import sys
 import sqlite3
 import threading
 import time
+import unittest
 from email.utils import format_datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -823,14 +825,14 @@ class FreshnessTests(MailFixture):
         self.assertEqual(result["count"], 1)
         self.assertTrue(result["freshness"]["current"])
 
-    def test_search_after_the_profile_moved_parses_once_and_leaves_attachments_to_a_full_refresh(self):
+    @unittest.skipIf(sys.platform == "win32", "Symbolic links need a privilege on Windows")
+    def test_search_of_the_profile_by_another_path_parses_once_and_leaves_attachments_to_a_full_refresh(self):
         report = mail("report", subject="Report", body="See the attached report")
         report.add_attachment("Zephyrlattice findings", subtype="plain", filename="findings.txt")
         self.append(report)
-        moved = self.root / "moved-profile"
-        shutil.copytree(self.profile, moved)
-        shutil.rmtree(self.profile)
-        self.profile = moved
+        # The same profile reached through a link: its folders have other paths than the indexed ones.
+        moved = self.root / "linked-profile"
+        moved.symlink_to(self.profile, target_is_directory=True)
         with patch.dict(os.environ, {"TB_PROFILE": str(moved)}):
             with patch.object(index, "_iter_messages", wraps=index._iter_messages) as parsed:
                 first = self.search()
