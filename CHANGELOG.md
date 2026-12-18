@@ -33,6 +33,9 @@
   only while both describe the same file. README and FAQ have a new section on
   counts that do not match.
 
+- **`index.bodies_truncated` in `tbmail status` / `mail_status`:** how many
+  messages have a body longer than the 50,000 characters that are indexed.
+
 ### Changed
 
 - **`tbmail reindex` and `tbmail folders` print a summary, not JSON.** As with

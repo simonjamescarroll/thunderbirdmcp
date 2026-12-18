@@ -654,7 +654,11 @@ last saved its counts, nor when it changed since it was indexed.
 
 Two other things make a list shorter than a folder: a search with words returns
 one result per conversation, and copies with the same Message-ID are one result
-(both are counted in the output, see above).
+(both are counted in the output, see above). A message of any size is indexed,
+but only the first 50,000 characters of its body are searchable (the message
+reports `body_truncated`, and `tbmail status` counts such messages in
+`index.bodies_truncated`); attachments have their own limits, listed above and
+counted by status in `attachments.extraction_statuses`.
 
 Upgrading to v0.3 rebuilds the derived FTS index once and reparses existing
 folders to extract attachment text. Run `tbmail reindex --embeddings` after

@@ -217,6 +217,10 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
             result["search"] = {"keyword": True, "stored_embeddings": vectors,
                                 "semantic_index_available": bool(vectors)}
             columns = {row[1] for row in conn.execute("PRAGMA table_info(emails)")}
+            if "body_truncated" in columns:
+                # Indexed whole apart from body text past index.MAX_BODY_CHARS, which search cannot find.
+                result["index"]["bodies_truncated"] = conn.execute(
+                    "SELECT count(*) FROM emails WHERE body_truncated=1").fetchone()[0]
             if "attachments_indexed" in columns:
                 extracted = conn.execute(
                     "SELECT sum(attachment_count) AS attachments, "

@@ -6,7 +6,7 @@ import time
 from unittest.mock import patch
 
 from thunderbird_mcp import cli, freshness, index, profile, server, status
-from test_state import StateFixture
+from test_state import StateFixture, stored
 
 
 class ThunderbirdCountTests(StateFixture):
@@ -129,3 +129,8 @@ class ThunderbirdCountTests(StateFixture):
                 {"folder": self.INBOX, "indexed": 2, "thunderbird": 1, "cause": "awaiting_compaction"}]})
         self.assertIn("1 folder(s) hold a different number of messages than Thunderbird lists; "
                       "tbmail folders explains each.", report["warnings"])
+
+    def test_status_counts_messages_whose_body_was_cut(self):
+        self.store("Mail/Local Folders/Long", stored("long", 0, body="word " * 12_000))
+        self.refresh()
+        self.assertEqual(server.mail_status()["index"]["bodies_truncated"], 1)
