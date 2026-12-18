@@ -300,6 +300,74 @@ class ProvenanceTests(unittest.TestCase):
             found = server.search_email("later", semantic=False)
         self.assertEqual((found["count"], found["freshness"]["current"], self.origin()), (1, True, str(self.a)))
 
+    def incomplete(self):
+        return index.build_incomplete(self.db)
+
+    def test_refresh_that_another_profiles_rebuild_overtook_stops_without_writing(self):
+        self.build()
+        for number, options in enumerate(({}, {"deadline": time.monotonic() + 30})):
+            with self.subTest(options=options):
+                mbox(self.a / "Mail/Local Folders/Notes", f"More work {number}")  # a folder for this refresh to parse
+                overtaken = []
+
+                def rebuild_meanwhile(line):
+                    # This run has passed its check and holds no lock yet: another process rebuilds for B.
+                    if not overtaken:
+                        overtaken.append(self.build(self.b, full=True))
+                with self.assertRaisesRegex(index.ProfileChanged, f"built from the Thunderbird profile {self.b}"):
+                    self.build(self.a, progress=rebuild_meanwhile, **options)
+                self.assertEqual((self.subjects(), self.origin(), self.incomplete()), (["Home inbox"], str(self.b), False))
+                self.build(self.a, full=True)  # back, for the next round
+
+    def test_two_runs_cannot_both_decide_who_owns_a_new_index(self):
+        self.db.unlink(missing_ok=True)
+        index.connect(self.db).close()
+        real, second = index.other_profile, []
+
+        def decide(*arguments):
+            if not second:
+                # While this run decides, a run for another profile starts. It cannot get in.
+                second.append(None)
+                with self.assertRaises(sqlite3.OperationalError) as busy:
+                    self.build(self.b, deadline=time.monotonic() + 0.3)
+                second.append(index.is_busy(busy.exception))
+            return real(*arguments)
+        with patch.object(index, "other_profile", side_effect=decide):
+            self.build(self.a)
+        self.assertEqual((second, self.subjects(), self.origin()), ([None, True], ["Work inbox", "Work note"], str(self.a)))
+        self.refused(self.b)
+
+    def test_interrupted_rebuild_for_another_profile_leaves_that_profiles_index(self):
+        self.build()
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                if legacy:
+                    self.forget_origin()
+                # It fails on the first folder it reads: nothing of B is indexed yet.
+                with patch.object(index, "_iter_messages", side_effect=OSError("disk trouble")), self.assertRaises(OSError):
+                    self.build(self.b, full=True)
+                # Never B's name over A's mail: the old mail went in the transaction that recorded B.
+                self.assertEqual((self.subjects(), self.origin(), self.incomplete()), ([], str(self.b), True))
+                self.refused(self.a)
+                stats = self.build(self.b)  # a plain refresh carries on
+                self.assertEqual((stats.messages_added, self.subjects(), self.incomplete()), (1, ["Home inbox"], False))
+                self.build(self.a, full=True)
+
+    def test_rebuild_from_a_profile_without_mail_leaves_an_index_that_is_nobodys(self):
+        self.build()
+        empty = self.root / "empty.default"
+        empty.mkdir()
+        stats = self.build(empty, full=True)
+        self.assertEqual((stats.messages_removed, self.subjects(), self.origin()), (2, [], None))
+        # The next profile with mail takes it, at a plain refresh.
+        self.assertEqual((self.build(self.a).messages_added, self.origin()), (2, str(self.a)))
+
+    def test_full_rebuild_of_the_same_profile_keeps_message_ids(self):
+        self.build()
+        ids = self.column("id")
+        stats = self.build(full=True)
+        self.assertEqual((stats.messages_removed, self.column("id"), self.origin()), (0, ids, str(self.a)))
+
     def origin(self):
         conn = sqlite3.connect(self.db)
         try:

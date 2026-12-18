@@ -924,8 +924,9 @@ class FreshnessTests(MailFixture):
             return real_anchor(*args)
 
         def traced(sql):
-            # Called as the statement starts, before SQLite waits for the lock.
-            if sql.startswith("BEGIN IMMEDIATE"):
+            # Called as the statement starts, before SQLite waits for the lock. The run's
+            # first transaction, which settles whose index this is, is over by then.
+            if sql.startswith("BEGIN IMMEDIATE") and locked:
                 waits.append(sql)
                 waiting.set()
 
@@ -952,7 +953,7 @@ class FreshnessTests(MailFixture):
             waiting.set()
             releaser.join()
             writer.close()
-        self.assertEqual(waits, ["BEGIN IMMEDIATE"])
+        self.assertEqual(waits, ["BEGIN IMMEDIATE"] * 2)  # the folder's, which waited, and the housekeeping after it
         parsed.assert_not_called()  # Its row did not change; the wait still spent the budget.
         self.assertEqual((stats.unrefreshed, stats.too_large, stats.folders_indexed),
                          (["imap.example.test-1/INBOX"], ["imap.example.test-1/INBOX"], 0))

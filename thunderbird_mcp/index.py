@@ -758,11 +758,12 @@ def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path,
     refresh reads what was indexed, whichever profile wrote the index.
     """
     rows = list(rows)
-    if not rows:
-        return None  # Nothing indexed: nothing to protect.
     recorded = built_from(conn)
     if recorded is not None:
+        # Also while it holds nothing yet: a rebuild for that profile may be under way.
         return None if _same_place(recorded, profile) else profile_changed(Path(recorded), profile)
+    if not rows:
+        return None  # Nothing indexed and nobody's: nothing to protect.
     found = {_identity(folder.path) for folder in folders} - {None}
     stores, accounts = mail_directories(profile)
     directories = [os.path.realpath(directory) for directory in (*stores, *accounts)]
@@ -1116,6 +1117,10 @@ def reindex(
     conn = connect(db_path, deadline=deadline)
     try:
         _wait_at_most(conn, deadline)
+        # Whose index this is, is decided and recorded under the write lock, in one
+        # transaction: two runs for different profiles cannot both pass, and the record
+        # never names a profile whose mail is not what the index holds.
+        conn.execute("BEGIN IMMEDIATE")
         maildir.ensure_schema(conn)
         ensure_audit_schema(conn)
         ensure_origin_schema(conn)
@@ -1123,21 +1128,43 @@ def reindex(
             conn.execute(_STATE_INDEX)  # An index migrated by a search has none yet.
         if fresh:
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
-        conn.commit()
         seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
         if no_mail and not seen:
             raise no_mail
         # The index belongs to one profile. Only a full rebuild hands it to another;
         # every other run stops before it reads or writes anything.
-        refusal = None if full else other_profile(conn, seen.values(), profile, folders)
+        refusal = other_profile(conn, seen.values(), profile, folders)
         if refusal is not None:
-            raise refusal
-        # A profile without any mail folder is never recorded as the owner of indexed mail.
+            if not full:
+                raise refusal
+            # The rebuild that was asked for: the other profile's mail goes in the
+            # transaction that records the new owner, before anything is indexed.
+            # Interrupted after it, the index is this profile's, incomplete, and a
+            # plain refresh carries on. Vectors of the removed mail are ignored by
+            # search and pruned by the next embedding run.
+            stats.folders_removed = len(seen)
+            stats.messages_removed = conn.execute("DELETE FROM emails").rowcount
+            for table in ("folders", "folder_audit", "maildir_entries", "maildir_folders"):
+                conn.execute(f"DELETE FROM {table}")
+            conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
+            seen = {}
+        # A profile without any mail folder is never recorded as an owner: after a
+        # rebuild from one, the emptied index is nobody's and the next profile with mail takes it.
         owner = built_from(conn)
-        if (folders or not seen) and (owner is None or not _same_place(owner, profile)):
-            conn.execute("INSERT OR REPLACE INTO index_origin(key, value) VALUES ('profile', ?)",
-                         (os.path.realpath(profile),))
-            conn.commit()
+        if not folders and refusal is not None:
+            owner = None
+            conn.execute("DELETE FROM index_origin WHERE key='profile'")
+        elif folders and (owner is None or not _same_place(owner, profile)):
+            owner = os.path.realpath(profile)
+            conn.execute("INSERT OR REPLACE INTO index_origin(key, value) VALUES ('profile', ?)", (owner,))
+        conn.commit()
+
+        def still_ours() -> None:
+            """Inside a write transaction: stop if the index was handed to another profile meanwhile."""
+            now = built_from(conn)
+            if now != owner:
+                conn.rollback()
+                raise profile_changed(Path(now) if now else None, profile)
         # Discovery skips a folder Thunderbird has emptied to a zero-length file.
         # While it is still indexed it is a valid choice: nothing is parsed and
         # the cleanup below drops its rows.
@@ -1235,6 +1262,7 @@ def reindex(
                 stats.index_busy = True
                 stats.unrefreshed.append(folder.name)
                 continue
+            still_ours()
             # Another process may have refreshed this folder since ``seen`` was
             # read; every decision and write below must use its current row.
             current = conn.execute("SELECT * FROM folders WHERE folder=?", (folder.name,)).fetchone()
@@ -1470,6 +1498,8 @@ def reindex(
             # time: an unmounted store would lose its rows and, later, its IDs.
             # Rows can also outlive their folder record: an index upgraded from
             # an older schema may hold messages of folders it no longer lists.
+            conn.execute("BEGIN IMMEDIATE")
+            still_ours()
             live = {f.name for f in folders}
             stale = [] if deadline is not None else sorted(
                 {*seen, *(row[0] for row in conn.execute("SELECT DISTINCT folder FROM emails"))} - live)
@@ -1483,7 +1513,7 @@ def reindex(
                 conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
                 conn.execute("DELETE FROM folder_audit WHERE folder = ?", (name,))
             stats.folders_kept = len(kept)
-            stats.folders_removed = len(stale) - len(kept)
+            stats.folders_removed += len(stale) - len(kept)
             maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
             for row in conn.execute("SELECT folder FROM maildir_folders").fetchall() if deadline is None else ():
                 if row[0] not in maildir_names and row[0] not in kept:
