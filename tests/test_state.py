@@ -465,8 +465,8 @@ class StateRefreshTests(StateFixture):
         self.assertNotIn("state_refreshed", result["freshness"])
         args = cli.parser().parse_args(["search", "--unread", "--keyword"])
         with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0"}):
-            self.assertIn("read/starred state not current in 1 folder(s) (disabled): Local Folders/Saved",
-                          cli.render(cli.dispatch(args), args))
+            self.assertIn("read/starred state not current in 1 folder(s) (refreshing before a search is off; "
+                          "run `tbmail reindex`): Local Folders/Saved", cli.render(cli.dispatch(args), args))
         self.assertEqual(self.find(unread=True, deduplicate_threads=False)["count"], 1)  # With time, it catches up.
         self.assertEqual(self.state()["<unread@example.test>"], (0, 0))
 

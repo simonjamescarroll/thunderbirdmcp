@@ -47,6 +47,13 @@
   account pointed to the MCP tool call `search_live_email(unread=True)` only;
   the notice now also gives the terminal command, `tbmail search --live
   --unread`.
+- `tbmail search` says in plain words why a changed folder was not refreshed
+  and what to do, instead of a reason code: `needs_background_refresh` reads
+  "too large to refresh during a search; run `tbmail reindex`". An index built
+  by 0.6.0 reports that for every new message in a mailbox file over about
+  6 MB until `tbmail reindex` has run once or the MCP server has started, and
+  any index does after such a folder is compacted. The codes in `freshness`
+  (JSON and MCP) are unchanged.
 
 ### Changed
 
