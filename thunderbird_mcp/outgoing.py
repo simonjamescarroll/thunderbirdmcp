@@ -281,7 +281,21 @@ def list_accounts() -> dict:
         except ValueError as exc:
             accounts.append({"account_id": account, "default": account == _default_account(prefs),
                              "configured": False, "error": str(exc)})
-    return {"accounts": accounts, "default_account": _default_account(prefs)}
+    result = {"accounts": accounts, "default_account": _default_account(prefs)}
+    # Without a profile, or with one that has no accounts, only TB_* settings
+    # can supply an account. With neither there is nothing to list: say why.
+    try:
+        profile = find_profile()
+    except FileNotFoundError as exc:
+        problem = str(exc)
+    else:
+        result["profile"] = str(profile)
+        problem = None if _account_ids(prefs) else (
+            f"No mail accounts are configured in the Thunderbird profile {profile}. If Thunderbird uses "
+            "another profile, set TB_PROFILE to that profile folder.")
+    if problem:
+        result["warning" if any(item.get("imap_host") for item in accounts) else "error"] = problem
+    return result
 
 
 def infer_account(folder: str) -> str | None:

@@ -618,6 +618,8 @@ class IndexStats:
     # Folders no longer on disk, and their messages, dropped by a run without a deadline.
     folders_removed: int = 0
     messages_removed: int = 0
+    # The Thunderbird profile that was read.
+    profile: Path | None = None
 
 
 class _DeadlineReached(Exception):
@@ -918,13 +920,22 @@ def reindex(
     if only is not None:
         selected = [f for f in selected if f.name in only]
     unknown = ValueError(f"Unknown folder: {wanted}. Use a name from `tbmail folders` or the folder's file path.")
-    stats = IndexStats()
+    stats = IndexStats(profile=profile)
 
     # Folders commit one at a time, so an interrupted first build leaves a
     # usable but partial index. Mark it until a run finishes every folder.
     fresh = not Path(db_path or default_db_path()).expanduser().is_file()
     if scoped and not selected and fresh:
         raise unknown
+    # A profile without mail is the wrong profile or one Thunderbird has not
+    # filled yet. Building an empty index from it would look like success. An
+    # index that has folders still goes on, so that mail deleted since leaves it.
+    no_mail = FileNotFoundError(
+        f"No mail folders were found in the Thunderbird profile {profile}. Local search reads mail that "
+        "Thunderbird has downloaded there. If Thunderbird uses another profile, set TB_PROFILE to that "
+        "profile folder; `tbmail status` shows the one in use.") if not folders and deadline is None else None
+    if no_mail and fresh:
+        raise no_mail
     # A search-time refresh must not wait out another writer's migration lock.
     conn = connect(db_path, deadline=deadline)
     try:
@@ -936,6 +947,8 @@ def reindex(
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
         conn.commit()
         seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
+        if no_mail and not seen:
+            raise no_mail
         # Discovery skips a folder Thunderbird has emptied to a zero-length file.
         # While it is still indexed it is a valid choice: nothing is parsed and
         # the cleanup below drops its rows.
@@ -1333,7 +1346,11 @@ def build_incomplete(db_path: Path | None = None) -> bool:
 def cli() -> None:
     """`thunderbird-mcp-index` entry point: build the index from the terminal."""
     full = "--full" in sys.argv
-    stats = reindex(full=full, progress=lambda s: print(s, file=sys.stderr))
+    try:
+        stats = reindex(full=full, progress=lambda s: print(s, file=sys.stderr))
+    except FileNotFoundError as error:
+        # No profile, or one without mail: the message says what to do, a traceback would bury it.
+        raise SystemExit(f"Error: {error}") from None
     print(
         f"done: {stats.messages_added} messages from {stats.folders_indexed} folders"
         f" ({stats.folders_skipped} unchanged) in {stats.seconds}s"

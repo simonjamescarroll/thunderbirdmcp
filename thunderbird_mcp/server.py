@@ -104,6 +104,12 @@ def list_accounts() -> dict:
     imap_list_folders, or draft_email to select it explicitly.
     """
     result = _outgoing.list_accounts()
+    if _policy.current().principal is not None:
+        # Remote principals never receive filesystem paths.
+        result.pop("profile", None)
+        for key in ("error", "warning"):
+            if key in result:
+                result[key] = "Thunderbird's profile or its mail accounts were not found on the server."
     allowed = _policy.current().accounts
     if allowed is not None:
         result = {**result, "accounts": [item for item in result.get("accounts", []) if item.get("account_id") in allowed]}
@@ -427,6 +433,9 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
               "folders_unchanged": stats.folders_skipped,
               "messages_added": stats.messages_added, "seconds": stats.seconds,
               "folders_deferred": getattr(stats, "folders_deferred", 0)}
+    # Which profile was read; remote principals never receive filesystem paths.
+    if _policy.current().principal is None and getattr(stats, "profile", None):
+        result["profile"] = str(stats.profile)
     if getattr(stats, "state_refreshed", 0):
         result["folders_state_refreshed"] = stats.state_refreshed
     if getattr(stats, "folders_removed", 0):

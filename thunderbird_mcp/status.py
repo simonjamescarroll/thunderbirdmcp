@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 
 from . import index
-from .profile import discover_folders, find_profile
+from .profile import discover_folders, locate_profile
 
 
 def _iso(timestamp: int | float | None) -> str | None:
@@ -27,9 +27,16 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
 
     folders = None
     try:
-        profile = find_profile()
-        folders = discover_folders(profile)
-        result["profile"] = {"path": str(profile), "local_folders": len(folders)}
+        choice = locate_profile()
+        folders = discover_folders(choice.path)
+        result["profile"] = {"path": str(choice.path), "source": choice.source, "local_folders": len(folders)}
+        if choice.others:
+            result["profile"]["also_found"] = [str(other) for other in choice.others]
+        if choice.note():
+            result["warnings"].append(choice.note())
+        if not folders:
+            result["warnings"].append("This Thunderbird profile has no downloaded mail folders. If Thunderbird "
+                                      "uses another profile, set TB_PROFILE to that profile folder.")
     except (OSError, ValueError) as exc:
         result["profile"] = {"error": str(exc)}
         result["warnings"].append("Thunderbird's local mail store is unavailable.")
