@@ -609,6 +609,26 @@ on that server; it has no environment override, and the mail password is never
 reused for it.
 No passwords or OAuth tokens are placed in MCP client configurations.
 
+On Linux, passwords Thunderbird has already saved can be copied into the keyring
+once instead of typed:
+
+```bash
+tbmail password-import --from-thunderbird --dry-run   # report only
+tbmail password-import --from-thunderbird             # every account and CalDAV calendar
+tbmail password-import --from-thunderbird --account account1 --protocol imap
+```
+
+It stores each password under exactly the key `password-set` would use, so
+nothing else changes, and reports each account/protocol or calendar as
+imported, skipped (already in the keyring; `--force` overwrites) or not found.
+A login matches only on scheme, host and the account's exact username. It
+copies passwords only: OAuth tokens are never imported. It refuses a profile
+with a primary password (use `password-set`), needs the system NSS library
+(`libnss3`), and reads a private temporary copy of `logins.json`, `key4.db` and
+`cert9.db` that is deleted afterwards, so a running Thunderbird is not touched.
+It is a terminal command only, never an MCP tool. It is untested on macOS and
+Windows and refuses to run there.
+
 Environment overrides:
 
 | Variable | Meaning |

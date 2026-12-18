@@ -28,8 +28,9 @@ linked sources. Corrections are welcome; see [how to report an error](#how-this-
   setup:** the add-on projects (TKasperczyk, vitalio-sh, U-C4N) act through
   Thunderbird's signed-in accounts. localai-org/thunderbird-mcp reuses
   Thunderbird's saved passwords and Gmail OAuth grants without an add-on.
-  This project needs its own credentials for anything live: keyring passwords,
-  or OAuth tokens from an application you register.
+  This project needs its own credentials for anything live: keyring passwords
+  (on Linux, copyable once from Thunderbird's saved passwords), or OAuth tokens
+  from an application you register.
 - **You want a terminal CLI as well as MCP:** vitalio-sh/thunderbird-cli
   (44 CLI commands, 12 MCP tools) or this project (`tbmail`).
 - **You cannot or will not install a Thunderbird add-on, or want to search with
@@ -90,7 +91,7 @@ and documentation. A capability in the source is not proof that it works; see
 | --- | --- | --- | --- | --- | --- |
 | Needs a Thunderbird add-on | No. An optional add-on bridge is experimental and unreleased. Changing contacts, filters, tasks and settings uses the optional U-C4N companion, which needs U-C4N's add-on ([native integration](native-integration.md)) | Yes; Experiment API, Thunderbird 128 to 200.* ([manifest][tk-manifest]) | Yes; Thunderbird 128+ ([manifest][vc-manifest]) | Yes; unsigned, Thunderbird 128+ ([manifest][uc-manifest]) | No ([README][la-noaddon]) |
 | Works with Thunderbird closed | Yes for local search and reads; live actions need network and credentials ([README][ours-readme]) | No; the bridge needs the running add-on ([bridge][tk-closed]) | No ([setup][vc-closed]) | No; calls fail with NOT_CONNECTED ([daemon][uc-closed]) | Yes; reads of IMAP-account messages go to the IMAP server ([README][la-noaddon], [handlers][la-get]) |
-| Separate credentials for live access | Yes: keyring passwords per account, or OAuth tokens from your own registered app; Thunderbird's saved logins are not reused ([oauth][ours-oauth]) | No; uses Thunderbird's accounts ([README][tk-accounts]) | No; "all IMAP/SMTP stays in Thunderbird" ([README][vc-creds]) | No ([README][uc-creds]) | No for passwords: decrypts Thunderbird's saved logins; Gmail is the only OAuth provider; a master password blocks this ([README][la-creds], [limits][la-limits]) |
+| Separate credentials for live access | Yes: keyring passwords per account, or OAuth tokens from your own registered app; on Linux, saved passwords (not OAuth tokens) can be copied into the keyring once with `tbmail password-import`; never read at run time ([oauth][ours-oauth]) | No; uses Thunderbird's accounts ([README][tk-accounts]) | No; "all IMAP/SMTP stays in Thunderbird" ([README][vc-creds]) | No ([README][uc-creds]) | No for passwords: decrypts Thunderbird's saved logins; Gmail is the only OAuth provider; a master password blocks this ([README][la-creds], [limits][la-limits]) |
 | Keyword search | SQLite FTS5 over its own index of downloaded mbox/Maildir mail; IMAP SEARCH in one folder per call ([search][ours-search], [live][ours-live]) | Scan of Thunderbird's message headers and preview, 20 s budget; optional body search via Gloda ([api.js][tk-search]) | `messages.query`; full text via Thunderbird's Gloda index ([background.js][vc-search]) | `messages.query` and Gloda, 200 per page ([mail.py][uc-search]) | SQL `LIKE` over Thunderbird's Gloda database (body, subject, people), newest first ([gloda.go][la-search]) |
 | Semantic search | Yes; local multilingual embeddings, built by a separate command ([search][ours-search]) | No (none in source) | No (none in source) | No (none in source) | No (none in source) |
 | Search inside attachment text (PDF/Office) | Yes: PDF, DOCX, XLSX, PPTX, text, HTML, XML, with size limits ([attachments][ours-attach]) | No; filename and content type only ([api.js][tk-attach]) | No; attachments listed or downloaded only ([background.js][vc-attach]) | No; "not PDF contents" ([attachments.py][uc-attach]) | No; PDF is "not converted to text" ([tools.md][la-attach]) |
@@ -189,7 +190,8 @@ Yes, two of those reviewed: this project and
 [localai-org/thunderbird-mcp](https://github.com/localai-org/thunderbird-mcp).
 Both read Thunderbird's profile files directly. localai-org reuses Thunderbird's
 saved passwords (and Gmail OAuth grants) for IMAP/SMTP; this project needs its own
-credentials for live access. TKasperczyk, vitalio-sh, U-C4N and bb1 all need
+credentials for live access, though on Linux it can copy Thunderbird's saved
+passwords into the keyring once. TKasperczyk, vitalio-sh, U-C4N and bb1 all need
 an add-on.
 
 **Which Thunderbird MCP works with Thunderbird closed?**

@@ -4,6 +4,16 @@
 
 ### Added
 
+- **`tbmail password-import --from-thunderbird`.** A one-time, opt-in copy of
+  the IMAP, SMTP and CalDAV passwords Thunderbird saved into the system keyring,
+  under the keys `password-set` uses. Narrow with `--account`, `--protocol`
+  and `--calendar`; `--dry-run` stores nothing and `--force` overwrites an
+  existing keyring entry. Logins match on scheme, host and exact username only.
+  Passwords only: OAuth tokens are never imported. It refuses a profile with a
+  primary password, decrypts with the system NSS library (`libnss3`) from a
+  private temporary copy of the key database, and never prints a password.
+  Terminal only, not an MCP tool; Linux only for now.
+
 - **Exact phrases, subject terms and match modes in local search.**
   `"a quoted phrase"` must occur word for word and `subject:word` /
   `subject:"a phrase"` must match in the subject (the operator can be repeated;
