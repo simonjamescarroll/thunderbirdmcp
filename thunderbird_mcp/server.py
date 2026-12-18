@@ -317,10 +317,13 @@ def list_folders(account: str | None = None) -> dict:
     deleted (marked deleted in Thunderbird, in the file until it is compacted),
     unparseable or too_large; skipped_at locates the latter two.
     thunderbird is Thunderbird's own count of the folder, when it is current;
-    cause explains a difference from messages: awaiting_compaction (an IMAP
-    folder's file still holds mail deleted or moved in Thunderbird, which is
-    indexed until the user compacts the folder in Thunderbird and reindexes)
-    or not_downloaded (not in the file; live search can read it).
+    cause explains a difference from messages where the evidence settles it:
+    awaiting_compaction (an IMAP folder's file still holds mail deleted or
+    moved in Thunderbird, which is indexed until the user compacts the folder
+    in Thunderbird and reindexes) or not_downloaded (the file holds fewer than
+    Thunderbird lists; live search can read the rest). Without cause, only the
+    numbers are known. A folder none of whose messages could be indexed is
+    listed with messages 0.
     """
     if not _index.default_db_path().is_file():
         return {"error": "Index not built yet. Run reindex first.", "folders": []}
@@ -330,11 +333,14 @@ def list_folders(account: str | None = None) -> dict:
         if account:
             prefix = _outgoing.local_account(account)["account_prefix"]
             prefix = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            where, params = "WHERE e.folder LIKE ? ESCAPE '\\' ", [prefix + "%"]
+            where, params = "WHERE folder LIKE ? ESCAPE '\\' ", [prefix + "%"]
+        # Every indexed folder, also one none of whose messages could be indexed,
+        # and folders that only have messages (an index from an older version).
         rows = conn.execute(
-            "SELECT e.folder, count(*) AS messages, max(f.indexed_at) AS indexed_at "
-            "FROM emails e LEFT JOIN folders f ON e.folder=f.folder "
-            + where + "GROUP BY e.folder ORDER BY e.folder", params
+            "SELECT folder, sum(messages) AS messages, max(indexed_at) AS indexed_at FROM ("
+            "SELECT folder, 0 AS messages, indexed_at FROM folders "
+            "UNION ALL SELECT folder, count(*), NULL FROM emails GROUP BY folder) "
+            + where + "GROUP BY folder ORDER BY folder", params
         ).fetchall()
         audits = _status.folder_audits(conn)
         compared = _status.thunderbird_differences(conn, {r["folder"] for r in rows})

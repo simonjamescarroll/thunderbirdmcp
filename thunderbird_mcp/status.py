@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 import os
 import sqlite3
+import stat
 from pathlib import Path
 
 from . import index
@@ -60,8 +61,10 @@ def thunderbird_differences(conn, names=None) -> dict[str, dict]:
     DeleteStoreMessages removes it only from a store that cannot be
     compacted), so such a file can hold more messages than Thunderbird lists
     (``awaiting_compaction``); it holds fewer when some were never downloaded
-    (``not_downloaded``). Any account that does not mark deletions in its
-    files (all but Local Folders, POP3 and feeds) gets these causes.
+    (``not_downloaded``). A cause is given only where the evidence settles it:
+    for an mbox of an account known not to mark deletions in its files, and
+    ``not_downloaded`` only when the last full parse counted fewer messages in
+    the file than Thunderbird lists. Otherwise the two numbers stand alone.
 
     The counts are read from the profile the indexed files lie in, the
     directory above their ``ImapMail`` or ``Mail`` store, so they belong to
@@ -73,6 +76,7 @@ def thunderbird_differences(conn, names=None) -> dict[str, dict]:
         "SELECT folder, path, mtime, count" + (", keeps_state" if "keeps_state" in known else "")
         + " FROM folders WHERE path IS NOT NULL AND mtime IS NOT NULL") if names is None or row["folder"] in names]
     counts: dict[Path, tuple[dict, float | None]] = {}
+    audits = folder_audits(conn)
     result = {}
     for row in rows:
         path = Path(row["path"])
@@ -86,15 +90,25 @@ def thunderbird_differences(conn, names=None) -> dict[str, dict]:
         if ours is None or saved < row["mtime"]:
             continue
         try:
-            # A Maildir's indexed time is that of its newest message file, not the directory's.
-            if path.is_file() and path.stat().st_mtime != row["mtime"]:
-                continue
+            source = path.stat()
         except OSError:
+            continue  # The file is not there: nothing to compare the count with.
+        mbox = stat.S_ISREG(source.st_mode)
+        # A Maildir's indexed time is that of its newest message file, not the directory's.
+        if mbox and source.st_mtime != row["mtime"]:
             continue
         indexed = row["count"] or 0
         entry = {"indexed": indexed, "thunderbird": {**ours, "as_of": _iso(saved)}}
-        if indexed != ours["messages"] and "keeps_state" in known and not row["keeps_state"]:
-            entry["cause"] = "awaiting_compaction" if indexed > ours["messages"] else "not_downloaded"
+        # A cause is named only where the evidence settles it; otherwise the numbers stand alone.
+        # Not for a Maildir (nothing to compact, and its files were not checked again here),
+        # nor where the index does not know how the account keeps deletions (NULL after an upgrade).
+        if mbox and "keeps_state" in known and row["keeps_state"] == 0:
+            if indexed > ours["messages"]:
+                entry["cause"] = "awaiting_compaction"
+            # Fewer indexed than listed is mail not downloaded only if the file itself holds
+            # fewer: messages this index skipped (unparseable, deleted) are in the file.
+            elif row["folder"] in audits and audits[row["folder"]]["in_file"] < ours["messages"]:
+                entry["cause"] = "not_downloaded"
         result[row["folder"]] = entry
     return result
 

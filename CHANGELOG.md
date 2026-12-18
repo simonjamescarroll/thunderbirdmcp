@@ -33,7 +33,15 @@
   `diagnostics.uncompacted` (one line in `tbmail search`). Counts are compared
   only while both describe the same file. README and FAQ have a new section on
   counts that do not match.
-
+  A cause is named only where the evidence settles it: for an mbox folder of
+  an account known not to mark deletions in its files, more indexed than
+  listed is `awaiting_compaction`, and fewer is `not_downloaded` only when the
+  last full parse counted fewer messages in the file than Thunderbird lists,
+  so messages this index skipped itself (unparseable, too large) are never
+  called undownloaded. A Maildir folder, a folder of an index that does not
+  record the account kind yet, and a folder whose file is gone get no cause;
+  the two numbers then stand alone. `tbmail folders`/`list_folders` also list
+  a folder none of whose messages could be indexed, with what its file holds.
 - **`index.bodies_truncated` in `tbmail status` / `mail_status`:** how many
   messages have a body longer than the 50,000 characters that are indexed.
 

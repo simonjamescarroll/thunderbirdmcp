@@ -69,6 +69,86 @@ class ThunderbirdCountTests(StateFixture):
         # Counts only: what a cause means and what to do is in the tool descriptions and tbmail folders.
         self.assertEqual(set(found[self.INBOX]), {"indexed", "thunderbird", "cause"})
 
+    def unparseable(self, *ids):
+        """Make the email parser fail on the messages with these ids."""
+        real = index.parse_message
+
+        def parse(message, **options):
+            if message["message-id"] in {f"<{mid}@example.test>" for mid in ids}:
+                raise IndexError("string index out of range")
+            return real(message, **options)
+        return patch.object(index, "parse_message", side_effect=parse)
+
+    def test_a_shortfall_our_own_skips_explain_is_not_called_undownloaded(self):
+        # Both messages are in the file and Thunderbird lists both; one could not be parsed.
+        with self.unparseable("server-read"):
+            self.refresh()
+        self.cache({self.imap: {"totalMsgs": 2}, self.local: {"totalMsgs": 4}})
+        inbox = self.differences()[self.INBOX]
+        self.assertEqual((inbox["indexed"], inbox["thunderbird"]["messages"], "cause" in inbox), (1, 2, False))
+        shown = cli.render(server.list_folders(), cli.parser().parse_args(["folders"]))
+        self.assertIn(f"{self.INBOX}: 1 indexed of 2 in the file · Thunderbird lists 2\n  1 not indexed: ", shown)
+        self.assertNotIn("not downloaded", shown)
+        self.assertNotIn("--live", shown)
+        # Thunderbird lists more than the file holds: that part was not downloaded.
+        self.cache({self.imap: {"totalMsgs": 5}})
+        self.assertEqual(self.differences()[self.INBOX]["cause"], "not_downloaded")
+
+    def test_a_shortfall_is_only_numbers_where_the_file_was_not_counted(self):
+        self.refresh()
+        # As indexed by a version that kept no count of what a file holds.
+        conn = index.connect(self.db)
+        conn.execute("DELETE FROM folder_audit")
+        conn.commit()
+        conn.close()
+        self.cache({self.imap: {"totalMsgs": 9}})
+        inbox = self.differences()[self.INBOX]
+        self.assertEqual((inbox["indexed"], inbox["thunderbird"]["messages"], "cause" in inbox), (2, 9, False))
+        # More in the file than Thunderbird lists needs no count of ours to be explained.
+        self.cache({self.imap: {"totalMsgs": 1}})
+        self.assertEqual(self.differences()[self.INBOX]["cause"], "awaiting_compaction")
+        # A full parse counts the file: then fewer than listed is mail that was not downloaded.
+        self.refresh(full=True)
+        self.cache({self.imap: {"totalMsgs": 9}})
+        self.assertEqual(self.differences()[self.INBOX]["cause"], "not_downloaded")
+
+    def test_no_cause_without_knowing_how_the_account_keeps_deletions_or_for_a_maildir(self):
+        box = self.profile / "ImapMail/imap.example.test-1/Queue"  # an IMAP folder kept as a Maildir
+        (box / "tmp").mkdir(parents=True)
+        (box / "cur").mkdir()
+        for mid in ("one", "two"):
+            (box / "cur" / mid).write_bytes(stored(mid, 0).split(b"\n", 1)[1])
+        self.refresh()
+        self.cache({self.imap: {"totalMsgs": 1}, self.local: {"totalMsgs": 3}, box: {"totalMsgs": 1}})
+        found = self.differences()
+        self.assertEqual(found[self.INBOX]["cause"], "awaiting_compaction")
+        # A Maildir has nothing to compact, and its files were not looked at again for this.
+        queue = found["imap.example.test-1/Queue"]
+        self.assertEqual((queue["indexed"], queue["thunderbird"]["messages"], "cause" in queue), (2, 1, False))
+        # An index upgraded from before the account kind was recorded does not know: numbers only.
+        conn = index.connect(self.db)
+        conn.execute("UPDATE folders SET keeps_state=NULL")
+        conn.commit()
+        conn.close()
+        found = self.differences()
+        self.assertEqual({name: "cause" in entry for name, entry in found.items()},
+                         {self.INBOX: False, self.SAVED: False, "imap.example.test-1/Queue": False})
+        self.assertIsNone(status.uncompacted({self.INBOX}))
+        # A file that is gone is not compared at all.
+        self.imap.unlink()
+        self.assertNotIn(self.INBOX, self.differences())
+
+    def test_folder_whose_every_message_was_skipped_is_still_listed(self):
+        with self.unparseable("server-unread", "server-read"):
+            self.refresh()
+        listed = {row["folder"]: row for row in server.list_folders()["folders"]}
+        self.assertEqual((listed[self.INBOX]["messages"], listed[self.INBOX]["in_file"], listed[self.INBOX]["skipped"]),
+                         (0, 2, {"unparseable": 2}))
+        self.assertEqual(server.list_folders()["total_messages"], 4)
+        self.assertEqual(server.list_folders(account="account1")["folders"][0]["folder"], self.INBOX)
+        shown = cli.render(server.list_folders(), cli.parser().parse_args(["folders"]))
+        self.assertIn(f"{self.INBOX}: 0 indexed of 2 in the file\n  2 not indexed: ", shown)
+
     def test_counts_that_do_not_describe_the_indexed_file_are_not_compared(self):
         self.refresh()
         counts = {self.imap: {"totalMsgs": 1}, self.local: {"totalMsgs": 4}}
