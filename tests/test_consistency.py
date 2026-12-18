@@ -1,11 +1,13 @@
 """An index compared with Thunderbird's own folder counts, on synthetic profiles only."""
 
 import json
+import mailbox
 import os
 import time
 from unittest.mock import patch
 
 from thunderbird_mcp import cli, index, profile, server, status
+from test_index import mail
 from test_state import StateFixture, stored
 
 
@@ -121,6 +123,29 @@ class ThunderbirdCountTests(StateFixture):
             found = self.find("")["diagnostics"]["uncompacted"]
         self.assertEqual(found, {"count": 2, "folders": [
             {"folder": "imap.example.test-1/Archive", "indexed": 3, "thunderbird": 0}]})
+
+    def test_search_page_reports_folding_and_uncompacted_folders_like_search_email(self):
+        reply = {"In-Reply-To": "<start@example.test>", "References": "<start@example.test>"}
+        box = mailbox.mbox(self.profile / "ImapMail" / "imap.example.test-1" / "Threads")
+        for message in (mail("start", body="pangolin"), mail("reply", body="pangolin", **reply), mail("alone", body="pangolin")):
+            box.add(message)
+        box.close()
+        (self.profile / "ImapMail" / "imap.example.test-1" / "Threads.msf").touch()
+        self.refresh()
+        self.cache({self.profile / "ImapMail" / "imap.example.test-1" / "Threads": {"totalMsgs": 1}})
+        expected = {"count": 1, "folders": [{"folder": "imap.example.test-1/Threads", "indexed": 3, "thunderbird": 1}]}
+        first = server.search_page("pangolin", limit=1)
+        self.assertEqual((first["snapshot_results"], first["diagnostics"]["grouping"]["folded_messages"]), (2, 1))
+        second = server.search_page(cursor=first["next_cursor"], limit=1)
+        # The snapshot's diagnostics, on every page; each result says what it stands for.
+        for page in (first, second):
+            self.assertEqual(page["diagnostics"]["uncompacted"], expected)
+            self.assertEqual(page["diagnostics"]["grouping"]["by"], "conversation")
+        self.assertEqual(sorted(page["results"][0].get("more_in_conversation", 0) for page in (first, second)), [0, 1])
+        listing = server.search_page("", filters={"folder": "Threads"})
+        self.assertEqual((listing["count"], listing["diagnostics"]["grouping"]),
+                         (3, {"by": "message", "folded_messages": 0}))
+        self.assertEqual(listing["diagnostics"]["uncompacted"], expected)
 
     def test_folders_status_and_reindex_report_thunderbirds_count(self):
         self.cache({self.imap: {"totalMsgs": 1}, self.local: {"totalMsgs": 4}}, age=-3600)

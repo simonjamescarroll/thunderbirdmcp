@@ -743,7 +743,9 @@ def search_page(query: str = "", source: str = "local", limit: int = 20,
     """Search a stable one-hour snapshot; use next_cursor for continuation and inspect coverage.
 
     Local snapshots retain up to 5000 ranked results; query syntax, match and
-    deduplicate_threads work as in search_email. Live searches accept up to
+    deduplicate_threads work as in search_email, and so do more_in_conversation,
+    diagnostics.grouping and diagnostics.uncompacted, which describe the whole
+    snapshot on every page. Live searches accept up to
     ten explicit {account, folder} scopes and return partial failures. New mail
     does not shift pages; moved/deleted live messages appear in page_errors.
     coverage_complete is false when matches were left out of the snapshot, or
