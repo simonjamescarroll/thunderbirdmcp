@@ -130,7 +130,8 @@
   the per-user directory only when all of its files are there (as fastembed
   lists them in `files_metadata.json`), and otherwise from the temp directory
   when that holds them all; an empty, partial or unrelated entry does not
-  count. `tbmail status` shows
+  count, and in the per-user directory files without that listing are an
+  unfinished download. `tbmail status` shows
   `search.model_cache` and `search.model_cached`, and `thunderbird-mcp-setup`
   ends with the note that search by meaning needs `tbmail reindex
   --embeddings`, the size of that download (about 250 MB) and where it goes.

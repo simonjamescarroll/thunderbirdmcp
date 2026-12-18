@@ -239,7 +239,7 @@ class ModelCacheTests(unittest.TestCase):
         directory = cache / ("models--" + (repository or search.MODEL_REPOSITORY).replace("/", "--"))
         snapshot = directory / "snapshots" / "0123abcd"
         (snapshot / "onnx").mkdir(parents=True, exist_ok=True)
-        files = {"onnx/model.onnx": b"weights" * 10, "tokenizer.json": b"{}", "config.json": b"{}"}
+        files = {"onnx/model.onnx": b"weights" * 200_000, "tokenizer.json": b"{}", "config.json": b"{}"}
         for name, data in files.items():
             (snapshot / name).write_bytes(data if complete or name != "onnx/model.onnx" else data[:5])  # cut off
         if metadata:
@@ -279,10 +279,29 @@ class ModelCacheTests(unittest.TestCase):
         self.assertEqual(search.model_cache_dir(search.RERANK_REPOSITORY), self.persistent)
         self.model(self.earlier, search.RERANK_REPOSITORY)
         self.assertEqual(search.model_cache_dir(search.RERANK_REPOSITORY), self.earlier)
-        # A cache written before fastembed kept a listing counts when the weights and tokenizer are there.
-        shutil.rmtree(self.persistent, ignore_errors=True)
-        self.model(self.persistent, metadata=False)
-        self.assertEqual(search.model_cache_dir(), self.persistent)
+
+    def test_without_fastembeds_listing_only_an_older_cache_in_the_temp_directory_counts(self):
+        # The per-user directory is only ever written by a fastembed that lists what it downloaded:
+        # files without the listing there are a download that did not finish, whatever they look like.
+        whole = self.model(self.earlier)
+        cut = self.model(self.persistent, metadata=False)
+        (cut / "snapshots/0123abcd/onnx/model.onnx").write_bytes(b"x")
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.earlier, True))
+        shutil.rmtree(self.persistent)
+        self.model(self.persistent, metadata=False)  # even with every file at full size
+        self.assertEqual(search.model_cache_dir(), self.earlier)
+        # In the temp directory a cache from before the listing still counts, so that it is not downloaded again...
+        (whole / "files_metadata.json").unlink()
+        shutil.rmtree(self.persistent)
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.earlier, True))
+        # ...unless it shows the marks of an interrupted download: a blob still being written, or weights cut short.
+        (whole / "blobs").mkdir()
+        (whole / "blobs" / "0a7abaa9.incomplete").write_bytes(b"part")
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.persistent, False))
+        (whole / "blobs" / "0a7abaa9.incomplete").unlink()
+        self.assertEqual(search.model_cache_dir(), self.earlier)
+        (whole / "snapshots/0123abcd/onnx/model.onnx").write_bytes(b"x")
+        self.assertEqual((search.model_cache_dir(), search.models_cached()), (self.persistent, False))
 
     def test_repository_names_are_those_fastembed_stores_the_models_under(self):
         from fastembed import TextEmbedding

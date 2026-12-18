@@ -110,14 +110,21 @@ def _threads() -> int:
         return 2
 
 
-def _model_complete(cache: Path, repository: str) -> bool:
+# Without fastembed's listing, weights smaller than this are not a model: the smallest it offers is far larger.
+_LEAST_WEIGHTS_BYTES = 1024 * 1024
+
+
+def _model_complete(cache: Path, repository: str, *, listed_only: bool = True) -> bool:
     """Whether ``cache`` holds every file of the model, as fastembed checks before it loads one offline.
 
     fastembed keeps a model in models--<owner>--<name>, its files under
     snapshots/<revision>, and lists them with their sizes in
-    files_metadata.json once a download is complete. An entry that is empty,
-    another model's, or cut off is not a model. A cache from before the listing
-    counts when its weights, tokenizer and configuration are there.
+    files_metadata.json once a download is complete: every listed file must be
+    there at its listed size. Files without the listing are an unfinished
+    download, except (``listed_only=False``) in a cache an older fastembed
+    wrote before it kept one: there the tokenizer, the configuration and
+    weights of a plausible size count, unless a blob is still marked as being
+    downloaded.
     """
     directory = cache / ("models--" + repository.replace("/", "--"))
     try:
@@ -126,11 +133,31 @@ def _model_complete(cache: Path, repository: str) -> bool:
             listed = json.loads(listing.read_text(encoding="utf-8"))
             return (isinstance(listed, dict) and any(name.endswith(".onnx") for name in listed)
                     and all((directory / name).stat().st_size == entry["size"] for name, entry in listed.items()))
+        if listed_only or any((directory / "blobs").glob("*.incomplete")):
+            return False
         return any(all((snapshot / name).is_file() for name in ("tokenizer.json", "config.json"))
-                   and any(weights.stat().st_size for weights in snapshot.rglob("*.onnx"))
+                   and any(weights.stat().st_size >= _LEAST_WEIGHTS_BYTES for weights in snapshot.rglob("*.onnx"))
                    for snapshot in (directory / "snapshots").iterdir())
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
+
+
+def _model_caches() -> tuple[Path | None, Path, Path]:
+    """The cache FASTEMBED_CACHE_PATH names (or None), the per-user one, and fastembed's own under the temp directory."""
+    override = os.environ.get("FASTEMBED_CACHE_PATH")
+    root = os.environ.get("XDG_CACHE_HOME")
+    if root and Path(root).expanduser().is_absolute():
+        cache = Path(root).expanduser()
+    elif sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        cache = (Path(local).expanduser() if local and Path(local).expanduser().is_absolute()
+                 else Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        cache = Path.home() / "Library" / "Caches"
+    else:
+        cache = Path.home() / ".cache"
+    return (Path(override).expanduser() if override else None, cache / "thunderbird-mcp" / "models",
+            Path(tempfile.gettempdir()) / "fastembed_cache")
 
 
 def model_cache_dir(repository: str = MODEL_REPOSITORY) -> Path:
@@ -143,28 +170,20 @@ def model_cache_dir(repository: str = MODEL_REPOSITORY) -> Path:
     per-user directory does not hold all of that model's files, so that nobody
     who could search offline has to download.
     """
-    override = os.environ.get("FASTEMBED_CACHE_PATH")
-    if override:
-        return Path(override).expanduser()
-    root = os.environ.get("XDG_CACHE_HOME")
-    if root and Path(root).expanduser().is_absolute():
-        cache = Path(root).expanduser()
-    elif sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA")
-        cache = (Path(local).expanduser() if local and Path(local).expanduser().is_absolute()
-                 else Path.home() / "AppData" / "Local")
-    elif sys.platform == "darwin":
-        cache = Path.home() / "Library" / "Caches"
-    else:
-        cache = Path.home() / ".cache"
-    persistent = cache / "thunderbird-mcp" / "models"
-    earlier = Path(tempfile.gettempdir()) / "fastembed_cache"
-    return earlier if not _model_complete(persistent, repository) and _model_complete(earlier, repository) else persistent
+    chosen, persistent, earlier = _model_caches()
+    if chosen is not None:
+        return chosen
+    if not _model_complete(persistent, repository) and _model_complete(earlier, repository, listed_only=False):
+        return earlier
+    return persistent
 
 
 def models_cached() -> bool:
     """Whether the embedding model is complete in the cache directory in use."""
-    return _model_complete(model_cache_dir(), MODEL_REPOSITORY)
+    chosen, persistent, earlier = _model_caches()
+    directory = model_cache_dir()
+    # Only fastembed's own temp-directory cache can be older than its listing of files.
+    return _model_complete(directory, MODEL_REPOSITORY, listed_only=directory != earlier or chosen is not None)
 
 
 def _cross_encoder():
