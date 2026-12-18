@@ -265,7 +265,16 @@ def extract_message(msg) -> list[dict]:
 
 
 def summarise_message(msg) -> dict:
-    entries = extract_message(msg)
+    try:
+        entries = extract_message(msg)
+    except (OSError, MemoryError):
+        raise  # Not about this message: the caller stops, and the folder stays as it was.
+    except Exception:
+        # A part that cannot be described or decoded, or a defect here. The
+        # message itself is sound and is indexed, without attachment text; the
+        # entry's status is what mail_status counts.
+        entries = [{"id": 1, "filename": "", "content_type": "", "size": None, "text": "", "status": "error",
+                    "truncated": False, "reason": "attachments_could_not_be_read"}]
     return {
         "attachment_text": "\n".join(entry["text"] for entry in entries if entry["text"]),
         "attachment_names": "\n".join(entry["filename"] for entry in entries if entry["filename"]),

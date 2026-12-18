@@ -136,6 +136,12 @@
   (file name in a Maildir) and error type, and the rest is indexed. A Maildir
   message over 100 MiB, which stopped the refresh the same way, is skipped and
   reported as `too_large` (#12).
+  Only what the email parser raises on malformed input skips a message. An
+  I/O error, exhausted memory or a defect stops the folder and leaves it as it
+  was indexed, so it is read again when the cause is gone. Attachments that
+  cannot be read do not cost the message: it is indexed without attachment
+  text, with an attachment entry of status `error` that `mail_status` counts.
+  Skipped messages count against the time a search may spend refreshing.
 - **Search says what its count leaves out.** A result that stands for further
   matching messages of its conversation has `more_in_conversation`, and
   `diagnostics.grouping` has the sum and how to list them all. With a folder

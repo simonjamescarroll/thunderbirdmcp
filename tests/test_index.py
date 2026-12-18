@@ -289,6 +289,59 @@ class IndexTests(MailFixture):
         self.assertIn(b"Subject: Broken", data[where["offset"]:where["offset"] + where["bytes"]])
         self.assertNotIn(b"Subject: Project update", data[where["offset"]:where["offset"] + where["bytes"]])
 
+    def test_attachments_that_cannot_be_read_do_not_cost_the_message(self):
+        from thunderbird_mcp import attachments, status
+        message = mail("report", subject="Report", body="Quarterly numbers")
+        message.add_attachment(b"figures", maintype="text", subtype="plain", filename="figures.txt")
+        self.folder("INBOX", [message])
+        # At search time attachments are not extracted, so the message is indexed without them.
+        with patch.object(attachments, "extract_message", side_effect=TypeError("a defect, or a part it cannot describe")):
+            self.refresh(deadline=time.monotonic() + 30)
+            before = self.rows()
+            # The full refresh that follows extracts, and fails: the message stays, marked.
+            stats = self.refresh(full=True)
+        [row] = self.rows()
+        self.assertEqual((row["id"], row["subject"], row["attachment_count"]), (before[0]["id"], "Report", 1))
+        self.assertEqual(stats.audits["example.test/INBOX"].skipped, {})
+        self.assertEqual([entry["status"] for entry in json.loads(row["attachments_json"])], ["error"])
+        with patch.dict(os.environ, {"TB_MAIL_INDEX_DB": str(self.db), "TB_PROFILE": str(self.profile)}):
+            self.assertEqual(status.mail_status()["attachments"]["extraction_statuses"], {"error": 1})
+        # Extraction works again: the next full parse reads the attachment.
+        self.refresh(full=True)
+        self.assertIn("figures", self.rows()[0]["attachment_text"])
+
+    def test_only_what_the_parser_raises_skips_a_message(self):
+        self.folder("INBOX", [mail("one"), mail("two")])
+        self.refresh()
+        before = self.rows()
+        Path(self.account / "INBOX").touch()
+        # Out of memory, a failing disk, a defect: not a property of the message. The folder stops as it was.
+        for error in (MemoryError(), OSError("disk trouble"), RuntimeError("defect"), AssertionError("defect")):
+            with self.subTest(error=type(error).__name__):
+                self.folder("INBOX", [mail("one"), mail("two"), mail("three")])
+                with patch.object(index, "parse_message", side_effect=error), self.assertRaises(type(error)):
+                    self.refresh()
+                self.assertEqual(self.rows(), before)
+        self.assertEqual(self.refresh().messages_added, 3)
+
+    def test_skipped_messages_count_against_the_time_a_search_may_spend(self):
+        self.folder("INBOX", [mail("one")])
+        self.refresh()
+        before = self.rows()
+        self.folder("INBOX", [mail(f"bad{n}", subject="Broken") for n in range(3)])
+        clock = FakeClock()
+        real = index.parse_message
+
+        def slow(message, **options):  # each failing message takes two seconds to fail
+            clock.advance(2)
+            return real(message, **options)
+        with patch.object(time, "monotonic", clock), self.break_parsing_of("Broken"), \
+                patch.object(index, "parse_message", side_effect=slow) as parsed:
+            stats = self.refresh(deadline=clock() + 3)
+        self.assertEqual(parsed.call_count, 2)  # the third is not started after the budget is spent
+        self.assertEqual(stats.unrefreshed, ["example.test/INBOX"])
+        self.assertEqual(self.rows(), before)  # and nothing was committed
+
     def test_only_the_first_skipped_messages_are_located_and_all_are_counted(self):
         self.folder("INBOX", [mail(f"bad{n}", subject="Broken") for n in range(4)])
         with self.break_parsing_of("Broken"), patch.object(index, "SKIP_EXAMPLES", 2):

@@ -98,6 +98,39 @@ class MaildirTests(unittest.TestCase):
             self.assertEqual(sorted((item["reason"], item["file"], item.get("error")) for item in audit.examples),
                              [("too_large", "cur/huge", None), ("unparseable", "cur/broken", "IndexError")])
 
+    def test_trouble_that_is_not_the_message_stops_the_folder_and_loses_nothing(self):
+        path = self.message("good")
+        self.refresh()
+        before = self.rows()
+        path.write_bytes(path.read_bytes() + b"\nMore text.\n")  # changed, so it is parsed again
+        for error in (OSError("extraction could not start"), MemoryError()):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(index, "parse_message", side_effect=error), self.assertRaises(type(error)):
+                    self.refresh()
+                self.assertEqual(self.rows(), before)  # not skipped, not checkpointed
+        # Once it works again the folder is still due, and the message is read.
+        self.assertEqual(self.refresh().messages_added, 1)
+        self.assertIn("More text", self.rows()[0]["body"])
+
+    def test_skipped_files_count_against_the_time_a_search_may_spend(self):
+        from test_index import FakeClock
+        import time
+        self.message("good")
+        self.refresh()
+        before = self.rows()
+        for name in ("bad1", "bad2", "bad3"):
+            self.message(name)
+        clock, real = FakeClock(), index.parse_message
+
+        def slow(message, **options):
+            clock.advance(2)
+            raise IndexError("string index out of range")
+        with patch.object(time, "monotonic", clock), patch.object(index, "parse_message", side_effect=slow) as parsed:
+            stats = self.refresh(deadline=clock() + 3)
+        self.assertEqual((parsed.call_count, stats.unrefreshed), (2, ["example.test/INBOX"]))
+        self.assertEqual(self.rows(), before)
+        self.assertIs(real, index.parse_message)
+
     def test_incremental_refresh_only_parses_changed_message_files(self):
         first = self.message("first")
         self.message("second")

@@ -532,6 +532,18 @@ def parse_message(msg, *, extract_attachments: bool = True, **location) -> Parse
     return item
 
 
+# What Python's email package raises on malformed input, beyond its own errors
+# (IndexError and KeyError are LookupErrors, UnicodeError a ValueError). Anything
+# else, such as an I/O error, exhausted memory or a defect, is not a property of
+# the message: it must stop the folder, not skip the message.
+PARSER_ERRORS = (email.errors.MessageError, LookupError, ValueError, TypeError, AttributeError)
+
+
+def _in_time(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() >= deadline:
+        raise _DeadlineReached
+
+
 @dataclass
 class FolderAudit:
     """What a parse found in a folder's file(s), and what it did not index and why.
@@ -626,16 +638,17 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
                     expunged = False
                 if expunged:
                     audit.skip("deleted")
+                    _in_time(deadline)
                     continue
                 parsed = parse_message(msg, extract_attachments=extract_attachments, source_key=key,
                                        source_offset=offset, source_length=length,
                                        **(_state_at(states, offset) if states else {}))
-            except OSError:
-                raise  # The file could not be read: not a property of this message.
-            except Exception as error:
+            except PARSER_ERRORS as error:
                 # The email parser raises on some malformed headers. One such
                 # message must not stop the folder and every folder after it.
                 audit.skip("unparseable", offset=offset, bytes=length, error=type(error).__name__)
+                # A message that is skipped takes time too: the consumer sees none of it.
+                _in_time(deadline)
                 continue
             yield parsed
     finally:
@@ -1267,13 +1280,15 @@ def reindex(
             unextracted = 0
             audit = FolderAudit()
             if is_maildir:
-                iterator = maildir.iter_messages(folder, conn, fill_state=state, audit=audit, full=full or prior is None
+                iterator = maildir.iter_messages(folder, conn, fill_state=state, audit=audit, deadline=deadline,
+                                                 full=full or prior is None
                                                  or prior["schema_version"] != FOLDER_SCHEMA_VERSION)
             elif anchor:
                 iterator = _iter_messages(folder.path, anchor["from_offset"], anchor["source_key"], audit=audit,
                                           deadline=deadline, extract_attachments=False, state=folder.keeps_state)
             else:
-                iterator = _iter_messages(folder.path, audit=audit, **({} if extract else {"extract_attachments": False}),
+                iterator = _iter_messages(folder.path, audit=audit, deadline=deadline,
+                                          **({} if extract else {"extract_attachments": False}),
                                           **({"state": True} if folder.keeps_state else {}))
             try:
                 for m in iterator:

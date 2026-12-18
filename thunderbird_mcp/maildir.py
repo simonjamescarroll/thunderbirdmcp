@@ -159,7 +159,8 @@ def read_entry(folder: Path, entry: Entry, *, head: int | None = None) -> bytes:
         raise SnapshotChanged("Maildir message moved while reading") from exc
 
 
-def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state: bool = True, audit=None):
+def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state: bool = True, audit=None,
+                  deadline: float | None = None):
     """Reuse unchanged parsed rows; only new/changed files run MIME extraction.
 
     ``fill_state`` also reads the first bytes of an unchanged file whose row has
@@ -187,6 +188,7 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state
             if entry.size > MAX_MESSAGE_BYTES:
                 # Not read at all: one oversized file must not stop the refresh.
                 audit.skip("too_large", file=entry.relative, bytes=entry.size)
+                index._in_time(deadline)
                 continue
             raw = read_entry(folder.path, entry)
             try:
@@ -197,12 +199,15 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state
                     expunged = False
                 if expunged:
                     audit.skip("deleted")
+                    index._in_time(deadline)
                     continue
                 parsed = index.parse_message(message, source_length=len(raw),
                                              **(index.message_state(raw) if folder.keeps_state else {}))
-            except Exception as error:
-                # As for an mbox: the parser raises on some malformed headers.
+            except index.PARSER_ERRORS as error:
+                # As for an mbox: the parser raises on some malformed headers,
+                # and nothing else is taken for a property of the message.
                 audit.skip("unparseable", file=entry.relative, bytes=entry.size, error=type(error).__name__)
+                index._in_time(deadline)
                 continue
         parsed._maildir_entry = entry
         parsed._maildir_previous_id = old["email_id"] if old is not None else None
