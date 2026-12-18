@@ -199,9 +199,14 @@ class ProvenanceTests(unittest.TestCase):
         conn = index.connect(self.db)
         rows = conn.execute("SELECT * FROM folders").fetchall()
         folders = index.discover_folders(self.a)
-        spelled = Path(str(self.a).replace("aaaa.default", "AAAA.Default"))  # a file system that ignores case
+        # Another spelling of the profile's path. Whether it names the same directory is the file
+        # system's to say (one that ignores case says yes), so both answers are given here, not found on disk.
+        spelled = Path(str(self.a).replace("aaaa.default", "AAAA.Default"))
         try:
-            self.assertEqual(index.other_profile(conn, rows, spelled, folders).origin, self.a)  # not there: by path
+            with patch.object(index.os.path, "samefile", side_effect=FileNotFoundError), \
+                    patch.object(index.os.path, "realpath", side_effect=str):
+                # Nothing there by that name: the paths as written decide.
+                self.assertEqual(index.other_profile(conn, rows, spelled, folders).origin, self.a)
             with patch.object(index.os.path, "samefile", return_value=True) as same:
                 self.assertIsNone(index.other_profile(conn, rows, spelled, folders))
             same.assert_called_once_with(str(self.a), spelled)
