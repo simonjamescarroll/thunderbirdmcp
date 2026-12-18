@@ -607,7 +607,11 @@ Adjust `WorkingDirectory` if the checkout is outside `~/projects/thunderbirdmcp`
 ## Configuration
 
 Thunderbird's selected profile and default account supply hostnames, ports,
-identity, TLS mode, and Sent folder. Passwords stay in the system keyring:
+identity, TLS mode, and Sent folder. The profile is found in the standard
+places of a package, Snap or Flatpak installation on Linux and of macOS and
+Windows; `tbmail status` shows the one in use, and the commands say so when
+none is found ([how it is chosen](docs/installation.md#which-thunderbird-profile-is-read)).
+Passwords stay in the system keyring:
 
 ```bash
 tbmail accounts
@@ -659,7 +663,7 @@ Environment overrides:
 
 | Variable | Meaning |
 | --- | --- |
-| `TB_PROFILE`, `TB_ACCOUNT` | Thunderbird profile path and account ID |
+| `TB_PROFILE`, `TB_ACCOUNT` | Thunderbird profile folder (overrides [discovery](docs/installation.md#which-thunderbird-profile-is-read)) and account ID |
 | `TB_MCP_PROFILE`, `TB_MCP_TOOLSETS`, `TB_MCP_TOOLS` | Enforced read-only/draft-only/full effects (MCP default `draft-only`), visible toolsets (MCP default `core`) and optional tool allowlist |
 | `TB_MCP_ACCOUNTS`, `TB_MCP_FILE_ROOTS` | Optional account and file access restrictions |
 | `TB_MAIL_INDEX_DB` | Index path; checkout default `mail-index.sqlite`, installed-package default in the user data directory ([paths](docs/installation.md#data-and-configuration-paths)) |

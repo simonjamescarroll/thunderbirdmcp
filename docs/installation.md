@@ -91,6 +91,67 @@ with `uv tool install --python 3.12 ./thunderbird_mcp-<version>-py3-none-any.whl
 Dependencies are downloaded during installation. The source distribution includes
 the demo, tests, and dependency lock.
 
+## Which Thunderbird profile is read
+
+`TB_PROFILE`, when set, names the profile folder (the one that contains
+`prefs.js`) and nothing else is looked at. Otherwise `profiles.ini` is read in
+each of these places:
+
+| Installation | Location of `profiles.ini` |
+| --- | --- |
+| Linux package or tarball | `~/.thunderbird`; `$XDG_CONFIG_HOME/thunderbird` or `~/.config/thunderbird`, which Thunderbird 154 and later use for a new installation when `~/.thunderbird` does not exist; `~/.mozilla-thunderbird` |
+| Snap (Ubuntu's default) | `~/snap/thunderbird/common/.thunderbird`; also `~/snap/thunderbird/current/.config/thunderbird` |
+| Flatpak | `~/.var/app/<ID>/.thunderbird` for `org.mozilla.Thunderbird`, `org.mozilla.thunderbird` and `org.mozilla.thunderbird_esr` |
+| macOS | `~/Library/Thunderbird` |
+| Windows | `%APPDATA%\Thunderbird` |
+
+Within one location the profile that holds mail is used. If several do, it is
+the one Thunderbird opens by default (the `Default=` of its `[Install…]`
+section when all such sections agree, otherwise the profile marked
+`Default=1`), and failing that the one with the largest mail store.
+
+More than one location can hold a profile: a system moved from the `.deb`
+package to the Snap can have both the old `~/.thunderbird` and the Snap's
+copy. A profile with mail is preferred to one without, and among profiles with mail the one
+Thunderbird wrote to most recently (the newer `prefs.js` or `session.json`)
+is used, so a copy that Thunderbird no longer opens is not read. Nothing is
+chosen silently: `tbmail status` shows the profile in use (`profile.path`),
+the `profiles.ini` that listed it (`profile.source`), any other profile that
+was passed over (`profile.also_found`) and a warning that says how to choose
+another. `tbmail accounts`, `tbmail reindex` and `thunderbird-mcp-setup` show
+the profile path as well.
+
+When no profile is found, `tbmail accounts`, `tbmail reindex` and
+`tbmail status` say so, list the places above and exit with an error; setup
+still installs the commands and client entries and prints the same warning
+after its report. `tbmail reindex` also refuses to build an index from a
+profile that has no mail folders. To choose the profile yourself:
+
+```bash
+export TB_PROFILE="$HOME/snap/thunderbird/common/.thunderbird/xxxxxxxx.default"
+tbmail status
+```
+
+Notes for confined installations:
+
+- **Snap.** Thunderbird runs with its home set to `~/snap/thunderbird/common`,
+  so the profile and all downloaded mail are below that directory. This
+  project reads those files as an ordinary program in your account and needs
+  no Snap interface. The second Snap location in the table is derived from
+  the Snap's packaging for Thunderbird 154 and later and has not been seen on
+  a real installation.
+- **Flatpak.** Thunderbird's Troubleshooting Information page shows
+  `~/.thunderbird/…` because that is the path inside its sandbox. On the host
+  the same folder is `~/.var/app/<ID>/.thunderbird/…`; use that for
+  `TB_PROFILE`.
+- **A confined AI client.** The MCP server runs inside whatever starts it. A
+  strictly confined Snap with only the `home` interface cannot read hidden
+  directories in your home or another Snap's `~/snap/…` data, so a server
+  started by such a client finds no profile even when `tbmail` in a terminal
+  does. Compare `tbmail status` with the `mail_status` tool.
+- The optional [add-on bridge](bridge.md) has not been tried with Snap or
+  Flatpak builds of Thunderbird.
+
 ## Connect credentials and check the account
 
 `tbmail accounts` lists Thunderbird account IDs. Replace `account1` below with
@@ -196,7 +257,8 @@ checks that the source profile is unchanged. Dependency installation can access
 the package index; subsequent application checks block external connections.
 No live message is sent.
 
-If automatic profile discovery selects the wrong profile, set `TB_PROFILE` to
+If [automatic profile discovery](#which-thunderbird-profile-is-read) selects the
+wrong profile, set `TB_PROFILE` to
 the directory containing Thunderbird's `prefs.js`. Thunderbird's Troubleshooting
 Information page shows its profile directory. Keep that environment setting when
 starting both terminal commands and your AI client; setting it in one shell does
@@ -210,7 +272,9 @@ commands can use `--account`.
 
 | Symptom | Check |
 | --- | --- |
-| Profile not found | Set `TB_PROFILE` to the profile directory and run `tbmail accounts`. |
+| Profile not found | The message lists the [places that were searched](#which-thunderbird-profile-is-read). Set `TB_PROFILE` to the profile directory and run `tbmail status`. |
+| `tbmail reindex` says no mail folders were found, or `tbmail accounts` says no accounts are configured | The profile in use is empty. `tbmail status` shows which one it is; if Thunderbird uses another (Snap, Flatpak, a second profile), set `TB_PROFILE` to it. |
+| Thunderbird is a Snap or Flatpak | Both are found automatically; see the [notes for confined installations](#which-thunderbird-profile-is-read). |
 | Local search has no recent messages | Let Thunderbird download the folders, then run `tbmail reindex`; use `--live` for current server mail. |
 | One mailbox must be searchable right away | Run `tbmail reindex --folder NAME` with a name from `tbmail folders`; only that folder is parsed. |
 | Maildir profile | Reindex to discover `cur` and `new` files. Temporary files are excluded. |
