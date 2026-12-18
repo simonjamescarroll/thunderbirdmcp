@@ -29,7 +29,7 @@ from urllib.parse import unquote, urlparse
 import keyring
 
 from . import index as _index
-from .profile import find_profile, read_prefs
+from .profile import find_profile, locate_profile, read_prefs
 
 _DRAFT_ID = re.compile(r"^[a-f0-9]{32}$")
 _MESSAGE_ID = re.compile(r"^<[^\s<>@]+@[^\s<>@]+>$")
@@ -281,7 +281,24 @@ def list_accounts() -> dict:
         except ValueError as exc:
             accounts.append({"account_id": account, "default": account == _default_account(prefs),
                              "configured": False, "error": str(exc)})
-    return {"accounts": accounts, "default_account": _default_account(prefs)}
+    result = {"accounts": accounts, "default_account": _default_account(prefs)}
+    # Without a profile, or with one that has no accounts, only TB_* settings
+    # can supply an account. With neither there is nothing to list: say why.
+    try:
+        choice = locate_profile()
+    except FileNotFoundError as exc:
+        problem = str(exc)
+    else:
+        profile = choice.path
+        result["profile"] = str(profile)
+        if choice.note():
+            result["profile_note"] = choice.note()
+        problem = None if _account_ids(prefs) else (
+            f"No mail accounts are configured in the Thunderbird profile {profile}. If Thunderbird uses "
+            "another profile, set TB_PROFILE to that profile folder.")
+    if problem:
+        result["warning" if any(item.get("imap_host") for item in accounts) else "error"] = problem
+    return result
 
 
 def infer_account(folder: str) -> str | None:

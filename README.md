@@ -214,6 +214,8 @@ tbmail status --network                 # Verify TLS/login; sends no mail
 tbmail accounts                         # Account IDs and identities; no credentials
 tbmail search 'from:alex storage' --limit 5
 tbmail search 'folder:INBOX after:2026-11-01' --keyword
+tbmail search --folder mail.example.org/INBOX --limit 100  # List a folder, one row per message
+tbmail search 'storage invoice' --all-messages      # Every matching message, not one per conversation
 tbmail search --live --unread --limit 5  # Fresh IMAP mail, default INBOX
 tbmail search --unread --starred --keyword  # Local Folders and POP3 mail only; IMAP state needs --live
 tbmail search 'folder:Archive receipt' --live --account account2
@@ -418,6 +420,21 @@ search by meaning.
   add at the same limit (none when exact matches already fill it; absent with
   `match="all"`, which does not look for related messages).
 
+A search with words returns one result per conversation, so that a long thread
+does not fill the page. A result that stands for more matching messages counts
+them in `more_in_conversation`, `diagnostics.grouping.folded_messages` is their
+sum, and `tbmail search` prints both; `deduplicate_threads=false` /
+`--all-messages` lists each message. A search without words (filters only, such
+as `tbmail search --folder INBOX`) is a listing: it returns every message that
+passes the filters, newest first, one result per message unless
+`deduplicate_threads=true` / `--conversations` asks for conversations. Copies
+with the same Message-ID are one result either way; a listing counts them in
+`diagnostics.duplicate_copies`. The folder filter is a substring, ignoring
+case: `INBOX` also finds another account's `Inbox` and every subfolder.
+`diagnostics.folders_searched` names the folders it matched with their indexed
+message counts, and `tbmail search` prints them; give more of the name from
+`tbmail folders` to narrow it.
+
 The separate `since`/`until` parameters accept dates, with `until` including that
 whole day. Empty search lists recent mail. `semantic=False`/`--keyword` uses only
 keywords; search diagnostics explain when semantic search is unavailable.
@@ -511,13 +528,18 @@ timer), which keeps the IDs of mail indexed at search time. That refresh also
 drops messages of folders that are neither on disk nor recorded as indexed
 (an index upgraded from an earlier version can hold such rows), and its result
 reports `folders_removed` and `messages_removed`. A folder counts as gone only
-if the mail store that held it is there to say so: nothing is dropped for a
-folder indexed from a mail directory of the profile that is missing now
-(unmounted or moved), nor when the profile in use has no mail folders at all
-and the index was built from another one, as happens when `TB_PROFILE` was set
-in the shell that built the index but not for the MCP client. Those rows stay,
-and the result reports `folders_kept`, `messages_kept` and a `notice`; a search
-then reports the profile without mail folders in `freshness.error`. A
+if the mail store that held it is there to say so. A refresh stops with an
+error when the index was built from another profile that is still on disk (see
+[which profile is read](docs/installation.md#which-thunderbird-profile-is-read)),
+as happens when `TB_PROFILE` was set in the shell that built the index but not
+for the MCP client. It drops nothing for a folder indexed from a mail directory
+of the profile that is missing now (unmounted or moved), nor when the profile
+in use has no mail folders and the indexed one is no longer on disk: those rows
+stay, and the result reports `folders_kept`, `messages_kept` and a `notice`.
+Only `tbmail reindex --full` (the `reindex` tool with `full=true`) makes the
+index match the profile in use whatever it held before. A search under a
+profile without mail folders says so in `freshness.error` instead of "up to
+date". A
 search-time refresh never deletes another folder's
 messages. Nothing is refreshed, and the index schema is not upgraded, while a
 background build runs, when refresh is off, or when the policy does not permit
@@ -600,6 +622,67 @@ during parsing, its previous index is kept for the next refresh. Threads use
 Message-ID/References/In-Reply-To relationships rather than merging unrelated
 messages with the same subject.
 
+Every message a folder's file holds is either indexed or counted as skipped
+with the reason, and `tbmail reindex` prints the tally for each folder it
+parsed: `mail.example.org/INBOX: 45 indexed of 49 in the file`. The reasons are
+`deleted` (a Local Folders or POP3 message deleted in Thunderbird, which stays
+in the file with a deleted mark until the folder is compacted), `unparseable`
+(Python's email parser raised on it) and `too_large` (a Maildir file over
+100 MiB). The last two are located by byte offset or file name and error type.
+`tbmail folders` (`list_folders`) shows the same record for every folder later
+(`in_file`, `skipped`, `skipped_at`), `tbmail status` totals it in
+`index.skipped_messages`, and the `reindex` tool returns it in `folders`, with
+the names of folders that changed while being read in `deferred_folders`. A
+folder has a record once this version has parsed it in full: a folder unchanged
+since an earlier version gets one from `tbmail reindex --full`, and a folder
+whose new mail a search indexed gets it back from the next `tbmail reindex`.
+
+### When a folder's count does not match Thunderbird
+
+The index reads Thunderbird's mail files, and a file can hold other messages
+than the folder shows:
+
+- **More, on IMAP accounts.** Deleting or moving a message there
+  changes the server and Thunderbird's own folder database, but the copy in the
+  local file stays as it is, with no deleted mark, until the folder is
+  compacted. (Local Folders and POP3 mark such a message in the file; those are
+  skipped and counted as `deleted`. This was checked in Thunderbird's source
+  for IMAP; every other account type that does not mark deletions in the file
+  is reported the same way.) Thunderbird offers to compact by itself
+  only once about 500 MB would be saved (`mail.purge_threshold_mb`), so most
+  IMAP folders hold some deleted or moved mail, and the index includes it: it
+  cannot tell which messages those are without the server or Thunderbird's
+  summary files, which it does not parse. To remove them, compact the folder in
+  Thunderbird (right-click > Compact, or File > Compact Folders) and run
+  `tbmail reindex`.
+- **Fewer.** A message Thunderbird has not downloaded for offline use is not in
+  the file. `tbmail search --live` / `search_live_email` reads it from the
+  server.
+
+Thunderbird's own count of each folder comes from `folderCache.json` in the
+profile, which Thunderbird saves about a minute after a change. `tbmail folders`
+prints it next to the indexed count (`45 indexed of 45 in the file · Thunderbird
+lists 45`) and explains a difference; `list_folders` returns it as
+`thunderbird` and `cause` (`awaiting_compaction` or `not_downloaded`).
+`tbmail status` lists the largest differences in `index.thunderbird_counts`, as
+information and not as a warning, since they are the ordinary state of an IMAP
+account. A search (`search_email`, `search_page`) whose results come from a
+folder holding more messages than Thunderbird lists counts such folders in
+`diagnostics.uncompacted`, naming the three with the most, and `tbmail search`
+adds one line. A folder is compared only while both counts describe the same
+file: not when the file changed after Thunderbird last saved its counts, nor
+when it changed since it was indexed. The counts are read from the profile the
+indexed files lie in; an account whose mail is kept outside the profile
+directory has none.
+
+Two other things make a list shorter than a folder: a search with words returns
+one result per conversation, and copies with the same Message-ID are one result
+(both are counted in the output, see above). A message of any size is indexed,
+but only the first 50,000 characters of its body are searchable (the message
+reports `body_truncated`, and `tbmail status` counts such messages in
+`index.bodies_truncated`); attachments have their own limits, listed above and
+counted by status in `attachments.extraction_statuses`.
+
 Upgrading to v0.3 rebuilds the derived FTS index once and reparses existing
 folders to extract attachment text. Run `tbmail reindex --embeddings` after
 `uv sync --locked`, or let the installed indexing service finish the backfill.
@@ -620,7 +703,11 @@ Adjust `WorkingDirectory` if the checkout is outside `~/projects/thunderbirdmcp`
 ## Configuration
 
 Thunderbird's selected profile and default account supply hostnames, ports,
-identity, TLS mode, and Sent folder. Passwords stay in the system keyring:
+identity, TLS mode, and Sent folder. The profile is found in the standard
+places of a package, Snap or Flatpak installation on Linux and of macOS and
+Windows; `tbmail status` shows the one in use, and the commands say so when
+none is found ([how it is chosen](docs/installation.md#which-thunderbird-profile-is-read)).
+Passwords stay in the system keyring:
 
 ```bash
 tbmail accounts
@@ -672,7 +759,7 @@ Environment overrides:
 
 | Variable | Meaning |
 | --- | --- |
-| `TB_PROFILE`, `TB_ACCOUNT` | Thunderbird profile path and account ID |
+| `TB_PROFILE`, `TB_ACCOUNT` | Thunderbird profile folder (overrides [discovery](docs/installation.md#which-thunderbird-profile-is-read)) and account ID |
 | `TB_MCP_PROFILE`, `TB_MCP_TOOLSETS`, `TB_MCP_TOOLS` | Enforced read-only/draft-only/full effects (MCP default `draft-only`), visible toolsets (MCP default `core`) and optional tool allowlist |
 | `TB_MCP_ACCOUNTS`, `TB_MCP_FILE_ROOTS` | Optional account and file access restrictions |
 | `TB_MAIL_INDEX_DB` | Index path; checkout default `mail-index.sqlite`, installed-package default in the user data directory ([paths](docs/installation.md#data-and-configuration-paths)) |
@@ -756,7 +843,7 @@ exports, exact draft delivery, duplicate/ambiguous-send prevention, client-confi
 preservation, and a real MCP stdio client/server handshake. No tests send mail.
 
 GitHub Actions runs the synthetic suite, keyword benchmark, package build, and
-clean wheel installation checks on Linux (Python 3.10–3.12) and macOS (Python 3.12).
+clean wheel installation checks on Linux (Python 3.10–3.13) and macOS (Python 3.12).
 The native Windows job verifies installation, profile paths, `.cmd` launchers,
 direct Python MCP configuration and a synthetic stdio mail workflow on Python 3.12.
 The installation check uses a fresh virtual environment and temporary home,

@@ -9,79 +9,193 @@ import re
 import stat
 import sys
 import urllib.parse
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 
-def _candidate_roots() -> list[Path]:
-    home = Path.home()
+class ProfileNotFound(FileNotFoundError):
+    """No usable Thunderbird profile; the message says where it was looked for."""
+
+
+@dataclass(frozen=True)
+class ProfileChoice:
+    """The profile in use and why, so that the choice can be shown."""
+    path: Path
+    source: str  # "TB_PROFILE", or the profiles.ini that lists the profile
+    # Profiles of other locations that could have been chosen instead.
+    others: tuple[Path, ...] = ()
+    # The profile Thunderbird opens by default in the same location, when it is not this one.
+    default: Path | None = None
+    # profiles.ini files that could not be read; their profiles were not considered.
+    unreadable: tuple[Path, ...] = ()
+
+    def note(self) -> str | None:
+        """What a user should know about the choice; None when it was the only one."""
+        parts = []
+        if self.others:
+            parts.append("Thunderbird profiles were found in more than one place; using the one Thunderbird "
+                         f"wrote to most recently ({self.path}), not " + ", ".join(map(str, self.others)) + ".")
+        if self.default:
+            parts.append(f"Thunderbird's default profile is {self.default}; {self.path} is read instead, because "
+                         "of the profiles one profiles.ini lists, the one with the largest mail store is used.")
+        if self.unreadable:
+            parts.append("Could not read " + ", ".join(map(str, self.unreadable)) + "; its profiles were not considered.")
+        return " ".join(parts) + " Set TB_PROFILE to a profile folder to choose it yourself." if parts else None
+
+
+def _candidate_roots(home: Path | None = None, env: Mapping[str, str] | None = None) -> list[Path]:
+    """Directories in which Thunderbird keeps profiles.ini, per kind of installation."""
+    home = Path.home() if home is None else home
+    env = os.environ if env is None else env
+    config = env.get("XDG_CONFIG_HOME")
+    config = Path(config) if config and Path(config).is_absolute() else home / ".config"
     roots = [
         home / ".thunderbird",
+        # Thunderbird 154 and later keep a new installation's profiles here
+        # when ~/.thunderbird does not exist (toolkit nsXREDirProvider).
+        config / "thunderbird",
         home / ".mozilla-thunderbird",
+        # The Snap runs with HOME set to ~/snap/thunderbird/common. The second
+        # is where its packaging would put the same new-style directory; it has
+        # not been seen on a real installation.
         home / "snap" / "thunderbird" / "common" / ".thunderbird",
-        home / ".var" / "app" / "org.mozilla.Thunderbird" / ".thunderbird",
+        home / "snap" / "thunderbird" / "current" / ".config" / "thunderbird",
+        # Flatpak persists ~/.thunderbird under the application's own directory.
+        # Flathub has carried Thunderbird under each of these IDs.
+        *(home / ".var" / "app" / app / ".thunderbird"
+          for app in ("org.mozilla.Thunderbird", "org.mozilla.thunderbird", "org.mozilla.thunderbird_esr")),
     ]
     if sys.platform == "darwin":
         roots.insert(0, home / "Library" / "Thunderbird")
     elif sys.platform == "win32":
-        appdata = os.environ.get("APPDATA")
+        appdata = env.get("APPDATA")
         roaming = Path(appdata).expanduser() if appdata and Path(appdata).expanduser().is_absolute() else home / "AppData" / "Roaming"
         roots.insert(0, roaming / "Thunderbird")
     return roots
 
 
-def find_profile() -> Path:
-    """Return the path to the Thunderbird profile to index.
+def _listed_profiles(root: Path) -> tuple[list[Path], Path | None]:
+    """The existing profile folders root/profiles.ini lists, and its default profile.
 
-    Honours the TB_PROFILE env var (absolute path to a profile dir). Otherwise
-    reads profiles.ini and picks the profile with the largest local mail store.
-    This avoids Thunderbird's empty default-profile stub. Set TB_PROFILE when
-    several populated profiles exist and a different one should be selected.
+    Follows Thunderbird's profile service (toolkit nsToolkitProfileService): a
+    path is relative to the directory of profiles.ini when IsRelative=1 and
+    absolute otherwise. Thunderbird opens the profile named by the Default= of
+    its own [Install<hash>] section, or the profile with Default=1 where it has
+    none (always so in a Snap). The hash depends on where Thunderbird is
+    installed, which is not known here, so an install default counts only when
+    every install section names the same profile. installs.ini only backs up
+    those sections for older versions and is not read.
     """
-    override = os.environ.get("TB_PROFILE")
+    # Profile names and paths can contain literal percent signs. Thunderbird
+    # skips a UTF-8 byte order mark, which Windows editors add.
+    cfg = configparser.ConfigParser(interpolation=None)
+    with (root / "profiles.ini").open(encoding="utf-8-sig") as stream:
+        cfg.read_file(stream)
+
+    def folder(value: str | None, relative: bool = True) -> Path | None:
+        if not value:
+            return None
+        if sys.platform == "win32":
+            value = value.replace("\\", "/")
+        # Thunderbird writes a default outside the root as an absolute path,
+        # which replaces the root here.
+        path = root / value if relative else Path(value)
+        return path if path.is_absolute() else None
+
+    profiles: list[Path] = []
+    marked, installs = None, set()
+    for section in cfg.sections():
+        values = cfg[section]
+        if section.lower().startswith("install"):
+            installs.add(folder(values.get("Default")))  # None: this installation has no default.
+        elif section.lower().startswith("profile"):
+            path = folder(values.get("Path"), values.get("IsRelative", "1") == "1")
+            if path is not None and path.is_dir():
+                profiles.append(path)
+                if values.get("Default") == "1":
+                    marked = path
+    installs.discard(None)
+    installed = installs.pop() if len(installs) == 1 else None
+    return profiles, installed if installed in profiles else marked
+
+
+def _has_mail(profile: Path) -> bool:
+    return (profile / "ImapMail").is_dir() or (profile / "Mail").is_dir()
+
+
+def _last_used(profile: Path) -> float:
+    """When Thunderbird last wrote the profile's settings or session; 0 if never."""
+    newest = 0.0
+    for name in ("prefs.js", "session.json"):
+        try:
+            newest = max(newest, (profile / name).stat().st_mtime)
+        except OSError:
+            pass
+    return newest
+
+
+def locate_profile(home: Path | None = None, env: Mapping[str, str] | None = None) -> ProfileChoice:
+    """Choose the Thunderbird profile to read, and report how it was chosen.
+
+    TB_PROFILE (a profile folder) always wins. Otherwise every standard
+    location is read. Within one location the profile is the one that holds
+    mail, and among several the one with the largest mail store. This avoids
+    Thunderbird's empty default-profile stub, and it is what earlier versions
+    chose: an existing index keeps its profile. Thunderbird's own default is
+    reported when it is another profile. When more than one location has a
+    profile (a .deb installation migrated to the Snap leaves both), the one
+    Thunderbird wrote to most recently wins, so that a stale copy is not
+    read, and the others are reported.
+    """
+    env = os.environ if env is None else env
+    override = env.get("TB_PROFILE")
     if override:
         p = Path(override).expanduser().absolute()
         if not p.is_dir():
-            raise FileNotFoundError(f"TB_PROFILE is not a directory: {p}")
-        return p
+            raise ProfileNotFound(f"TB_PROFILE is not a directory: {p}")
+        return ProfileChoice(p, "TB_PROFILE")
 
-    for root in _candidate_roots():
+    roots = _candidate_roots(home, env)
+    # resolved profile -> (profile, profiles.ini, Thunderbird's default there if another)
+    found: dict[Path, tuple[Path, Path, Path | None]] = {}
+    unreadable = []
+    for root in roots:
         ini = root / "profiles.ini"
         if not ini.is_file():
             continue
-        # Profile names and paths can contain literal percent signs.
-        cfg = configparser.ConfigParser(interpolation=None)
         try:
-            cfg.read(ini, encoding="utf-8")
+            profiles, default = _listed_profiles(root)
         except (configparser.Error, UnicodeError, OSError):
-            raise ValueError(f"Could not read Thunderbird profiles.ini: {ini}. Set TB_PROFILE to the profile directory.") from None
-
-        profiles: list[Path] = []
-        for section in cfg.sections():
-            if not section.lower().startswith("profile"):
-                continue
-            path = cfg[section].get("Path")
-            if not path:
-                continue
-            is_relative = cfg[section].get("IsRelative", "1") == "1"
-            if sys.platform == "win32":
-                path = path.replace("\\", "/")
-            profile_dir = (root / path) if is_relative else Path(path)
-            if profile_dir.is_dir():
-                profiles.append(profile_dir)
-
+            unreadable.append(ini)
+            continue
         # Prefer a profile that actually has mail stores on disk.
-        with_mail = [p for p in profiles if (p / "ImapMail").is_dir() or (p / "Mail").is_dir()]
-        candidates = with_mail or profiles
-        if len(candidates) == 1:
-            return candidates[0]
-        if candidates:
-            # Largest mail footprint wins (handles default vs default-release).
-            return max(candidates, key=_mail_footprint)
+        candidates = [p for p in profiles if _has_mail(p)] or profiles
+        if not candidates:
+            continue
+        # Largest mail footprint wins (handles default vs default-release).
+        chosen = candidates[0] if len(candidates) == 1 else max(candidates, key=_mail_footprint)
+        if default is not None and default.resolve() == chosen.resolve():
+            default = None
+        # One profile reached through two locations (a symlinked ~/.thunderbird) is one profile.
+        found.setdefault(chosen.resolve(), (chosen, ini, default))
 
-    raise FileNotFoundError(
-        "Could not locate a Thunderbird profile. Set TB_PROFILE to the profile directory."
-    )
+    if not found:
+        message = ("No Thunderbird profile was found. Looked for profiles.ini in: "
+                   + ", ".join(map(str, roots)) + ".")
+        if unreadable:
+            message += " Could not read: " + ", ".join(map(str, unreadable)) + "."
+        raise ProfileNotFound(message + " Set TB_PROFILE to your profile folder (the one that contains prefs.js); "
+                              "Thunderbird shows it under Help > Troubleshooting Information.")
+    pool = [item for item in found.values() if _has_mail(item[0])] or list(found.values())
+    # max() keeps the first of equals: a copy not yet used again ties with its original.
+    path, ini, default = max(pool, key=lambda item: _last_used(item[0]))
+    return ProfileChoice(path, str(ini), tuple(item[0] for item in pool if item[0] != path), default, tuple(unreadable))
+
+
+def find_profile() -> Path:
+    """Return the Thunderbird profile to read; see locate_profile for the rules."""
+    return locate_profile().path
 
 
 def _mail_footprint(profile: Path) -> int:
@@ -308,6 +422,44 @@ def discover_folders(profile: Path, *, files: bool = True) -> list[Folder]:
         folder.keeps_state = known[parent]
     folders.sort(key=lambda f: f.name.lower())
     return folders
+
+
+# Thunderbird's folder cache holds a few hundred bytes per folder.
+MAX_FOLDER_CACHE_BYTES = 32 * 1024 * 1024
+
+
+def thunderbird_counts(profile: Path) -> tuple[dict[str, dict], float | None]:
+    """Thunderbird's own count of each folder's messages, by mail file path, and when it was saved.
+
+    folderCache.json in the profile keeps, per folder summary (``<file>.msf``),
+    ``totalMsgs``, the messages in Thunderbird's folder database, and
+    ``expungedBytes``, the size of deleted or moved messages that wait in the
+    mail file for compaction (nsMsgDBFolder::WriteToFolderCacheElem).
+    Thunderbird saves it about a minute after a change and when it exits, so
+    the counts are those of the file's modification time, returned second.
+    It is the one place that says how many messages a folder has without
+    parsing the Mork summary files. Nothing is returned for a profile without
+    the file or with one that is not as expected: it is a cache, not a
+    contract, and Thunderbird's planned global database does away with it.
+    """
+    path = profile / "folderCache.json"
+    try:
+        with open_regular(path) as stream:
+            saved = os.fstat(stream.fileno()).st_mtime
+            raw = stream.read(MAX_FOLDER_CACHE_BYTES + 1)
+        cache = json.loads(raw) if len(raw) <= MAX_FOLDER_CACHE_BYTES else None
+    except (OSError, ValueError):
+        return {}, None
+    counts = {}
+    for key, entry in cache.items() if isinstance(cache, dict) else ():
+        if not key.endswith(".msf") or not isinstance(entry, dict):
+            continue
+        total, waiting = entry.get("totalMsgs"), entry.get("expungedBytes", 0)
+        # Thunderbird writes -1 for a count it has not established yet.
+        if type(total) is int and total >= 0:
+            counts[os.path.normcase(key[:-4])] = {
+                "messages": total, "awaiting_compaction_bytes": waiting if type(waiting) is int and waiting > 0 else 0}
+    return counts, saved
 
 
 class NotRegularFile(OSError):

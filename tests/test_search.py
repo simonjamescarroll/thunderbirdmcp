@@ -42,6 +42,63 @@ class SearchTests(MailFixture):
         with self.assertRaises(ValueError):
             self.find("has:attachment", has_attachment=False)
 
+    def conversation(self):
+        """Five messages in three conversations: a starter with two replies, and two on their own."""
+        reply = {"In-Reply-To": "<start@example.test>", "References": "<start@example.test>"}
+        self.folder("INBOX", [
+            mail("start", subject="Budget", body="pangolin figures", Date="Mon, 02 Nov 2026 10:00:00 +0000"),
+            mail("reply1", subject="Re: Budget", body="pangolin reply", Date="Tue, 03 Nov 2026 10:00:00 +0000", **reply),
+            mail("reply2", subject="Re: Budget", body="pangolin again", Date="Wed, 04 Nov 2026 10:00:00 +0000", **reply),
+            mail("alone", subject="Lunch", body="pangolin lunch", Date="Thu, 05 Nov 2026 10:00:00 +0000"),
+            mail("other", subject="Rota", body="nothing to see", Date="Fri, 06 Nov 2026 10:00:00 +0000")])
+        self.refresh()
+
+    def test_a_plain_listing_shows_every_message_and_a_ranked_search_counts_what_it_folds(self):
+        self.conversation()
+        listed = self.find("", folder="INBOX")
+        # No search words: someone listing a folder expects each of its messages.
+        self.assertEqual(len(listed), 5)
+        self.assertEqual(listed.diagnostics["grouping"], {"by": "message", "folded_messages": 0})
+        self.assertTrue(listed.diagnostics["listing"])
+        ranked = self.find("pangolin")
+        # Whichever message ranks first stands for its conversation.
+        self.assertEqual(sorted(row.get("more_in_conversation", 0) for row in ranked), [0, 2])
+        self.assertEqual([row["message_id"] for row in ranked if "more_in_conversation" not in row],
+                         ["<alone@example.test>"])
+        grouping = ranked.diagnostics["grouping"]
+        self.assertEqual((grouping["by"], grouping["folded_messages"]), ("conversation", 2))
+        self.assertIn("deduplicate_threads=false", grouping["note"])
+        self.assertFalse(ranked.diagnostics["listing"])
+
+    def test_grouping_can_be_forced_either_way(self):
+        self.conversation()
+        grouped = self.find("folder:INBOX", deduplicate_threads=True)
+        self.assertEqual((len(grouped), grouped.diagnostics["grouping"]["folded_messages"]), (3, 2))
+        every = self.find("pangolin", deduplicate_threads=False)
+        self.assertEqual(len(every), 4)
+        self.assertNotIn("more_in_conversation", every[0])
+        self.assertEqual(every.diagnostics["grouping"], {"by": "message", "folded_messages": 0})
+
+    def test_folding_counts_only_the_results_returned(self):
+        self.conversation()
+        first = self.find("pangolin", limit=1)
+        self.assertEqual(first.diagnostics["grouping"]["folded_messages"], first[0].get("more_in_conversation", 0))
+
+    def test_a_folder_filter_says_which_folders_it_matched_and_counts_copies(self):
+        self.folder("INBOX", [mail("one"), mail("two"), mail("two")])
+        self.folder("INBOX.sbd/Receipts", [mail("three")])
+        self.folder("Archive", [mail("four")])
+        self.refresh()
+        listed = self.find("", folder="inbox")
+        self.assertEqual(listed.diagnostics["folders_searched"], {"count": 2, "folders": [
+            {"folder": "example.test/INBOX", "messages": 3}, {"folder": "example.test/INBOX/Receipts", "messages": 1}]})
+        # Two copies with one Message-ID are one result; the count says so.
+        self.assertEqual((len(listed), listed.diagnostics["duplicate_copies"]), (3, 1))
+        self.assertNotIn("folders_searched", self.find("").diagnostics)
+        with patch.object(search, "FOLDERS_LISTED", 1):
+            capped = self.find("", folder="inbox").diagnostics["folders_searched"]
+        self.assertEqual((capped["count"], len(capped["folders"])), (2, 1))
+
     def test_account_prefix_is_exact_and_wildcards_are_literal(self):
         self.folder("INBOX", [mail("one", body="scopequasar")])
         self.refresh()

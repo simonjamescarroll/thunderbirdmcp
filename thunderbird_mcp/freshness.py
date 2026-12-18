@@ -120,8 +120,9 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
         return {"error": "Thunderbird's local mail store is unavailable; set TB_PROFILE."}
     if not on_disk and not index.discover_folders(profile, files=False):
         # Another profile than the indexed one, most likely: "up to date" would mislead.
-        return {"error": "The Thunderbird profile in use has no mail folders, so results come from the index as it "
-                         "is. If that is not your profile, set TB_PROFILE; mail_status (`tbmail status`) shows it."}
+        return {"error": "Thunderbird's profile has no downloaded mail folders, so the index was not checked against "
+                         "it. Run `tbmail status` to see which profile is in use; set TB_PROFILE if Thunderbird uses "
+                         "another."}
     result, reason, invalid = {}, None, None
     try:
         seconds = budget_seconds()

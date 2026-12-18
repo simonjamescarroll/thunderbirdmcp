@@ -23,6 +23,7 @@ from typing import Any
 import tomlkit
 
 from . import bridge as _bridge
+from . import profile as _profile
 
 CLIENTS = ("claude", "claude-desktop", "codex", "opencode", "agy", "gemini")
 SERVER_NAME = "thunderbird"
@@ -378,6 +379,23 @@ def build_plan(
         if client == "claude-desktop":
             report["notes"].append("Quit and reopen Claude Desktop to load Thunderbird.")
     if ordinary:
+        # The commands and the server look the profile up themselves on every
+        # run; it is shown here so that a missing or unexpected one is noticed
+        # at install time. An alternate home is searched without the environment.
+        environment = os.environ if use_env else {}
+        try:
+            choice = _profile.locate_profile(home, environment)
+        except FileNotFoundError as error:
+            report["profile"] = {"error": str(error)}
+        else:
+            report["profile"] = {"path": str(choice.path), "source": choice.source}
+            if choice.note():
+                report["profile"]["note"] = choice.note()
+            if environment.get("TB_PROFILE") and clients:
+                report["notes"].append(
+                    "TB_PROFILE is set in this shell. An MCP client starts the server with its own environment: "
+                    "if it does not pass TB_PROFILE on, add it to the thunderbird server's environment in that "
+                    "client's configuration (see docs/installation.md).")
         if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
             report["notes"].append(f"Add {bin_dir} to PATH to run tbmail by name; MCP uses an absolute command.")
         report["notes"].append("Reconnect or reload MCP in an existing agent session after setup; restart it if the client cannot reload. Use tbmail immediately from shell tools. See https://github.com/simonjamescarroll/thunderbirdmcp#reload-an-existing-session.")
@@ -487,6 +505,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.apply and not args.no_index and ordinary:
             report["index"] = build_initial_index(Path(plan["report"]["python"]), Path(plan["report"]["project"]))
         print(json.dumps(report, indent=2, ensure_ascii=False))
+        # The report is long JSON; a profile problem must not be missed in it.
+        problem = report.get("profile", {})
+        if problem.get("error"):
+            print("Warning: " + problem["error"] + "\nThe commands and client entries above do not depend on the "
+                  "profile; no mail can be read until it is found.", file=sys.stderr)
+        elif problem.get("note"):
+            print("Note: " + problem["note"], file=sys.stderr)
         return 0
     except (ValueError, RuntimeError, OSError) as error:
         print(f"Setup failed: {error}", file=sys.stderr)

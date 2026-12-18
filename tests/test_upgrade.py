@@ -60,17 +60,24 @@ class UpgradedIndexStartupTests(MailFixture):
         other.mkdir()
         with patch.dict(os.environ, {"TB_PROFILE": str(other)}):
             self.start()
-            outcome = server._build["outcome"]
-            self.assertEqual((outcome["folders_kept"], outcome["messages_kept"]), (2, 2))
-            self.assertIn("set TB_PROFILE", outcome["notice"])
+            # The refresh at start refuses, and says which profile the index is from.
+            self.assertIn(f"TB_PROFILE={self.profile}", server._build["outcome"]["error"])
             found = server.search_email("wombat", semantic=False, deduplicate_threads=False)
             self.assertEqual(found["count"], 2)
-            self.assertIn("has no mail folders", found["freshness"]["error"])
+            self.assertIn("no downloaded mail folders", found["freshness"]["error"])
             self.assertNotIn("current", found["freshness"])
-            again = server.reindex()
-            self.assertEqual((again["folders_kept"], again["messages_kept"]), (2, 2))
-            self.assertIn("set TB_PROFILE", again["notice"])
-        self.assertEqual(server.search_email("wombat", semantic=False, deduplicate_threads=False)["freshness"]["current"], True)
+            with self.assertRaisesRegex(index.ProfileChanged, "tbmail reindex --full"):
+                server.reindex()
+            # The indexed profile off disk as well: its mail stays, and the result says why.
+            away = self.root / "profile.away"
+            self.profile.rename(away)
+            kept = server.reindex()
+            self.assertEqual((kept["folders_kept"], kept["messages_kept"]), (2, 2))
+            self.assertIn("set TB_PROFILE", kept["notice"])
+            self.assertIn("tbmail reindex --full", kept["notice"])
+            away.rename(self.profile)
+        found = server.search_email("wombat", semantic=False, deduplicate_threads=False)
+        self.assertEqual((found["count"], found["freshness"]["current"]), (2, True))
 
     def test_no_refresh_at_start_where_indexing_is_not_permitted(self):
         self.downgrade_to_version_3()

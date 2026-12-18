@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
-from .profile import Folder, discover_folders, find_profile, is_directory, mail_directories
+from .profile import (Folder, discover_folders, find_profile, is_directory, locate_profile, mail_directories,
+                      mail_stores)
 
 # Cap stored body length so the index stays manageable on huge newsletters.
 MAX_BODY_CHARS = 50_000
@@ -57,6 +58,8 @@ _IDENTITY_CHUNK = 8 * 1024
 _IDENTITY_MAX_BYTES = 256 * 1024
 _HEADERS_END = re.compile(rb"\n\r?\n")
 _HEADER_VALUE = re.compile(rb"(?:[^\r\n]*\r?\n[ \t])*[^\r\n]*")  # Folded lines included.
+# How many skipped messages a folder's record locates (all of them are counted).
+SKIP_EXAMPLES = 20
 SCHEMA_VERSION = 6
 # Lets a search by read/starred state count each folder's messages of unknown
 # state and find the few unread or starred ones without reading every row.
@@ -529,6 +532,38 @@ def parse_message(msg, *, extract_attachments: bool = True, **location) -> Parse
     return item
 
 
+@dataclass
+class FolderAudit:
+    """What a parse found in a folder's file(s), and what it did not index and why.
+
+    Reasons: ``deleted`` (Thunderbird marked the message deleted; it stays in
+    the file until the folder is compacted), ``unparseable`` (Python's email
+    parser raised on it) and ``too_large`` (a Maildir file over the size limit).
+    Skipped messages other than deleted ones are located in ``examples``, up
+    to SKIP_EXAMPLES per folder, by where they are and the error's type only:
+    an error's text can quote the message.
+    """
+    found: int = 0
+    skipped: dict[str, int] = field(default_factory=dict)
+    examples: list[dict] = field(default_factory=list)
+
+    def skip(self, reason: str, **where) -> None:
+        self.skipped[reason] = self.skipped.get(reason, 0) + 1
+        if where and len(self.examples) < SKIP_EXAMPLES:
+            self.examples.append({"reason": reason, **where})
+
+
+def ensure_audit_schema(conn: sqlite3.Connection) -> None:
+    """Add the per-folder record of the last full parse; no existing row changes.
+
+    ``size`` and ``mtime`` are those of the folders row it belongs to: a writer
+    that does not know this table (an older version still running) re-parses a
+    folder without updating it, and the record is then ignored.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS folder_audit(folder TEXT PRIMARY KEY, size INTEGER, mtime REAL,"
+                 " found INTEGER NOT NULL, skipped TEXT NOT NULL)")
+
+
 def _toc_from(file, start: int, first_key: int, deadline: float | None) -> dict:
     """mailbox.mbox._generate_toc, but scanning only from ``start``, a "From " line."""
     linesep = mailbox.linesep
@@ -555,8 +590,13 @@ def _toc_from(file, start: int, first_key: int, deadline: float | None) -> dict:
 
 def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0, *,
                    deadline: float | None = None, extract_attachments: bool = True,
-                   state: bool = False) -> Iterable[ParsedMessage]:
-    """Parse an mbox; ``state`` also reads read/starred state, for folders that keep it."""
+                   state: bool = False, audit: FolderAudit | None = None) -> Iterable[ParsedMessage]:
+    """Parse an mbox; ``state`` also reads read/starred state, for folders that keep it.
+
+    Every message of the file (from ``start``) is counted in ``audit``, and one
+    that is not yielded is recorded there with the reason.
+    """
+    audit = FolderAudit() if audit is None else audit
     box = mailbox.mbox(
         str(mbox_path),
         factory=lambda f: email.message_from_binary_file(f, policy=_POLICY),
@@ -571,21 +611,33 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
             box._toc = _toc_from(box._file, start, first_key, deadline)
             box._next_key = first_key + len(box._toc)
         for key in box.iterkeys():
-            msg = box[key]
-            try:
-                expunged = int(_header(msg, "x-mozilla-status") or "0", 16) & 0x0008
-            except ValueError:
-                expunged = False
-            if expunged:
-                continue
+            audit.found += 1
             # mbox has no public offset API. PartialFile's bounds are optional
             # acceleration only; readers validate identity and can scan instead.
             with box.get_file(key) as source:
                 offset = getattr(source, "_start", None)
                 stop = getattr(source, "_stop", None)
-            yield parse_message(msg, extract_attachments=extract_attachments, source_key=key, source_offset=offset,
-                                source_length=stop - offset if offset is not None and stop is not None else None,
-                                **(_state_at(states, offset) if states else {}))
+            length = stop - offset if offset is not None and stop is not None else None
+            try:
+                msg = box[key]
+                try:
+                    expunged = int(_header(msg, "x-mozilla-status") or "0", 16) & 0x0008
+                except ValueError:
+                    expunged = False
+                if expunged:
+                    audit.skip("deleted")
+                    continue
+                parsed = parse_message(msg, extract_attachments=extract_attachments, source_key=key,
+                                       source_offset=offset, source_length=length,
+                                       **(_state_at(states, offset) if states else {}))
+            except OSError:
+                raise  # The file could not be read: not a property of this message.
+            except Exception as error:
+                # The email parser raises on some malformed headers. One such
+                # message must not stop the folder and every folder after it.
+                audit.skip("unparseable", offset=offset, bytes=length, error=type(error).__name__)
+                continue
+            yield parsed
     finally:
         box.close()
         if states:
@@ -621,10 +673,47 @@ class IndexStats:
     # Folders not on disk whose rows stay because their mail store is not there to judge by.
     folders_kept: int = 0
     messages_kept: int = 0
+    # The Thunderbird profile that was read, and what to know about how it was chosen.
+    profile: Path | None = None
+    profile_note: str | None = None
+    # Folders left as they were because their files changed while being read.
+    deferred: list[str] = field(default_factory=list)
+    # For each folder this run parsed in full: what its files held and what was skipped.
+    audits: dict[str, FolderAudit] = field(default_factory=dict)
 
 
 class _DeadlineReached(Exception):
     pass
+
+
+class ProfileChanged(RuntimeError):
+    """The profile in use is not the one the index was built from."""
+
+
+def other_profile(rows: Iterable, profile: Path, folders: Iterable[Folder]) -> Path | None:
+    """The profile an index was built from, when it is not ``profile`` and is still on disk.
+
+    ``rows`` are the index's folder records and ``folders`` those now on disk.
+    A refresh would then replace the mail of one profile with another's. The
+    recorded folder paths tell: none of them lies in a mail store of
+    ``profile``, and at least one still exists. A profile that was moved or
+    renamed leaves nothing behind and is refreshed as before.
+    """
+    recorded = [row["path"] for row in rows if row["path"]]
+    current = {str(folder.path) for folder in folders}
+    if not recorded or any(path in current for path in recorded):
+        return None
+    # Only an index with no folder in common gets here: compare real paths, as
+    # the same profile can be reached through a link, and a store's emptied
+    # folders are not among those found on disk.
+    stores = [os.path.realpath(root) for root, _ in mail_stores(profile)]
+    if any(real == store or real.startswith(store + os.sep)
+           for real in map(os.path.realpath, recorded) for store in stores):
+        return None
+    kept = next((Path(path) for path in recorded if os.path.exists(path)), None)
+    if kept is None:
+        return None
+    return next((parent.parent for parent in kept.parents if parent.name in ("ImapMail", "Mail")), kept.parent)
 
 
 def is_busy(error: sqlite3.OperationalError) -> bool:
@@ -910,7 +999,10 @@ def reindex(
     policy.require("index", tool="reindex")
     started = time.time()
     budget = deadline - time.monotonic() if deadline is not None else None
-    profile = profile or find_profile()
+    note = None
+    if profile is None:
+        choice = locate_profile()
+        profile, note = choice.path, choice.note()
     # At search time, list Maildir message files only for folders to refresh.
     folders = discover_folders(profile, files=deadline is None)
     # The loop below reuses the name ``folder`` for each discovered folder.
@@ -921,24 +1013,45 @@ def reindex(
     if only is not None:
         selected = [f for f in selected if f.name in only]
     unknown = ValueError(f"Unknown folder: {wanted}. Use a name from `tbmail folders` or the folder's file path.")
-    stats = IndexStats()
+    stats = IndexStats(profile=profile, profile_note=note)
 
     # Folders commit one at a time, so an interrupted first build leaves a
     # usable but partial index. Mark it until a run finishes every folder.
     fresh = not Path(db_path or default_db_path()).expanduser().is_file()
     if scoped and not selected and fresh:
         raise unknown
+    # A profile without mail is the wrong profile or one Thunderbird has not
+    # filled yet. Building an empty index from it would look like success. An
+    # index that has folders still goes on, so that mail deleted since leaves it.
+    no_mail = FileNotFoundError(
+        f"No mail folders were found in the Thunderbird profile {profile}. Local search reads mail that "
+        "Thunderbird has downloaded there. If Thunderbird uses another profile, set TB_PROFILE to that "
+        "profile folder; `tbmail status` shows the one in use.") if not folders and deadline is None else None
+    if no_mail and fresh:
+        raise no_mail
     # A search-time refresh must not wait out another writer's migration lock.
     conn = connect(db_path, deadline=deadline)
     try:
         _wait_at_most(conn, deadline)
         maildir.ensure_schema(conn)
+        ensure_audit_schema(conn)
         if deadline is None:
             conn.execute(_STATE_INDEX)  # An index migrated by a search has none yet.
         if fresh:
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
         conn.commit()
         seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
+        if no_mail and not seen:
+            raise no_mail
+        # Folders are known by name, so another profile's would replace or drop
+        # the indexed ones without a word. Only a full rebuild asks for that.
+        built_from = None if full else other_profile(seen.values(), profile, folders)
+        if built_from is not None:
+            raise ProfileChanged(
+                f"This index was built from the Thunderbird profile {built_from}, but the profile in use is now "
+                f"{profile}. Refreshing would replace the indexed mail. To keep the first, set "
+                f"TB_PROFILE={built_from}. To rebuild the index from {profile}, run `tbmail reindex --full` "
+                "(the reindex tool with full=true).")
         # Discovery skips a folder Thunderbird has emptied to a zero-length file.
         # While it is still indexed it is a valid choice: nothing is parsed and
         # the cleanup below drops its rows.
@@ -982,6 +1095,7 @@ def reindex(
                         continue
                     except OSError:  # Includes SnapshotChanged: still being written.
                         stats.folders_deferred += 1
+                        stats.deferred.append(folder.name)
                         continue
                     listing_seconds[folder.name] = time.monotonic() - listing_started
                 elif not full and time.monotonic() < deadline:
@@ -1084,6 +1198,7 @@ def reindex(
                 if after.st_size != folder.size or after.st_mtime != folder.mtime:
                     conn.rollback()
                     stats.folders_deferred += 1
+                    stats.deferred.append(folder.name)
                     continue
                 conn.execute("UPDATE folders SET keeps_state=1, state_size=?, state_mtime=? WHERE folder=?",
                              (folder.size, folder.mtime, folder.name))
@@ -1110,14 +1225,15 @@ def reindex(
             # Rows written without attachment extraction, which may now carry
             # stale or missing attachment text until a full refresh.
             unextracted = 0
+            audit = FolderAudit()
             if is_maildir:
-                iterator = maildir.iter_messages(folder, conn, fill_state=state, full=full or prior is None or
-                                                 prior["schema_version"] != FOLDER_SCHEMA_VERSION)
+                iterator = maildir.iter_messages(folder, conn, fill_state=state, audit=audit, full=full or prior is None
+                                                 or prior["schema_version"] != FOLDER_SCHEMA_VERSION)
             elif anchor:
-                iterator = _iter_messages(folder.path, anchor["from_offset"], anchor["source_key"],
+                iterator = _iter_messages(folder.path, anchor["from_offset"], anchor["source_key"], audit=audit,
                                           deadline=deadline, extract_attachments=False, state=folder.keeps_state)
             else:
-                iterator = _iter_messages(folder.path, **({} if extract else {"extract_attachments": False}),
+                iterator = _iter_messages(folder.path, audit=audit, **({} if extract else {"extract_attachments": False}),
                                           **({"state": True} if folder.keeps_state else {}))
             try:
                 for m in iterator:
@@ -1197,6 +1313,7 @@ def reindex(
             if changed_during_read:
                 conn.rollback()
                 stats.folders_deferred += 1
+                stats.deferred.append(folder.name)
                 if progress:
                     progress(f"deferred changing folder {folder.name}; retaining prior index")
                 continue
@@ -1244,6 +1361,15 @@ def reindex(
                 (folder.name, str(folder.path), size, mtime, count, int(time.time()), FOLDER_SCHEMA_VERSION,
                  getattr(folder, "dir_mtime", None), *tail, int(folder.keeps_state), *state_baseline),
             )
+            if reconciled:
+                conn.execute("INSERT OR REPLACE INTO folder_audit(folder,size,mtime,found,skipped) VALUES (?,?,?,?,?)",
+                             (folder.name, size, mtime, audit.found,
+                              json.dumps({"counts": audit.skipped, "examples": audit.examples})))
+                stats.audits[folder.name] = audit
+            else:
+                # Only part of the file was read, or its rows await a full
+                # refresh: what the whole file holds is not known until then.
+                conn.execute("DELETE FROM folder_audit WHERE folder=?", (folder.name,))
             conn.commit()
             stats.folders_indexed += 1
             stats.messages_added += count
@@ -1259,13 +1385,15 @@ def reindex(
             live = {f.name for f in folders}
             stale = [] if deadline is not None else sorted(
                 {*seen, *(row[0] for row in conn.execute("SELECT DISTINCT folder FROM emails"))} - live)
-            kept = _store_absent(profile, stale, seen, bool(folders))
+            # A full rebuild is the request to make the index match the profile as it is now.
+            kept = set() if full else _store_absent(profile, stale, seen, bool(folders))
             for name in stale:
                 if name in kept:
                     stats.messages_kept += conn.execute("SELECT count(*) FROM emails WHERE folder = ?", (name,)).fetchone()[0]
                     continue
                 stats.messages_removed += conn.execute("DELETE FROM emails WHERE folder = ?", (name,)).rowcount
                 conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
+                conn.execute("DELETE FROM folder_audit WHERE folder = ?", (name,))
             stats.folders_kept = len(kept)
             stats.folders_removed = len(stale) - len(kept)
             maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
@@ -1307,10 +1435,11 @@ def _store_absent(profile: Path, missing: list[str], recorded: dict, profile_has
     """The folders among ``missing`` whose mail store is not there to say that they are gone.
 
     A folder's file can be missing because Thunderbird deleted the folder, or
-    because its mail is not where this run looks: the mail directory is
-    unmounted or moved away, or the profile is not the one that was indexed
-    (TB_PROFILE unset in this process, and another, empty profile found).
-    Dropping the rows then would empty a good index, embeddings included.
+    because its mail is not where this run looks: a mail directory of the
+    profile is unmounted or moved away, or the profile is an empty one and the
+    indexed profile is not on disk at all (while it is, ``other_profile``
+    stops the run before this). Dropping the rows then would empty a good
+    index, embeddings included.
     """
     if not missing:
         return set()
@@ -1373,7 +1502,12 @@ def build_incomplete(db_path: Path | None = None) -> bool:
 def cli() -> None:
     """`thunderbird-mcp-index` entry point: build the index from the terminal."""
     full = "--full" in sys.argv
-    stats = reindex(full=full, progress=lambda s: print(s, file=sys.stderr))
+    try:
+        stats = reindex(full=full, progress=lambda s: print(s, file=sys.stderr))
+    except (FileNotFoundError, ProfileChanged) as error:
+        # No profile, one without mail, or another than the index was built from:
+        # the message says what to do, a traceback would bury it.
+        raise SystemExit(f"Error: {error}") from None
     print(
         f"done: {stats.messages_added} messages from {stats.folders_indexed} folders"
         f" ({stats.folders_skipped} unchanged) in {stats.seconds}s"

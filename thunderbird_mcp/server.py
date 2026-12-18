@@ -104,6 +104,13 @@ def list_accounts() -> dict:
     imap_list_folders, or draft_email to select it explicitly.
     """
     result = _outgoing.list_accounts()
+    if _policy.current().principal is not None:
+        # Remote principals never receive filesystem paths.
+        result.pop("profile", None)
+        result.pop("profile_note", None)
+        for key in ("error", "warning"):
+            if key in result:
+                result[key] = "Thunderbird's profile or its mail accounts were not found on the server."
     allowed = _policy.current().accounts
     if allowed is not None:
         result = {**result, "accounts": [item for item in result.get("accounts", []) if item.get("account_id") in allowed]}
@@ -117,7 +124,7 @@ def search_email(
     query: str = "", limit: int = 20, folder: str | None = None,
     since: str | None = None, until: str | None = None,
     sender: str | None = None, recipient: str | None = None,
-    semantic: bool = True, deduplicate_threads: bool = True,
+    semantic: bool = True, deduplicate_threads: bool | None = None,
     has_attachment: bool | None = None, attachment: str | None = None,
     account: str | None = None, live_inbox: bool = False, match: str = "auto",
     unread: bool | None = None, starred: bool | None = None,
@@ -134,16 +141,23 @@ def search_email(
     which words to drop. match="all" never falls back; match="any" lists
     both, exact first.
     account limits the search to one account. Separate sender/recipient/folder
-    filters are literal substring matches. since and until accept ISO dates;
-    until includes that whole calendar day.
+    filters are literal substring matches ("INBOX" finds every account's Inbox
+    and its subfolders; diagnostics.folders_searched names them). since and
+    until accept ISO dates; until includes that whole calendar day.
     unread/starred cover Local Folders and POP3 mail only; use
     search_live_email for IMAP accounts.
-    Empty query lists recent mail. Set semantic=False for quick keyword search;
-    set deduplicate_threads=False when you need every matching message.
+    Empty query lists recent mail, one result per message. A query with words
+    returns one result per conversation; more_in_conversation counts the
+    matching messages it stands for. deduplicate_threads=False lists every
+    matching message; True also groups a listing.
+    Set semantic=False for quick keyword search.
     Use get_email(reference=...) for the body, get_thread for its conversation,
     and get_email_reference for a citation you can reuse in another session.
     freshness says how current results are. live_inbox=True also lists newer
     IMAP INBOX matches separately, unranked.
+    diagnostics.uncompacted, when present, counts result folders whose file
+    still holds mail the user deleted or moved in Thunderbird: results from
+    them can include such mail; list_folders has the rest.
     """
     building = _index_build_status()
     if not _index.default_db_path().is_file():
@@ -175,6 +189,10 @@ def search_email(
         result["snippet"] = result.get("snippet", "").replace("\x02", "»").replace("\x03", "«")
     response = {"count": len(results), "results": results,
                 "diagnostics": getattr(results, "diagnostics", {}), "freshness": fresh}
+    # An IMAP folder's file keeps deleted and moved mail until it is compacted,
+    # and nothing in the file tells such a message from a current one.
+    if stale_mail := _status.uncompacted({result["folder_path"] for result in results}):
+        response["diagnostics"]["uncompacted"] = stale_mail
     state, notices = response["diagnostics"].get("state", {}), []
     if state.get("unavailable"):
         # Nothing searched keeps this state: say so, not "no unread mail".
@@ -293,7 +311,18 @@ def export_attachment(reference: str, attachment_id: str, destination: str) -> d
 
 @mcp.tool(annotations=READ_LOCAL)
 def list_folders(account: str | None = None) -> dict:
-    """List the actual indexed folders and current message counts."""
+    """List the actual indexed folders and current message counts.
+
+    For a folder parsed in full by this version, in_file is the number of
+    messages its file held and skipped counts those not indexed, by reason:
+    deleted (marked deleted in Thunderbird, in the file until it is compacted),
+    unparseable or too_large; skipped_at locates the latter two.
+    thunderbird is Thunderbird's own count of the folder, when it is current;
+    cause explains a difference from messages: awaiting_compaction (an IMAP
+    folder's file still holds mail deleted or moved in Thunderbird, which is
+    indexed until the user compacts the folder in Thunderbird and reindexes)
+    or not_downloaded (not in the file; live search can read it).
+    """
     if not _index.default_db_path().is_file():
         return {"error": "Index not built yet. Run reindex first.", "folders": []}
     conn = _index.connect(read_only=True)
@@ -308,9 +337,14 @@ def list_folders(account: str | None = None) -> dict:
             "FROM emails e LEFT JOIN folders f ON e.folder=f.folder "
             + where + "GROUP BY e.folder ORDER BY e.folder", params
         ).fetchall()
+        audits = _status.folder_audits(conn)
+        compared = _status.thunderbird_differences(conn, {r["folder"] for r in rows})
         folders = [{"folder": r["folder"], "messages": r["messages"],
                     "indexed": (dt.datetime.fromtimestamp(r["indexed_at"], dt.timezone.utc).isoformat()
-                                if r["indexed_at"] else None)} for r in rows]
+                                if r["indexed_at"] else None),
+                    **audits.get(r["folder"], {}),
+                    **{key: value for key, value in compared.get(r["folder"], {}).items() if key != "indexed"}}
+                   for r in rows]
         return {"folder_count": len(folders),
                 "total_messages": sum(r["messages"] for r in folders), "folders": folders}
     finally:
@@ -368,7 +402,8 @@ def _kept(stats) -> dict:
         f"{stats.folders_kept} indexed folder(s) with {stats.messages_kept} message(s) were not found in the "
         "Thunderbird profile in use, and neither was the mail directory they were indexed from, so they stay in "
         "the index. If that is not your profile, set TB_PROFILE to the right one, also for the MCP client; "
-        "mail_status (`tbmail status`) shows the profile in use.")}
+        "`tbmail status` shows the profile in use. To drop them instead, run `tbmail reindex --full` "
+        "(the reindex tool with full=true).")}
 
 
 def _start_background_build(full: bool) -> dict:
@@ -415,6 +450,11 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
     semantic vectors, which can take several minutes. folder (a list_folders
     name) refreshes only that folder, right away; while a background build is
     running it is not refreshed and the result says so.
+    folders lists each folder parsed by this call: in_file (messages its file
+    holds), indexed, and skipped by reason (deleted: marked deleted in
+    Thunderbird and awaiting compaction; unparseable; too_large), with
+    thunderbird and cause as in list_folders.
+    deferred_folders changed while being read and keep their previous index.
     """
     with _build_lock:
         running = bool(_build) and not _build.get("finished")
@@ -430,16 +470,41 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
             result["notice"] = (f"{folder} was not refreshed because a background build is running; "
                                 "call reindex with this folder again when it has finished.")
         return result
-    stats = _index.reindex(full=full, folder=folder)
+    try:
+        stats = _index.reindex(full=full, folder=folder)
+    except (FileNotFoundError, _index.ProfileChanged):
+        if _policy.current().principal is None:
+            raise
+        # These messages name profile folders, which remote principals never receive.
+        raise RuntimeError("The server's Thunderbird profile is missing, has no mail, or is not the one its "
+                           "index was built from. Its operator can run `tbmail status`.") from None
     result = {"folders_indexed": stats.folders_indexed,
               "folders_unchanged": stats.folders_skipped,
               "messages_added": stats.messages_added, "seconds": stats.seconds,
               "folders_deferred": getattr(stats, "folders_deferred", 0)}
+    # Which profile was read; remote principals never receive filesystem paths.
+    if _policy.current().principal is None and getattr(stats, "profile", None):
+        result["profile"] = str(stats.profile)
+        if stats.profile_note:
+            result["profile_note"] = stats.profile_note
     if getattr(stats, "state_refreshed", 0):
         result["folders_state_refreshed"] = stats.state_refreshed
     if getattr(stats, "folders_removed", 0):
         result.update(folders_removed=stats.folders_removed, messages_removed=stats.messages_removed)
     result.update(_kept(stats))
+    if getattr(stats, "deferred", None):
+        result["deferred_folders"] = stats.deferred
+    if getattr(stats, "audits", None):
+        conn = _index.connect(read_only=True)
+        try:
+            compared = _status.thunderbird_differences(conn, set(stats.audits))
+        finally:
+            conn.close()
+        result["folders"] = [
+            {"folder": name, "indexed": audit.found - sum(audit.skipped.values()),
+             **_status.audit_entry(audit.found, audit.skipped, audit.examples),
+             **{key: value for key, value in compared.get(name, {}).items() if key != "indexed"}}
+            for name, audit in sorted(stats.audits.items())]
     if last:
         result["last_background_build"] = last["outcome"]
     if embeddings:
@@ -700,12 +765,14 @@ def manage_folder(action: str, folder: str, destination: str | None = None,
 def search_page(query: str = "", source: str = "local", limit: int = 20,
                 cursor: str | None = None, account: str | None = None,
                 scopes: list[dict] | None = None, filters: dict | None = None,
-                semantic: bool = False, deduplicate_threads: bool = True,
+                semantic: bool = False, deduplicate_threads: bool | None = None,
                 match: str = "auto") -> dict:
     """Search a stable one-hour snapshot; use next_cursor for continuation and inspect coverage.
 
-    Local snapshots retain up to 5000 ranked results; query syntax and match
-    work as in search_email. Live searches accept up to
+    Local snapshots retain up to 5000 ranked results; query syntax, match and
+    deduplicate_threads work as in search_email, and so do more_in_conversation,
+    diagnostics.grouping and diagnostics.uncompacted, which describe the whole
+    snapshot on every page. Live searches accept up to
     ten explicit {account, folder} scopes and return partial failures. New mail
     does not shift pages; moved/deleted live messages appear in page_errors.
     coverage_complete is false when matches were left out of the snapshot, or

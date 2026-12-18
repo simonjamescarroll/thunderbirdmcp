@@ -78,6 +78,26 @@ class MaildirTests(unittest.TestCase):
         parse.assert_not_called()
         self.assertEqual(self.rows(), before)
 
+    def test_skipped_message_files_are_counted_and_located_on_every_refresh(self):
+        self.message("good")
+        deleted = self.message("deleted")
+        deleted.write_bytes(b"X-Mozilla-Status: 0009\r\n" + deleted.read_bytes())
+        self.message("huge", body="x" * 4096)
+        self.message("broken")
+        real = index.parse_message
+
+        def parse(message, **options):
+            if message["message-id"] == "<broken@example.test>":
+                raise IndexError("string index out of range")
+            return real(message, **options)
+        for _ in range(2):  # Skipped files have no checkpoint: each refresh that parses the folder finds them again.
+            with patch.object(maildir, "MAX_MESSAGE_BYTES", 2048), patch.object(index, "parse_message", side_effect=parse):
+                audit = self.refresh(full=True).audits["example.test/INBOX"]
+            self.assertEqual([row["message_id"] for row in self.rows()], ["<good@example.test>"])
+            self.assertEqual((audit.found, audit.skipped), (4, {"unparseable": 1, "deleted": 1, "too_large": 1}))
+            self.assertEqual(sorted((item["reason"], item["file"], item.get("error")) for item in audit.examples),
+                             [("too_large", "cur/huge", None), ("unparseable", "cur/broken", "IndexError")])
+
     def test_incremental_refresh_only_parses_changed_message_files(self):
         first = self.message("first")
         self.message("second")

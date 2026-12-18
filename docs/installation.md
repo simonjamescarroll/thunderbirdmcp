@@ -8,8 +8,10 @@ directly and does not need a local index.
 
 ## Requirements
 
-- Python 3.10 or later; CI covers 3.10–3.12 on Linux and 3.12 on macOS,
-  with a separate native Windows installation job on 3.12.
+- Python 3.10 or later; CI covers 3.10–3.13 on Linux and 3.12 on macOS,
+  with a separate native Windows installation job on 3.12. The commands below
+  name 3.12 as an example, not a requirement: on Linux any of 3.10 to 3.13
+  is tested.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) for the commands below.
 - Thunderbird for account settings and, for local search, downloaded messages.
 - A working system keyring for stored IMAP/SMTP credentials.
@@ -90,6 +92,87 @@ the same wheel, a source distribution and `SHA256SUMS`; install a downloaded whe
 with `uv tool install --python 3.12 ./thunderbird_mcp-<version>-py3-none-any.whl`.
 Dependencies are downloaded during installation. The source distribution includes
 the demo, tests, and dependency lock.
+
+## Which Thunderbird profile is read
+
+`TB_PROFILE`, when set, names the profile folder (the one that contains
+`prefs.js`) and nothing else is looked at. Otherwise `profiles.ini` is read in
+each of these places:
+
+| Installation | Location of `profiles.ini` |
+| --- | --- |
+| Linux package or tarball | `~/.thunderbird`; `$XDG_CONFIG_HOME/thunderbird` or `~/.config/thunderbird`, which Thunderbird 154 and later use for a new installation when `~/.thunderbird` does not exist; `~/.mozilla-thunderbird` |
+| Snap (Ubuntu's default) | `~/snap/thunderbird/common/.thunderbird`; also `~/snap/thunderbird/current/.config/thunderbird` |
+| Flatpak | `~/.var/app/<ID>/.thunderbird` for `org.mozilla.Thunderbird`, `org.mozilla.thunderbird` and `org.mozilla.thunderbird_esr` |
+| macOS | `~/Library/Thunderbird` |
+| Windows | `%APPDATA%\Thunderbird` |
+
+Within one location the profile that holds mail is used, and if several do,
+the one with the largest mail store, as in earlier versions. That is not
+always the profile Thunderbird opens by default (the `Default=` of its
+`[Install…]` section when all such sections agree, otherwise the profile
+marked `Default=1`). When it is not, `tbmail status` names Thunderbird's
+default (`profile.thunderbird_default`) with a warning, and `tbmail accounts`
+and `tbmail reindex` carry the same text as `profile_note`; set `TB_PROFILE`
+to read that profile instead.
+
+More than one location can hold a profile: a system moved from the `.deb`
+package to the Snap can have both the old `~/.thunderbird` and the Snap's
+copy. A profile with mail is preferred to one without, and among profiles with mail the one
+Thunderbird wrote to most recently (the newer `prefs.js` or `session.json`)
+is used, so a copy that Thunderbird no longer opens is not read. Nothing is
+chosen silently: `tbmail status` shows the profile in use (`profile.path`),
+the `profiles.ini` that listed it (`profile.source`), any other profile that
+was passed over (`profile.also_found`) and a warning that says how to choose
+another. `tbmail accounts`, `tbmail reindex` and `thunderbird-mcp-setup` show
+the profile path as well.
+
+When no profile is found, `tbmail accounts`, `tbmail reindex` and
+`tbmail status` say so, list the places above and exit with an error; setup
+still installs the commands and client entries and prints the same warning
+after its report. `tbmail reindex` also refuses to build an index from a
+profile that has no mail folders. To choose the profile yourself:
+
+```bash
+export TB_PROFILE="$HOME/snap/thunderbird/common/.thunderbird/xxxxxxxx.default"
+tbmail status
+```
+
+An index belongs to the profile it was built from. If another profile is found
+later (a different `TB_PROFILE`, or another location that Thunderbird has
+used more recently) while the first is still on disk, `tbmail reindex`, the
+`reindex` tool and the refresh before a search stop instead of replacing the
+indexed mail, and searches go on reading the index as it is. The message
+names both profiles, and `tbmail status` shows the first as
+`index.built_from`. Then either keep the index or rebuild it:
+
+```bash
+export TB_PROFILE=/path/to/the/profile/the/index/was/built/from   # keep it
+tbmail reindex --full                                             # or rebuild from the profile now in use
+```
+
+A profile that was moved or renamed is not held back: nothing of it is left at
+the old path, and its folders are parsed once at the new one.
+
+Notes for confined installations:
+
+- **Snap.** Thunderbird runs with its home set to `~/snap/thunderbird/common`,
+  so the profile and all downloaded mail are below that directory. This
+  project reads those files as an ordinary program in your account and needs
+  no Snap interface. The second Snap location in the table is derived from
+  the Snap's packaging for Thunderbird 154 and later and has not been seen on
+  a real installation.
+- **Flatpak.** Thunderbird's Troubleshooting Information page shows
+  `~/.thunderbird/…` because that is the path inside its sandbox. On the host
+  the same folder is `~/.var/app/<ID>/.thunderbird/…`; use that for
+  `TB_PROFILE`.
+- **A confined AI client.** The MCP server runs inside whatever starts it. A
+  strictly confined Snap with only the `home` interface cannot read hidden
+  directories in your home or another Snap's `~/snap/…` data, so a server
+  started by such a client finds no profile even when `tbmail` in a terminal
+  does. Compare `tbmail status` with the `mail_status` tool.
+- The optional [add-on bridge](bridge.md) has not been tried with Snap or
+  Flatpak builds of Thunderbird.
 
 ## Connect credentials and check the account
 
@@ -196,7 +279,8 @@ checks that the source profile is unchanged. Dependency installation can access
 the package index; subsequent application checks block external connections.
 No live message is sent.
 
-If automatic profile discovery selects the wrong profile, set `TB_PROFILE` to
+If [automatic profile discovery](#which-thunderbird-profile-is-read) selects the
+wrong profile, set `TB_PROFILE` to
 the directory containing Thunderbird's `prefs.js`. Thunderbird's Troubleshooting
 Information page shows its profile directory. Keep that environment setting when
 starting both terminal commands and your AI client; setting it in one shell does
@@ -210,9 +294,13 @@ commands can use `--account`.
 
 | Symptom | Check |
 | --- | --- |
-| Profile not found | Set `TB_PROFILE` to the profile directory and run `tbmail accounts`. |
-| `reindex` reports `folders_kept`, or a search says the profile has no mail folders | The process is using another profile than the one that was indexed, or a mail directory is missing. Nothing was removed from the index. Set `TB_PROFILE` for that process too (for an AI client, in the `thunderbird` server's environment); `tbmail status` shows the profile in use. |
+| Profile not found | The message lists the [places that were searched](#which-thunderbird-profile-is-read). Set `TB_PROFILE` to the profile directory and run `tbmail status`. |
+| `tbmail reindex` says no mail folders were found, or `tbmail accounts` says no accounts are configured | The profile in use is empty. `tbmail status` shows which one it is; if Thunderbird uses another (Snap, Flatpak, a second profile), set `TB_PROFILE` to it. |
+| `tbmail reindex` says the index was built from another profile | Discovery now finds a different profile than the one indexed. Set `TB_PROFILE` to the profile named first to keep the index, or run `tbmail reindex --full` to rebuild it from the one in use ([details](#which-thunderbird-profile-is-read)). |
+| Thunderbird is a Snap or Flatpak | Both are found automatically; see the [notes for confined installations](#which-thunderbird-profile-is-read). |
+| `tbmail reindex` reports `folders_kept` | Indexed folders were not found, and neither was the mail directory they came from (unmounted, moved, or another profile is in use). Nothing was removed. Set `TB_PROFILE` for that process too (for an AI client, in the `thunderbird` server's environment); `tbmail status` shows the profile in use. `tbmail reindex --full` drops them instead. |
 | Local search has no recent messages | Let Thunderbird download the folders, then run `tbmail reindex`; use `--live` for current server mail. |
+| A folder shows more or fewer messages than in Thunderbird | Run `tbmail folders`: it compares the index, the folder's file and Thunderbird's own count. On IMAP, deleted or moved mail stays in the file until you compact the folder in Thunderbird; then run `tbmail reindex`. See the [FAQ](faq.md#why-does-a-folder-list-more-or-fewer-messages-than-thunderbird-shows). |
 | One mailbox must be searchable right away | Run `tbmail reindex --folder NAME` with a name from `tbmail folders`; only that folder is parsed. |
 | Maildir profile | Reindex to discover `cur` and `new` files. Temporary files are excluded. |
 | Credential or keyring error | Run from your logged-in desktop session and set credentials for the selected account and protocol. |
