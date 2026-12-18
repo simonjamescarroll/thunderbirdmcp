@@ -337,6 +337,35 @@ class ImportTests(unittest.TestCase):
                 self.assertIn(f"no {name}", result["error"])
         self.assertEqual(self.writes, [])
 
+    def test_profile_files_must_be_regular_and_bounded(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        make_profile(outside)
+        make_profile(self.profile)
+        (self.profile / "logins.json").unlink()
+        (self.profile / "logins.json").symlink_to(outside / "logins.json")
+        code, result = self.run_json()
+        self.assertEqual(code, 1)
+        self.assertIn("logins.json is not a regular file", result["error"])
+        self.assertCleanedUp()
+        self.reset_profile()
+        (self.profile / "cert9.db").unlink()
+        os.mkfifo(self.profile / "cert9.db")
+        code, result = self.run_json()
+        self.assertIn("cert9.db is not a regular file", result["error"])
+        self.reset_profile()
+        logins = (self.profile / "logins.json").read_bytes()
+        (self.profile / "logins.json").write_bytes(logins + b" " * (16 * 1024 * 1024))
+        code, result = self.run_json()
+        self.assertIn("logins.json is larger than 16 MiB", result["error"])
+        self.reset_profile()
+        with (self.profile / "key4.db").open("r+b") as stream:
+            stream.truncate(65 * 1024 * 1024)
+        code, result = self.run_json()
+        self.assertIn("key4.db is larger than 64 MiB", result["error"])
+        self.assertEqual(self.writes, [])
+        self.assertCleanedUp()
+
     def test_logins_from_another_key_database_report_errors_without_secrets(self):
         other = self.root / "other"
         other.mkdir()

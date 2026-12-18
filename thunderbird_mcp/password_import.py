@@ -27,6 +27,7 @@ import ctypes.util
 import json
 import os
 import shutil
+import stat
 import signal
 import string
 import sys
@@ -39,7 +40,8 @@ from . import bridge, caldav, calendars, outgoing
 from .profile import find_profile
 
 _NSS_INIT_READONLY, _NSS_INIT_NOMODDB, _NSS_INIT_NOROOTINIT = 0x1, 0x4, 0x10
-_MAX_LOGINS_BYTES = 16 * 1024 * 1024
+_MIB = 1024 * 1024
+_LIMITS = {"logins.json": 16 * _MIB, "key4.db": 64 * _MIB, "cert9.db": 64 * _MIB}
 _PACKAGE_HINT = "install the NSS library (Debian/Ubuntu: libnss3; Fedora/Arch/openSUSE: nss)"
 _ALREADY = "already in the keyring; use --force to overwrite"
 
@@ -112,12 +114,6 @@ class _SavedLogins:
 
     def _open(self):
         self.lib = load_nss()
-        names = ("logins.json", "key4.db", "cert9.db")
-        for name in names:
-            if not (self.profile / name).is_file():
-                hint = " (profiles older than Thunderbird 58 use key3.db, which is not supported)" \
-                    if name == "key4.db" and (self.profile / "key3.db").is_file() else ""
-                raise RuntimeError(f"The Thunderbird profile has no {name}; nothing to import{hint}")
         base = next((path for path in bridge.runtime_bases() if bridge._private_base(path)), None)
         if base is None:
             # TMPDIR may be shared, persistent or on a network mount; the copy can decrypt every saved password.
@@ -125,13 +121,10 @@ class _SavedLogins:
                                "($XDG_RUNTIME_DIR or /run/user/<uid>, owned by you and closed to others); "
                                "none was found. Use tbmail password-set instead.")
         self.directory = Path(tempfile.mkdtemp(prefix="tbmail-logins-", dir=base))
-        for name in names:
-            with (self.profile / name).open("rb") as source, \
-                    os.fdopen(os.open(self.directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as copy:
-                shutil.copyfileobj(source, copy)
+        for name, limit in _LIMITS.items():
+            self._copy(name, limit)
         try:
-            with (self.directory / "logins.json").open(encoding="utf-8") as stream:
-                data = json.loads(stream.read(_MAX_LOGINS_BYTES + 1))
+            data = json.loads((self.directory / "logins.json").read_bytes().decode("utf-8"))
             self.logins = [login for login in data["logins"] if isinstance(login, dict)]
         except (ValueError, KeyError, TypeError):
             raise RuntimeError("Thunderbird's logins.json is not a readable login store") from None
@@ -151,6 +144,27 @@ class _SavedLogins:
         if locked:
             raise RuntimeError("This Thunderbird profile has a primary password; importing its saved passwords "
                                "is not supported. Use tbmail password-set for each account instead.")
+
+    def _copy(self, name: str, limit: int) -> None:
+        # No symlink, FIFO or device: it could point outside the profile or block forever.
+        try:
+            descriptor = os.open(self.profile / name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            hint = " (profiles older than Thunderbird 58 use key3.db, which is not supported)" \
+                if name == "key4.db" and (self.profile / "key3.db").is_file() else ""
+            raise RuntimeError(f"The Thunderbird profile has no {name}; nothing to import{hint}") from None
+        except OSError:
+            raise RuntimeError(f"The profile's {name} is not a regular file; nothing imported") from None
+        with os.fdopen(descriptor, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise RuntimeError(f"The profile's {name} is not a regular file; nothing imported")
+            with os.fdopen(os.open(self.directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as copy:
+                copied = 0
+                while chunk := source.read(_MIB):
+                    copied += len(chunk)
+                    if copied > limit:
+                        raise RuntimeError(f"The profile's {name} is larger than {limit // _MIB} MiB; nothing imported")
+                    copy.write(chunk)
 
     def __exit__(self, *exc):
         self.closing = True
