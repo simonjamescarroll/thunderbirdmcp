@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextvars
 import datetime as dt
 import json
-import sqlite3
+import logging
 import threading
 import time
 from email.utils import getaddresses
@@ -48,6 +48,8 @@ approval. With other people on the event they are outward-facing: the calendar
 server may email them at once. Never claim an invitation, update or
 cancellation was sent unless the result reports it.
 """
+
+_logger = logging.getLogger(__name__)
 
 mcp = _policy.PolicyFastMCP("thunderbird", instructions=INSTRUCTIONS, log_level="WARNING")
 READ_LOCAL = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
@@ -482,10 +484,14 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
         return result
     try:
         stats = _index.reindex(full=full, folder=folder)
-    except (OSError, _index.ProfileChanged, sqlite3.Error):
-        if _policy.current().principal is None:
+    except Exception as error:
+        # A remote principal is told its own mistake (a folder it named) and what its
+        # policy refuses. Any other error can name profile folders and files, also one
+        # nobody foresaw: its text stays in this server's log.
+        if (_policy.current().principal is None or isinstance(error, _policy.PolicyError)
+                or isinstance(error, ValueError) and str(error).startswith("Unknown folder:")):
             raise
-        # These messages name profile folders and files, which remote principals never receive.
+        _logger.warning("Reindex failed for a remote principal", exc_info=True)
         raise RuntimeError("Reindex failed: " + _REMOTE_BUILD_ERROR + ".") from None
     result = {"folders_indexed": stats.folders_indexed,
               "folders_unchanged": stats.folders_skipped,

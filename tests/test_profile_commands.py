@@ -263,6 +263,27 @@ class ProfileCommandTests(unittest.TestCase):
             server.reindex()
         self.assertNotIn(str(self.home), str(refused.exception))
 
+    def test_unexpected_refresh_errors_reach_a_remote_principal_without_their_text(self):
+        self.snap_profile()
+        remote = policy.Policy(policy.current().profile, policy.current().tools, None, None, "remote-user")
+        where = str(self.home / "snap")
+        for error in (RuntimeError(f"Symlink loop from '{where}/Mail'"), KeyError(where), MemoryError(where)):
+            with self.subTest(error=type(error).__name__), patch.object(index, "reindex", side_effect=error):
+                with patch.object(policy, "current", return_value=remote), self.assertLogs("thunderbird_mcp.server") as log, \
+                        self.assertRaises(RuntimeError) as refused:
+                    server.reindex()
+                self.assertNotIn(where, str(refused.exception))
+                self.assertIn(type(error).__name__, "".join(log.output))  # the detail stays in the server's log
+                with self.assertRaises(type(error)):  # and with the operator at the terminal
+                    server.reindex()
+        # What the caller may know is still said: its own mistake, and what its policy refuses.
+        with patch.object(policy, "current", return_value=remote):
+            with self.assertRaisesRegex(ValueError, "Unknown folder: Nowhere"):
+                server.reindex(folder="Nowhere")
+            with patch.object(index, "reindex", side_effect=policy.PolicyError("reindex is not permitted")), \
+                    self.assertRaisesRegex(policy.PolicyError, "not permitted"):
+                server.reindex()
+
     def test_remote_principals_receive_no_profile_path(self):
         folder = self.snap_profile()
         remote = policy.Policy(policy.current().profile, policy.current().tools, None, None, "remote-user")
