@@ -210,6 +210,15 @@ class FreshnessTests(MailFixture):
         away.rename(self.profile / "ImapMail")
         self.assertEqual((wombat()["freshness"]["current"], "absent" in wombat()["freshness"]), (True, False))
 
+    def test_filter_that_matches_no_folder_is_not_a_profile_without_mail(self):
+        # The profile has downloaded mail; only this folder or account filter finds none of it.
+        for scope in ({"folder": "NoSuchFolder"}, {"account": "account2"}):
+            with self.subTest(scope=scope):
+                found = server.search_email("platypus", semantic=False, **scope)
+                self.assertEqual(found["count"], 0)
+                self.assertNotIn("error", found["freshness"])
+                self.assertTrue(found["freshness"]["current"])
+
     def test_cli_mirrors_freshness_in_one_line_and_json(self):
         args = cli.parser().parse_args(["search", "platypus", "--keyword"])
         result = cli.dispatch(args)
