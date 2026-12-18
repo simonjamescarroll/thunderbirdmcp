@@ -2,8 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- **Per-folder tally of what was indexed and what was not.** Every message a
+  folder's file holds is now indexed or counted as skipped with its reason:
+  `deleted` (marked deleted by Thunderbird, in the file until the folder is
+  compacted). `tbmail reindex` prints, for each
+  folder it parsed, `NAME: 45 indexed of 49 in the file` and the skipped
+  counts; `tbmail folders` / `list_folders` report the same record afterwards
+  (`in_file`, `skipped`), `tbmail status` totals it in
+  `index.skipped_messages`, and
+  the `reindex` tool returns `folders` and `deferred_folders` (folders that
+  changed while being read, previously only counted). The record lives in a
+  new `folder_audit` table, added in place without a schema migration; a
+  folder gets one when this version parses it in full (`tbmail reindex --full`
+  for folders that have not changed since an earlier version) (#12).
+
 ### Changed
 
+- **`tbmail reindex` and `tbmail folders` print a summary, not JSON.** As with
+  every command, `--json` gives the structured result; scripts that read the
+  output of these two without `--json` need to add it.
 - **A folder listing shows every message.** A search without search words
   (filters only, such as `tbmail search --folder INBOX`) returned one result per
   conversation, like a ranked search, and said nothing about it: a folder of 45

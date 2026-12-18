@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.metadata
+import json
 import sqlite3
 from pathlib import Path
 
@@ -15,6 +16,30 @@ def _iso(timestamp: int | float | None) -> str | None:
     if timestamp is None or timestamp == 0:
         return None
     return dt.datetime.fromtimestamp(timestamp, dt.timezone.utc).isoformat()
+
+
+def audit_entry(found: int, skipped: dict, examples: list) -> dict:
+    """One folder's parse record as the tools report it; empty parts are left out."""
+    return {"in_file": found, **({"skipped": skipped} if skipped else {}),
+            **({"skipped_at": examples} if examples else {})}
+
+
+def folder_audits(conn) -> dict[str, dict]:
+    """For each folder parsed in full: the messages its file held and those not indexed, by reason.
+
+    A folder is left out when it has no record (indexed by an earlier version,
+    or last refreshed in part by a search) or its record belongs to another
+    state of the file. The next refresh that parses the folder writes one;
+    ``tbmail reindex --full`` does for every folder.
+    """
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='folder_audit'").fetchone():
+        return {}
+    audits = {}
+    for row in conn.execute("SELECT a.folder, a.found, a.skipped FROM folder_audit a JOIN folders f"
+                            " ON f.folder=a.folder AND f.size IS a.size AND f.mtime IS a.mtime"):
+        skipped = json.loads(row["skipped"])
+        audits[row["folder"]] = audit_entry(row["found"], skipped["counts"], skipped["examples"])
+    return audits
 
 
 def mail_status(check_network: bool = False, account: str | None = None) -> dict:
@@ -69,6 +94,16 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
             })
             if changed or missing:
                 result["warnings"].append("The index needs a refresh from Thunderbird's local mail.")
+            audits = folder_audits(conn)
+            skipped: dict[str, int] = {}
+            for audit in audits.values():
+                for reason, count in audit.get("skipped", {}).items():
+                    skipped[reason] = skipped.get(reason, 0) + count
+            # Folders without a record were last parsed by an earlier version.
+            result["index"]["skipped_messages"] = {"folders_checked": len(audits), **skipped}
+            unindexed = sum(count for reason, count in skipped.items() if reason != "deleted")
+            if unindexed:
+                result["warnings"].append(f"{unindexed} message(s) could not be indexed; tbmail folders shows where.")
             exists = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='embeddings'"
             ).fetchone()

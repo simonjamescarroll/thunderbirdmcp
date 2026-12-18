@@ -31,6 +31,29 @@ class CliTests(unittest.TestCase):
                          {"full": False, "embeddings": False, "folder": "example.test/INBOX"})
         self.assertEqual(reindex.call_args_list[1].kwargs, {"full": True, "embeddings": False, "folder": None})
 
+    def test_reindex_and_folders_are_readable(self):
+        args = cli.parser().parse_args(["reindex"])
+        result = {"folders_indexed": 2, "folders_unchanged": 3, "messages_added": 7, "seconds": 0.5, "folders_deferred": 1,
+                  "folders_state_refreshed": 1, "folders_removed": 1, "messages_removed": 4,
+                  "deferred_folders": ["example.test/Busy"], "folders": [
+                      {"folder": "example.test/INBOX", "indexed": 5, "in_file": 7, "skipped": {"deleted": 2}},
+                      {"folder": "example.test/Sent", "indexed": 2, "in_file": 2}]}
+        self.assertEqual(cli.render(result, args).splitlines(), [
+            "Parsed 2 folder(s) (7 messages) in 0.5s; 3 unchanged; read/starred state re-read in 1",
+            "Removed 1 folder(s) no longer on disk (4 messages)",
+            "example.test/INBOX: 5 indexed of 7 in the file",
+            "  2 not indexed: deleted in Thunderbird, in the file until the folder is compacted",
+            "example.test/Sent: 2 indexed of 2 in the file",
+            "Changed while being read, previous index kept (run tbmail reindex again): example.test/Busy"])
+        # A background build's answer, and live folders, have no such shape and stay JSON.
+        self.assertEqual(json.loads(cli.render({"status": "started"}, args)), {"status": "started"})
+        folders = cli.parser().parse_args(["folders"])
+        self.assertEqual(json.loads(cli.render({"account_id": "a", "folders": []}, folders))["account_id"], "a")
+        listed = {"folder_count": 1, "total_messages": 3, "folders": [{"folder": "example.test/Old", "messages": 3}]}
+        self.assertEqual(cli.render(listed, folders).splitlines(),
+                         ["1 folders, 3 messages indexed", "example.test/Old: 3 indexed"])
+        self.assertEqual(json.loads(cli.render(listed, cli.parser().parse_args(["--json", "folders"]))), listed)
+
     def test_save_draft_dispatches_without_sending(self):
         with patch("thunderbird_mcp.server.save_draft_to_thunderbird", return_value={"saved": True}) as save, patch("thunderbird_mcp.server.send_draft") as send:
             self.assertTrue(cli.dispatch(cli.parser().parse_args(["save-draft", "abc"]))["saved"])

@@ -62,6 +62,15 @@ class MaildirTests(unittest.TestCase):
         self.assertTrue((self.folder / "new" / "second").exists())
         self.assertTrue((self.folder / "tmp" / "temporary-secret").exists())
 
+    def test_message_files_deleted_in_thunderbird_are_counted_on_every_refresh(self):
+        self.message("good")
+        deleted = self.message("deleted")
+        deleted.write_bytes(b"X-Mozilla-Status: 0009\r\n" + deleted.read_bytes())
+        for _ in range(2):  # A skipped file has no checkpoint: each parse of the folder finds it again.
+            audit = self.refresh(full=True).audits["example.test/INBOX"]
+            self.assertEqual([row["message_id"] for row in self.rows()], ["<good@example.test>"])
+            self.assertEqual((audit.found, audit.skipped, audit.examples), (2, {"deleted": 1}, []))
+
     def test_incremental_refresh_only_parses_changed_message_files(self):
         first = self.message("first")
         self.message("second")

@@ -604,6 +604,19 @@ during parsing, its previous index is kept for the next refresh. Threads use
 Message-ID/References/In-Reply-To relationships rather than merging unrelated
 messages with the same subject.
 
+Every message a folder's file holds is either indexed or counted as skipped
+with the reason, and `tbmail reindex` prints the tally for each folder it
+parsed: `mail.example.org/INBOX: 45 indexed of 49 in the file`. The reason is
+`deleted`: a Local Folders or POP3 message deleted in Thunderbird, which stays
+in the file with a deleted mark until the folder is compacted.
+`tbmail folders` (`list_folders`) shows the same record for every folder later
+(`in_file`, `skipped`), `tbmail status` totals it in
+`index.skipped_messages`, and the `reindex` tool returns it in `folders`, with
+the names of folders that changed while being read in `deferred_folders`. A
+folder has a record once this version has parsed it in full: a folder unchanged
+since an earlier version gets one from `tbmail reindex --full`, and a folder
+whose new mail a search indexed gets it back from the next `tbmail reindex`.
+
 Upgrading to v0.3 rebuilds the derived FTS index once and reparses existing
 folders to extract attachment text. Run `tbmail reindex --embeddings` after
 `uv sync --locked`, or let the installed indexing service finish the backfill.

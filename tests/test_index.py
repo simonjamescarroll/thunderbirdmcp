@@ -11,7 +11,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import index, search
+from thunderbird_mcp import index, search, status
 
 
 def mail(mid="one", subject="Project update", body="A synthetic project message.", **headers):
@@ -228,8 +228,8 @@ class IndexTests(MailFixture):
         self.refresh()
         original = self.rows()
         parser = index._iter_messages
-        def changing(source):
-            yield from parser(source)
+        def changing(source, **options):
+            yield from parser(source, **options)
             with path.open("ab") as stream:
                 stream.write(b"\n")
         with patch.object(index, "_iter_messages", side_effect=changing):
@@ -240,6 +240,48 @@ class IndexTests(MailFixture):
         self.folder("INBOX", [mail("one"), mail("two", **{"X-Mozilla-Status": "0008"})])
         self.refresh()
         self.assertEqual(len(self.rows()), 1)
+
+    def audits(self):
+        conn = index.connect(self.db, read_only=True)
+        try:
+            return status.folder_audits(conn)
+        finally:
+            conn.close()
+
+    def test_each_parsed_folder_reports_what_its_file_holds_and_what_was_skipped(self):
+        self.folder("INBOX", [mail("one"), mail("two", **{"X-Mozilla-Status": "0008"}),
+                              mail("three", **{"X-Mozilla-Status": "0009"})])
+        self.folder("Sent", [mail("four")])
+        stats = self.refresh()
+        inbox = stats.audits["example.test/INBOX"]
+        self.assertEqual((inbox.found, inbox.skipped, inbox.examples), (3, {"deleted": 2}, []))
+        self.assertEqual(self.audits(), {"example.test/INBOX": {"in_file": 3, "skipped": {"deleted": 2}},
+                                         "example.test/Sent": {"in_file": 1}})
+        # An unchanged folder is not parsed again and keeps its record.
+        self.assertEqual(self.refresh().audits, {})
+        self.assertEqual(len(self.audits()), 2)
+
+    def test_parse_record_follows_its_folder(self):
+        inbox = self.folder("INBOX", [mail("one")])
+        sent = self.folder("Sent", [mail("two")])
+        self.refresh()
+        # A writer that does not know the record (an older version) re-parses
+        # the folder: the record no longer belongs to the folder's row.
+        conn = index.connect(self.db)
+        try:
+            conn.execute("UPDATE folders SET size=size+1 WHERE folder='example.test/INBOX'")
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(list(self.audits()), ["example.test/Sent"])
+        sent.unlink()
+        self.refresh()
+        conn = index.connect(self.db, read_only=True)
+        try:
+            self.assertEqual([row[0] for row in conn.execute("SELECT folder FROM folder_audit")], ["example.test/INBOX"])
+        finally:
+            conn.close()
+        self.assertEqual(self.audits(), {"example.test/INBOX": {"in_file": 1}})
 
     def test_missing_message_id_fallback_distinguishes_bodies(self):
         self.folder("INBOX", [mail(None, body="first"), mail(None, body="second")])
@@ -282,9 +324,9 @@ class FolderScopedReindexTests(MailFixture):
         parsed = []
         original = index._iter_messages
 
-        def recording(path):
+        def recording(path, **options):
             parsed.append(path)
-            return original(path)
+            return original(path, **options)
 
         with patch.object(index, "_iter_messages", side_effect=recording):
             stats = self.refresh(folder="example.test/INBOX")

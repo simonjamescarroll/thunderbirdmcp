@@ -302,7 +302,12 @@ def export_attachment(reference: str, attachment_id: str, destination: str) -> d
 
 @mcp.tool(annotations=READ_LOCAL)
 def list_folders(account: str | None = None) -> dict:
-    """List the actual indexed folders and current message counts."""
+    """List the actual indexed folders and current message counts.
+
+    For a folder parsed in full by this version, in_file is the number of
+    messages its file held and skipped counts those not indexed, by reason:
+    deleted (marked deleted in Thunderbird, in the file until it is compacted).
+    """
     if not _index.default_db_path().is_file():
         return {"error": "Index not built yet. Run reindex first.", "folders": []}
     conn = _index.connect(read_only=True)
@@ -317,9 +322,11 @@ def list_folders(account: str | None = None) -> dict:
             "FROM emails e LEFT JOIN folders f ON e.folder=f.folder "
             + where + "GROUP BY e.folder ORDER BY e.folder", params
         ).fetchall()
+        audits = _status.folder_audits(conn)
         folders = [{"folder": r["folder"], "messages": r["messages"],
                     "indexed": (dt.datetime.fromtimestamp(r["indexed_at"], dt.timezone.utc).isoformat()
-                                if r["indexed_at"] else None)} for r in rows]
+                                if r["indexed_at"] else None),
+                    **audits.get(r["folder"], {})} for r in rows]
         return {"folder_count": len(folders),
                 "total_messages": sum(r["messages"] for r in folders), "folders": folders}
     finally:
@@ -413,6 +420,10 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
     semantic vectors, which can take several minutes. folder (a list_folders
     name) refreshes only that folder, right away; while a background build is
     running it is not refreshed and the result says so.
+    folders lists each folder parsed by this call: in_file (messages its file
+    holds), indexed, and skipped by reason (deleted: marked deleted in
+    Thunderbird and awaiting compaction).
+    deferred_folders changed while being read and keep their previous index.
     """
     with _build_lock:
         running = bool(_build) and not _build.get("finished")
@@ -437,6 +448,13 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
         result["folders_state_refreshed"] = stats.state_refreshed
     if getattr(stats, "folders_removed", 0):
         result.update(folders_removed=stats.folders_removed, messages_removed=stats.messages_removed)
+    if getattr(stats, "deferred", None):
+        result["deferred_folders"] = stats.deferred
+    if getattr(stats, "audits", None):
+        result["folders"] = [
+            {"folder": name, "indexed": audit.found - sum(audit.skipped.values()),
+             **_status.audit_entry(audit.found, audit.skipped, audit.examples)}
+            for name, audit in sorted(stats.audits.items())]
     if last:
         result["last_background_build"] = last["outcome"]
     if embeddings:

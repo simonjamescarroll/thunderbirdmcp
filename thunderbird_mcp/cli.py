@@ -448,6 +448,26 @@ def _local_counts(result: dict, args: argparse.Namespace) -> str:
     return "".join(" · " + part for part in parts)
 
 
+_SKIP_REASONS = {"deleted": "deleted in Thunderbird, in the file until the folder is compacted"}
+
+
+def _folder_line(folder: dict, indexed: int) -> list[str]:
+    """One folder of `tbmail folders` or `tbmail reindex`: what its file holds against what is indexed."""
+    line = f"{_safe(folder['folder'])}: {indexed} indexed"
+    if "in_file" in folder:
+        line += f" of {folder['in_file']} in the file"
+    lines = [line]
+    for reason, count in folder.get("skipped", {}).items():
+        lines.append(f"  {count} not indexed: {_SKIP_REASONS.get(reason, _safe(reason))}")
+    for item in folder.get("skipped_at", []):
+        where = f"byte {item['offset']}" if item.get("offset") is not None else _safe(item.get("file", "?"))
+        lines.append(f"    {_safe(item['reason'])} at {where} ({item.get('bytes', '?')} bytes"
+                     + (f", {_safe(item['error'])}" if item.get("error") else "") + ")")
+    if folder.get("note"):
+        lines.append("  " + _safe(folder["note"]))
+    return lines
+
+
 def _message(message: dict) -> str:
     lines = []
     for key, title in (("subject", "Subject"), ("date", "Date"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("account_id", "Account"), ("folder", "Folder"), ("reference", "Reference"), ("id", "ID")):
@@ -517,6 +537,30 @@ def render(result: dict, args: argparse.Namespace) -> str:
                     lines.append(f"  {_safe(entry['account_id'])}: {_safe(entry['error'])}")
             if inbox.get("error"):
                 lines.append("  " + _safe(inbox["error"]))
+        return "\n".join(lines)
+    if args.command == "reindex" and "folders_indexed" in result:
+        lines = [f"Parsed {result['folders_indexed']} folder(s) ({result['messages_added']} messages) in "
+                 f"{result['seconds']}s; {result['folders_unchanged']} unchanged"]
+        if result.get("folders_state_refreshed"):
+            lines[0] += f"; read/starred state re-read in {result['folders_state_refreshed']}"
+        if result.get("folders_removed"):
+            lines.append(f"Removed {result['folders_removed']} folder(s) no longer on disk "
+                         f"({result['messages_removed']} messages)")
+        for folder in result.get("folders", []):
+            lines.extend(_folder_line(folder, folder["indexed"]))
+        if result.get("deferred_folders"):
+            lines.append("Changed while being read, previous index kept (run tbmail reindex again): "
+                         + ", ".join(_safe(name) for name in result["deferred_folders"]))
+        if "embeddings_added" in result:
+            lines.append(f"{result['embeddings_added']} embeddings added")
+        for key in ("notice", "last_background_build"):
+            if result.get(key):
+                lines.append(_safe(result[key]))
+        return "\n".join(lines)
+    if args.command == "folders" and "total_messages" in result:
+        lines = [f"{result['folder_count']} folders, {result['total_messages']} messages indexed"]
+        for folder in result["folders"]:
+            lines.extend(_folder_line(folder, folder["messages"]))
         return "\n".join(lines)
     if args.command == "password-import":
         lines = []

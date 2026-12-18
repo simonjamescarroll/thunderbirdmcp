@@ -159,17 +159,20 @@ def read_entry(folder: Path, entry: Entry, *, head: int | None = None) -> bytes:
         raise SnapshotChanged("Maildir message moved while reading") from exc
 
 
-def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state: bool = True):
+def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state: bool = True, audit=None):
     """Reuse unchanged parsed rows; only new/changed files run MIME extraction.
 
     ``fill_state`` also reads the first bytes of an unchanged file whose row has
-    no read/starred state yet.
+    no read/starred state yet. Every message file is counted in ``audit`` (an
+    index.FolderAudit), and one that is not yielded is recorded there.
     """
     from . import index
+    audit = index.FolderAudit() if audit is None else audit
     previous = {row["relative"]: row for row in conn.execute(
         "SELECT * FROM maildir_entries WHERE folder=?", (folder.name,))}
     fields = tuple(index.ParsedMessage.__dataclass_fields__)
     for entry in folder.entries:
+        audit.found += 1
         old = previous.get(entry.relative)
         cached = None
         if old is not None and old["signature"] == entry.signature and not full:
@@ -188,6 +191,7 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state
             except ValueError:
                 expunged = False
             if expunged:
+                audit.skip("deleted")
                 continue
             parsed = index.parse_message(message, source_length=len(raw),
                                          **(index.message_state(raw) if folder.keeps_state else {}))
