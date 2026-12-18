@@ -1,0 +1,268 @@
+"""One-time, terminal-only copy of Thunderbird's saved passwords into the system keyring.
+
+Never register this as an MCP tool: it decrypts the user's saved logins. Passwords are
+stored under the same keyring keys ``tbmail password-set`` uses and are never returned,
+printed or logged. OAuth refresh tokens are deliberately left alone.
+
+Origins matched, from comm-central (read at tip, December 2026):
+- IMAP: ``mailnews/base/src/MsgPasswordAuthModule.sys.mjs`` looks up
+  ``localStoreType + "://" + hostname`` as both origin and httpRealm and takes the
+  login whose username is exactly the server's (``nsImapIncomingServer`` store type
+  is ``imap``). No port and no username in the origin.
+- SMTP: ``mailnews/compose/src/SmtpServer.sys.mjs`` ``_getPasswordWithoutUI`` uses
+  ``smtp://<hostname>`` (IPv6 in brackets) as origin and httpRealm, exact username.
+- CalDAV: ``calendar/base/modules/utils/calAuthUtils.sys.mjs`` saves with origin
+  ``channel.URI.prePath`` (scheme://host, port only when not the scheme default) and
+  httpRealm set to the server's challenge realm, which prefs do not record; the
+  username is the calendar's ``username`` property.
+- OAuth: ``mailnews/base/src/OAuth2Module.sys.mjs`` stores refresh tokens under
+  ``oauth://<issuer>``; those are counted and skipped.
+"""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+import ctypes.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+import keyring
+
+from . import caldav, calendars, outgoing
+from .profile import find_profile
+
+_NSS_INIT_READONLY, _NSS_INIT_NOMODDB, _NSS_INIT_NOROOTINIT = 0x1, 0x4, 0x10
+_MAX_LOGINS_BYTES = 16 * 1024 * 1024
+_PACKAGE_HINT = "install the NSS library (Debian/Ubuntu: libnss3; Fedora/Arch/openSUSE: nss)"
+_ALREADY = "already in the keyring; use --force to overwrite"
+
+
+class _SECItem(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_uint), ("data", ctypes.c_void_p), ("len", ctypes.c_uint)]
+
+
+def load_nss() -> ctypes.CDLL:
+    """The system NSS library with the few functions used here declared."""
+    if not sys.platform.startswith("linux"):
+        raise RuntimeError("Importing Thunderbird passwords is not supported on this platform yet; "
+                           "use tbmail password-set")
+    # Thunderbird's bundled libnss3 needs its own private copies of the NSS/NSPR
+    # libraries loaded first, so only the system library is used.
+    try:
+        lib = ctypes.CDLL(ctypes.util.find_library("nss3") or "libnss3.so")
+    except OSError:
+        raise RuntimeError(f"The NSS library (libnss3) was not found; {_PACKAGE_HINT}") from None
+    pointer, item = ctypes.c_void_p, ctypes.POINTER(_SECItem)
+    for name, restype, argtypes in (
+            ("NSS_InitContext", pointer, [ctypes.c_char_p] * 4 + [pointer, ctypes.c_uint]),
+            ("NSS_ShutdownContext", ctypes.c_int, [pointer]),
+            ("PK11_GetInternalKeySlot", pointer, []),
+            ("PK11_FreeSlot", None, [pointer]),
+            ("PK11_NeedLogin", ctypes.c_int, [pointer]),
+            ("PK11_CheckUserPassword", ctypes.c_int, [pointer, ctypes.c_char_p]),
+            ("PK11SDR_Decrypt", ctypes.c_int, [item, item, pointer]),
+            ("SECITEM_ZfreeItem", None, [item, ctypes.c_int])):
+        function = getattr(lib, name)
+        function.restype, function.argtypes = restype, argtypes
+    return lib
+
+
+class _SavedLogins:
+    """Thunderbird's login store, read from a private copy that is deleted on exit.
+
+    The live key database is never opened: Thunderbird may be running, and a copy
+    cannot be disturbed by it or disturb it.
+    """
+
+    def __init__(self, profile: Path):
+        self.profile, self.directory, self.context, self.lib = profile, None, None, None
+
+    def __enter__(self):
+        try:
+            self._open()
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def _open(self):
+        self.lib = load_nss()
+        names = ("logins.json", "key4.db", "cert9.db")
+        for name in names:
+            if not (self.profile / name).is_file():
+                hint = " (profiles older than Thunderbird 58 use key3.db, which is not supported)" \
+                    if name == "key4.db" and (self.profile / "key3.db").is_file() else ""
+                raise RuntimeError(f"The Thunderbird profile has no {name}; nothing to import{hint}")
+        self.directory = Path(tempfile.mkdtemp(prefix="tbmail-logins-"))
+        for name in names:
+            with (self.profile / name).open("rb") as source, \
+                    os.fdopen(os.open(self.directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as copy:
+                shutil.copyfileobj(source, copy)
+        try:
+            with (self.directory / "logins.json").open(encoding="utf-8") as stream:
+                data = json.loads(stream.read(_MAX_LOGINS_BYTES + 1))
+            self.logins = [login for login in data["logins"] if isinstance(login, dict)]
+        except (ValueError, KeyError, TypeError):
+            raise RuntimeError("Thunderbird's logins.json is not a readable login store") from None
+        self.context = self.lib.NSS_InitContext(f"sql:{self.directory}".encode(), b"", b"", b"", None,
+                                                _NSS_INIT_READONLY | _NSS_INIT_NOMODDB | _NSS_INIT_NOROOTINIT)
+        if not self.context:
+            raise RuntimeError("NSS could not open the copy of Thunderbird's key database")
+        slot = self.lib.PK11_GetInternalKeySlot()
+        if not slot:
+            raise RuntimeError("NSS could not open the copy of Thunderbird's key database")
+        try:
+            # An empty password succeeds only when no primary password is set; NSS
+            # has no prompt callback here, so nothing is ever asked for.
+            locked = self.lib.PK11_NeedLogin(slot) and self.lib.PK11_CheckUserPassword(slot, b"") != 0
+        finally:
+            self.lib.PK11_FreeSlot(slot)
+        if locked:
+            raise RuntimeError("This Thunderbird profile has a primary password; importing its saved passwords "
+                               "is not supported. Use tbmail password-set for each account instead.")
+
+    def __exit__(self, *exc):
+        if self.context:
+            self.lib.NSS_ShutdownContext(self.context)
+            self.context = None
+        if self.directory:
+            shutil.rmtree(self.directory, ignore_errors=True)
+            self.directory = None
+
+    def decrypt(self, encoded) -> str:
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError):
+            raise RuntimeError("A saved login is not in Thunderbird's encrypted format") from None
+        source, result = _SECItem(0, ctypes.cast(ctypes.c_char_p(raw), ctypes.c_void_p), len(raw)), _SECItem()
+        if self.lib.PK11SDR_Decrypt(ctypes.byref(source), ctypes.byref(result), None) != 0:
+            raise RuntimeError("A saved login could not be decrypted with this profile's key database")
+        try:
+            return ctypes.string_at(result.data, result.len).decode("utf-8")
+        except UnicodeDecodeError:
+            raise RuntimeError("A saved login is not valid text") from None
+        finally:
+            self.lib.SECITEM_ZfreeItem(ctypes.byref(result), 0)
+
+    def matching(self, origin: str, username: str, realm: str | None) -> list[dict]:
+        """Logins for exactly this origin and username; realm None accepts any HTTP realm."""
+        found = []
+        for login in self.logins:
+            if str(login.get("hostname", "")).casefold() != origin.casefold() or login.get("formSubmitURL"):
+                continue
+            stored_realm = login.get("httpRealm")
+            if not isinstance(stored_realm, str) or (realm is not None and stored_realm.casefold() != realm.casefold()):
+                continue
+            if self.decrypt(login.get("encryptedUsername")) == username:
+                found.append(login)
+        return found
+
+
+def _bracketed(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
+def _mail_targets(account: str | None, protocols: list[str]) -> list[dict]:
+    if account is not None:
+        configs = [outgoing.account_config(account)]
+    else:
+        configs = outgoing.list_accounts()["accounts"]
+    targets = []
+    for config in configs:
+        for protocol in protocols:
+            entry = {"account_id": config["account_id"], "protocol": protocol}
+            if config.get("error"):
+                targets.append({**entry, "problem": config["error"]})
+            elif config.get(f"{protocol}_auth") == "oauth2":
+                targets.append({**entry, "problem": "uses OAuth; tokens are not imported (use tbmail auth-login)"})
+            elif not config[f"{protocol}_host"] or not config[f"{protocol}_user"]:
+                targets.append({**entry, "problem": "no server or username configured"})
+            else:
+                host = config[f"{protocol}_host"]
+                origin = f"imap://{host}" if protocol == "imap" else f"smtp://{_bracketed(host)}"
+                targets.append({**entry, "origin": origin, "realm": origin, "username": config[f"{protocol}_user"],
+                                "service": config[f"{protocol}_keyring_service"],
+                                "key": outgoing.credential_key(config, protocol),
+                                "store": lambda secret, config=config, protocol=protocol:
+                                    outgoing.store_password(config, protocol, secret)})
+    return targets
+
+
+def _caldav_targets(calendar: str | None) -> list[dict]:
+    prefs = outgoing._prefs()
+    if calendar is not None:
+        entries = [caldav._entry(calendar, prefs)]
+    else:
+        entries = [item for item in calendars._registry(prefs) if item["type"] == "caldav"]
+    targets = []
+    for item in entries:
+        entry = {"calendar_id": item["id"], "protocol": "caldav"}
+        try:
+            target = caldav._endpoint(item, prefs)
+        except ValueError as error:
+            targets.append({**entry, "problem": str(error)})
+            continue
+        default_port = 443 if target["scheme"] == "https" else 80
+        port = "" if target["port"] == default_port else f":{target['port']}"
+        targets.append({**entry, "origin": f"{target['scheme']}://{_bracketed(target['host'])}{port}", "realm": None,
+                        "username": target["username"], "service": caldav.KEYRING_SERVICE,
+                        "key": caldav._credential_key(target),
+                        "store": lambda secret, calendar_id=item["id"]: caldav.store_password(calendar_id, secret)})
+    return targets
+
+
+def import_passwords(account: str | None = None, protocol: str | None = None, calendar: str | None = None,
+                     dry_run: bool = False, force: bool = False) -> dict:
+    """Copy matching saved passwords into the keyring; the result never contains one."""
+    if calendar is not None and (account is not None or protocol not in (None, "caldav")):
+        raise ValueError("--calendar selects a CalDAV calendar; do not combine it with --account or a mail protocol")
+    if account is not None and protocol == "caldav":
+        raise ValueError("Select a CalDAV calendar with --calendar, not --account")
+    mail = [item for item in ("imap", "smtp") if protocol in (None, item)] if calendar is None else []
+    targets = _mail_targets(account, mail) if mail else []
+    if protocol in (None, "caldav") and account is None:
+        targets += _caldav_targets(calendar)
+    entries = []
+    with _SavedLogins(find_profile()) as saved:
+        oauth = sum(1 for login in saved.logins if str(login.get("hostname", "")).lower().startswith("oauth://"))
+        for target in targets:
+            entry = {key: target[key] for key in ("account_id", "calendar_id", "protocol") if key in target}
+            entries.append(entry)
+            if "problem" in target:
+                entry.update(status="skipped", reason=target["problem"])
+                continue
+            try:
+                present = keyring.get_password(target["service"], target["key"]) is not None
+            except Exception as exc:
+                raise RuntimeError(f"Cannot access the system keyring ({type(exc).__name__})") from None
+            if present and not force:
+                entry.update(status="skipped", reason=_ALREADY)
+                continue
+            try:
+                found = saved.matching(target["origin"], target["username"], target["realm"])
+                if not found:
+                    entry.update(status="not_found", reason=f"no saved password for {target['username']} at {target['origin']}")
+                elif len(found) > 1:
+                    entry.update(status="not_found", reason="several saved passwords match (different realms); "
+                                                            "use tbmail password-set")
+                elif dry_run:
+                    entry.update(status="would_import")
+                else:
+                    # Decrypted straight into the keyring call so no name holds the password.
+                    target["store"](saved.decrypt(found[0].get("encryptedPassword")))
+                    entry.update(status="imported", overwrote=present)
+            except (RuntimeError, ValueError, LookupError) as error:
+                entry.update(status="error", reason=str(error))
+    counts = {}
+    for entry in entries:
+        counts[entry["status"]] = counts.get(entry["status"], 0) + 1
+    result = {"dry_run": dry_run, "entries": entries, "counts": counts, "oauth_logins_skipped": oauth}
+    if oauth:
+        result["note"] = (f"{oauth} OAuth token login(s) in Thunderbird were not imported; "
+                          "OAuth accounts enroll with tbmail auth-login.")
+    return result
