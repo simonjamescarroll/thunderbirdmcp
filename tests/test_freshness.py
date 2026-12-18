@@ -6,6 +6,7 @@ import mailbox
 import os
 import shutil
 import sqlite3
+import threading
 import time
 from email.utils import format_datetime
 from pathlib import Path
@@ -533,6 +534,27 @@ class FreshnessTests(MailFixture):
         self.assertEqual((stats.unrefreshed, stats.folders_deferred), (["imap.example.test-1/Notes"], 0))
         self.assertEqual(self.refresh(deadline=time.monotonic() + 5).unrefreshed, [])
 
+    def test_maildir_validation_before_commit_stops_at_the_deadline(self):
+        notes = self.make_maildir(count=2)
+        self.refresh()
+        (notes / "cur" / "extra").write_bytes(mail("extra", subject="Extra", body="Wallaby").as_bytes())
+        real = maildir.snapshot
+
+        def slow(*args, **kwargs):
+            time.sleep(0.3)
+            return real(*args, **kwargs)
+        # The planning listing fits the budget; the validating one starts in time but ends past it.
+        with patch.object(maildir, "snapshot", side_effect=slow):
+            stats = self.refresh(deadline=time.monotonic() + 0.5, only={"imap.example.test-1/Notes"})
+        self.assertEqual((stats.unrefreshed, stats.folders_indexed, stats.folders_deferred),
+                         (["imap.example.test-1/Notes"], 0, 0))
+        conn = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(conn.execute("SELECT count(*) FROM emails WHERE message_id='<extra@example.test>'")
+                             .fetchone()[0], 0)
+        finally:
+            conn.close()
+
     def test_tail_scan_stops_at_the_deadline(self):
         with open(self.inbox, "rb") as source, self.assertRaises(index._DeadlineReached):
             index._toc_from(source, 0, 0, time.monotonic() - 1)
@@ -801,6 +823,62 @@ class FreshnessTests(MailFixture):
         parsed.assert_not_called()  # Planned as a tail pass; a full parse does not fit the budget.
         self.assertEqual(result["freshness"]["stale"]["reason"], "needs_background_refresh")
         self.assertEqual(self.search()["count"], 1)  # Small enough at the real rate.
+
+    def test_full_parse_needed_after_another_process_changed_the_folder_gets_the_budget_left_after_the_lock(self):
+        real, calls = index._tail_anchor, []
+
+        def an_old_version_reparses_while_this_pass_waits(*args):
+            calls.append(True)
+            if len(calls) == 2:
+                time.sleep(0.8)  # The lock wait, then reading the new anchor, took most of the budget.
+            anchor = real(*args)
+            if len(calls) == 1:
+                conn = sqlite3.connect(self.db)
+                conn.execute("UPDATE folders SET mtime=mtime-1 WHERE path=?", (str(self.inbox),))
+                conn.commit()
+                conn.close()
+            return anchor
+        # A full parse fits the budget planned for, not what is left of it.
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "1"}), \
+                patch.object(index, "_tail_anchor", side_effect=an_old_version_reparses_while_this_pass_waits), \
+                patch.object(index, "SEARCH_PARSE_BYTES_PER_SECOND", 2 * self.inbox.stat().st_size), \
+                patch.object(index, "_iter_messages") as parsed:
+            result = self.search()
+        self.assertEqual(len(calls), 2)
+        parsed.assert_not_called()
+        self.assertEqual(result["freshness"]["stale"]["reason"], "needs_background_refresh")
+
+    def test_full_parse_is_weighed_against_the_budget_left_after_a_long_lock_wait(self):
+        # Rewritten, not appended to: only a full parse can index it.
+        data = self.inbox.read_bytes()
+        self.inbox.write_bytes(b"From MAILER-DAEMON Wed Dec 16 08:00:00 2026\n"
+                               + mail("first", body="Prepended").as_bytes() + b"\n" + data)
+        self.touch(self.inbox, 30)
+        before = self.rows()
+        writer, waits = sqlite3.connect(self.db, check_same_thread=False), []
+        real_anchor = index._tail_anchor
+
+        def another_writer_takes_the_lock(*args):
+            # Planning is done without the write lock; the parse needs it.
+            if not waits:
+                writer.execute("BEGIN IMMEDIATE")
+                waits.append(threading.Timer(0.8, writer.rollback))
+                waits[0].start()
+            return real_anchor(*args)
+        try:
+            with patch.object(index, "_tail_anchor", side_effect=another_writer_takes_the_lock), \
+                    patch.object(index, "SEARCH_PARSE_BYTES_PER_SECOND", 2 * self.inbox.stat().st_size), \
+                    patch.object(index, "_iter_messages") as parsed:
+                stats = self.refresh(deadline=time.monotonic() + 1, only={"imap.example.test-1/INBOX"})
+        finally:
+            for wait in waits:
+                wait.join()
+            writer.close()
+        self.assertEqual(len(waits), 1)
+        parsed.assert_not_called()  # Its row did not change; the wait still spent the budget.
+        self.assertEqual((stats.unrefreshed, stats.too_large, stats.folders_indexed),
+                         (["imap.example.test-1/INBOX"], ["imap.example.test-1/INBOX"], 0))
+        self.assertEqual(self.rows(), before)
 
     def test_tail_state_repair_is_retried_when_the_anchor_cannot_be_read(self):
         self.search()

@@ -420,10 +420,12 @@ class MatchTests(MailFixture):
         self.assertEqual(self.find("zeppelni").diagnostics["spelling_corrections"], {"zeppelni": "zeppelin"})
         loaded = search._vocab_cache["doc"]
         conn = index.connect(self.db)
-        # A revision that counts only writes to message text is not advanced by a state refresh.
-        text_only = "UPDATE OF" in conn.execute("SELECT sql FROM sqlite_master WHERE name='emails_revision_au'").fetchone()[0]
+        # The index as this version builds it: its revision counts only writes to message text.
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], index.SCHEMA_VERSION)
+        self.assertIn("UPDATE OF", conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='emails_revision_au'").fetchone()[0])
         for write in ("UPDATE folders SET indexed_at=indexed_at+1",  # a refresh that found nothing new
-                      *(["UPDATE emails SET unread=1, starred=0"] if text_only else [])):
+                      "UPDATE emails SET unread=1, starred=0"):  # a state refresh
             with self.subTest(write=write):
                 stamp = search._database_token(conn)
                 conn.execute(write)

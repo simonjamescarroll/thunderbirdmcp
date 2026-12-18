@@ -84,6 +84,22 @@ class PaginationExportTests(MailFixture):
             whole = pagination.search_page("quantum", semantic=True, match="any", deduplicate_threads=False)
             self.assertEqual((whole["snapshot_results"], whole["coverage_complete"]), (4, True))
 
+    def test_snapshot_cut_within_the_keyword_matches_counts_those_by_meaning_too(self):
+        self.folder("INBOX", [*[mail(f"quantum{i}", body="quantum notes") for i in range(4)],
+                              mail("glacier", subject="Norway", body="We need a hiking licence.")])
+        self.refresh()
+        key = next(row["stable_key"] for row in self.rows() if row["message_id"] == "<glacier@example.test>")
+        vectors = [key], np.array([unit(.9)], dtype=np.float32)
+        with patch.object(search._cache, "get", return_value=vectors), \
+                patch.object(search, "_embedder", return_value=FakeModel()), \
+                patch.object(pagination, "MAX_SNAPSHOT_RESULTS", 3):
+            # More keyword matches than the snapshot keeps, and one more by meaning.
+            cut = pagination.search_page("quantum", semantic=True, match="any", deduplicate_threads=False)
+        self.assertEqual((cut["known_matching_messages"], cut["snapshot_results"],
+                          cut["omitted_before_snapshot"], cut["coverage_complete"]), (5, 3, 2, False))
+        self.assertEqual({row["match_type"] for row in cut["results"]}, {"all_terms"})
+        self.assertEqual(cut["diagnostics"]["tier"], "exact")  # What the snapshot holds.
+
     def test_export_frozen_bytes_collision_plan_and_checksum_resume(self):
         self.folder("INBOX", [mail("one", body="Reviewed original")])
         self.refresh()

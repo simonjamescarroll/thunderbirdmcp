@@ -470,12 +470,14 @@ which the listing counts against. If
 that could not finish, `freshness.state_stale` names the folders and the reason;
 results from them may show an older state. A folder whose state could not be
 re-read within one whole budget is not tried again by every search: it stays in
-`state_stale` until its file changes or a full refresh runs. With
+`state_stale` until its file changes or a full refresh runs; a Maildir that
+could not even be listed within one whole budget is not listed again until its
+directory changes. With
 `TB_SEARCH_REFRESH_SECONDS=0`, or while a refresh is not allowed, no Maildir is
 listed, so each Maildir folder that keeps state is reported there, changed or
 not. The re-read uses a recorded offset only if the headers there carry the
-indexed Message-ID. If they do not (another program rewrote the file), that
-message's state is unknown until the next full refresh; a message indexed
+indexed Message-ID. If they do not (another program rewrote the file), or are
+too long (over 256 KiB) to read through, that message's state is unknown until the next full refresh; a message indexed
 without a Message-ID cannot be checked and is taken to be where it was.
 Results carry `unread` and `starred`
 only in such a search. Other searches do no work for state: one that indexes

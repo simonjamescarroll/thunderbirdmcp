@@ -51,10 +51,11 @@
   has only the status headers of its indexed messages re-read, within
   `TB_SEARCH_REFRESH_SECONDS`; `freshness.state_stale` says where that could
   not finish, and a folder that took a whole budget waits until its file
-  changes. With a budget of `0` or no permission to refresh, nothing is
+  changes (a Maildir that could not be listed in one, until its directory
+  changes). With a budget of `0` or no permission to refresh, nothing is
   inspected and Maildir folders that keep state are listed there unchecked. A
-  message whose headers at its indexed offset carry another Message-ID gets
-  unknown state instead of that message's. Searches without a state filter do
+  message whose headers at its indexed offset carry another Message-ID, or
+  are too long to read through, gets unknown state instead of that message's. Searches without a state filter do
   none of this work. The index
   schema (version 6) gains `emails.unread`, `emails.starred`, three `folders`
   columns and an index on `(folder, unread, starred)`. The columns are added in
