@@ -60,13 +60,6 @@
   (file name in a Maildir) and error type, and the rest is indexed. A Maildir
   message over 100 MiB, which stopped the refresh the same way, is skipped and
   reported as `too_large` (#12).
-- **Profiles under `~/.config/thunderbird` are found.** Current Thunderbird on
-  Linux follows the XDG base directory specification when `~/.thunderbird`
-  does not exist, so a new installation keeps its profiles in
-  `$XDG_CONFIG_HOME/thunderbird`; that directory was not searched and
-  `TB_PROFILE` had to be set by hand. The "profile not found" error now also
-  lists the directories searched and where Thunderbird shows the profile
-  folder (#12).
 - **Search says what its count leaves out.** A result that stands for further
   matching messages of its conversation has `more_in_conversation`, and
   `diagnostics.grouping` has the sum and how to list them all. With a folder

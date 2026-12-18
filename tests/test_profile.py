@@ -48,34 +48,6 @@ class ProfileTests(unittest.TestCase):
         with patch.object(profile.sys, "platform", "linux"):
             self.assertEqual(profile.find_profile(), populated)
 
-    def test_linux_xdg_profile_root_is_found_after_the_legacy_one(self):
-        def root(directory):
-            selected = directory / "abc.default-release"
-            (selected / "ImapMail").mkdir(parents=True)
-            (directory / "profiles.ini").write_text("[Profile0]\nIsRelative=1\nPath=abc.default-release\n", encoding="utf-8")
-            return selected
-        with patch.object(profile.sys, "platform", "linux"):
-            # A new installation without ~/.thunderbird keeps its profiles under ~/.config.
-            default = root(self.home / ".config" / "thunderbird")
-            self.assertEqual(profile.find_profile(), default)
-            custom = root(self.home / "xdg" / "thunderbird")
-            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "xdg")}):
-                self.assertEqual(profile.find_profile(), custom)
-            with patch.dict(os.environ, {"XDG_CONFIG_HOME": "relative"}):  # Invalid per the specification.
-                self.assertEqual(profile.find_profile(), default)
-            # Thunderbird keeps using the legacy directory when it exists.
-            legacy = root(self.home / ".thunderbird")
-            self.assertEqual(profile.find_profile(), legacy)
-        for platform in ("darwin", "win32"):
-            with patch.object(profile.sys, "platform", platform):
-                self.assertNotIn(self.home / ".config" / "thunderbird", profile._candidate_roots())
-
-    def test_missing_profile_says_where_it_looked(self):
-        with patch.object(profile.sys, "platform", "linux"), self.assertRaises(FileNotFoundError) as raised:
-            profile.find_profile()
-        for expected in (str(self.home / ".thunderbird"), str(self.home / ".config" / "thunderbird"), "Profile Folder"):
-            self.assertIn(expected, str(raised.exception))
-
     def test_windows_roaming_profile_discovery_and_backslash_paths(self):
         roaming = self.home / "custom roaming"
         root = roaming / "Thunderbird"

@@ -27,14 +27,6 @@ def _candidate_roots() -> list[Path]:
         appdata = os.environ.get("APPDATA")
         roaming = Path(appdata).expanduser() if appdata and Path(appdata).expanduser().is_absolute() else home / "AppData" / "Roaming"
         roots.insert(0, roaming / "Thunderbird")
-    else:
-        # Current Thunderbird on Linux follows the XDG base directory
-        # specification when ~/.thunderbird does not exist yet
-        # (nsXREDirProvider::GetLegacyOrXDGHomePath), so a new installation
-        # keeps its profiles here. After the legacy directory, as Thunderbird
-        # itself prefers that one when present.
-        config = os.environ.get("XDG_CONFIG_HOME")
-        roots.insert(1, (Path(config) if config and Path(config).is_absolute() else home / ".config") / "thunderbird")
     return roots
 
 
@@ -88,9 +80,7 @@ def find_profile() -> Path:
             return max(candidates, key=_mail_footprint)
 
     raise FileNotFoundError(
-        "Could not locate a Thunderbird profile. Set TB_PROFILE to the profile directory "
-        "(Thunderbird shows it under Help > Troubleshooting Information > Profile Folder). "
-        "Looked for profiles.ini in: " + ", ".join(str(root) for root in _candidate_roots())
+        "Could not locate a Thunderbird profile. Set TB_PROFILE to the profile directory."
     )
 
 
