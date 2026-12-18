@@ -481,6 +481,10 @@ def _term(word: str, conn, corrections: bool) -> tuple[str, str | None]:
     return "(" + " OR ".join(alternatives) + ")", fix
 
 
+# How many of the folders a folder filter matched are named in the diagnostics.
+FOLDERS_LISTED = 20
+
+
 class SearchResults(list):
     """List-compatible results with optional health details for MCP callers."""
     def __init__(self, values=(), *, diagnostics=None):
@@ -493,9 +497,16 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
            recipient: str | None = None, since: str | None = None, until: str | None = None,
            has_attachment: bool | None = None, attachment: str | None = None,
            account_prefix: str | None = None, unread: bool | None = None, starred: bool | None = None, match: str = "auto",
-           deduplicate_threads: bool = True, _candidate_limit: int = 200,
+           deduplicate_threads: bool | None = None, _candidate_limit: int = 200,
            _return_all: bool = False) -> list[dict]:
     """Search the local index.
+
+    deduplicate_threads=True returns one result per conversation, False one per
+    message. None (the default) groups a ranked search and not a plain listing
+    (filters only, no search words): someone listing a folder expects every
+    message in it. A result that stands for more matching messages says how
+    many in ``more_in_conversation``; diagnostics["grouping"] has their sum.
+    diagnostics["folders_searched"] lists what a folder filter matched.
 
     match="auto" returns the exact tier, or the related tier when no message is
     exact; "all" returns only the exact tier; "any" returns both, exact first.
@@ -635,6 +646,18 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         fixes = {word: fix for word, fix in fixes.items() if fix}
         diagnostics["spelling_corrections"] = fixes
         listing = not (required or groups or meaning)  # filters only
+        diagnostics["listing"] = listing
+        if deduplicate_threads is None:
+            deduplicate_threads = not listing
+        if folder_where:
+            # The folder filter is a substring: "INBOX" also finds another
+            # account's Inbox and every subfolder. Say what it matched. The
+            # folder records are aliased ``e`` so the filter's own terms apply.
+            matched = conn.execute("SELECT e.folder, e.count FROM folders e WHERE " + " AND ".join(folder_where)
+                                   + " ORDER BY e.folder", folder_params).fetchall()
+            diagnostics["folders_searched"] = {
+                "count": len(matched),
+                "folders": [{"folder": row[0], "messages": row[1]} for row in matched[:FOLDERS_LISTED]]}
         holders: dict[str, set] = {}   # typed word -> row ids that have it
         share: dict[int, float] = {}   # row id -> IDF weight of the query terms it has
         enough = 0.0                   # the weight a message needs to count as related
@@ -752,8 +775,10 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 _logger.warning("Semantic search failed; using keyword results", exc_info=False)
         if listing:
             # Filters only: newest first.
-            matched_all = conn.execute(
-                f"SELECT COUNT(DISTINCT e.stable_key) FROM emails e WHERE 1=1{filt}", params).fetchone()[0]
+            copies, matched_all = conn.execute(
+                f"SELECT COUNT(*), COUNT(DISTINCT e.stable_key) FROM emails e WHERE 1=1{filt}", params).fetchone()
+            # Copies of one message (same Message-ID) make one result.
+            diagnostics["duplicate_copies"] = copies - matched_all
             add(conn.execute(
                 f"SELECT {cols}, NULL AS snip FROM emails e WHERE 1=1{filt} "
                 f"ORDER BY e.date_ts DESC,e.id DESC LIMIT {_candidate_limit}", params).fetchall())
@@ -825,12 +850,14 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 shown.sort(key=lambda k: kinds[k] != "all_terms")
             except Exception:
                 diagnostics["warnings"].append("Optional reranking is unavailable; keyword and semantic ranking retained.")
-        exact, related, seen = [], [], set()
+        exact, related, seen, folded = [], [], set(), {}
         for k in (*shown, *(k for k in order if not with_related and kinds[k] != "all_terms")):
             # One result per conversation: RT tickets and lists produce dozens of
             # messages per thread that would otherwise fill the whole page.
             sig = _conversation(rows[k], k)
             if deduplicate_threads and sig in seen:
+                if with_related or kinds[k] == "all_terms":  # It would have been listed.
+                    folded[sig] = folded.get(sig, 0) + 1
                 continue
             seen.add(sig)
             (exact if kinds[k] == "all_terms" else related).append(k)
@@ -838,6 +865,8 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         returned = []
         for k in out if _return_all else out[:limit]:
             returned.append({**_result(rows[k]), "match_type": kinds[k]})
+            if more := folded.get(_conversation(rows[k], k)):
+                returned[-1]["more_in_conversation"] = more
             if state:
                 # Shown only by a search that had this state checked for currency.
                 returned[-1].update(unread=bool(rows[k]["unread"]), starred=bool(rows[k]["starred"]))
@@ -846,6 +875,12 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         if match != "all":
             room = len(related) if _return_all else max(0, limit - len(exact))
             diagnostics["related_withheld"] = 0 if with_related else min(len(related), room)
+        # A short list must not read as all the matching mail there is.
+        hidden = sum(r.get("more_in_conversation", 0) for r in returned)
+        diagnostics["grouping"] = {
+            "by": "conversation" if deduplicate_threads else "message", "folded_messages": hidden,
+            **({"note": f"{hidden} more matching message(s) belong to conversations already listed; "
+                        "deduplicate_threads=false lists every message."} if hidden else {})}
         diagnostics["keyword_matched"] = matched_enough if with_related else matched_all
         diagnostics["ranked_candidates"] = len(out)
         diagnostics["candidate_coverage_limited"] = (

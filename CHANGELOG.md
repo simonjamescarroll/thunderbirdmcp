@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A folder listing shows every message.** A search without search words
+  (filters only, such as `tbmail search --folder INBOX`) returned one result per
+  conversation, like a ranked search, and said nothing about it: a folder of 45
+  messages in 35 conversations listed as "35 matches" (#12). It now returns one
+  result per message. `deduplicate_threads` (`search_email`, `search_page`)
+  defaults to "conversations for a search with words, messages for a listing";
+  `true`/`false` and `tbmail search --conversations`/`--all-messages` force
+  either.
+
+### Fixed
+
+- **Search says what its count leaves out.** A result that stands for further
+  matching messages of its conversation has `more_in_conversation`, and
+  `diagnostics.grouping` has the sum and how to list them all. With a folder
+  filter, `diagnostics.folders_searched` names the folders the filter matched
+  (it is a substring, so `INBOX` also takes in other accounts' inboxes and
+  subfolders), and a listing counts copies with the same Message-ID in
+  `diagnostics.duplicate_copies`. `tbmail search` prints all of it in its first
+  lines, and says when a listing shows only the newest of more messages (#12).
+
 ## 0.7.0 — 2026-12-18
 
 Exact-first search with phrases, `subject:` and unread/starred filters; search that

@@ -214,6 +214,8 @@ tbmail status --network                 # Verify TLS/login; sends no mail
 tbmail accounts                         # Account IDs and identities; no credentials
 tbmail search 'from:alex storage' --limit 5
 tbmail search 'folder:INBOX after:2026-11-01' --keyword
+tbmail search --folder mail.example.org/INBOX --limit 100  # List a folder, one row per message
+tbmail search 'storage invoice' --all-messages      # Every matching message, not one per conversation
 tbmail search --live --unread --limit 5  # Fresh IMAP mail, default INBOX
 tbmail search --unread --starred --keyword  # Local Folders and POP3 mail only; IMAP state needs --live
 tbmail search 'folder:Archive receipt' --live --account account2
@@ -412,6 +414,21 @@ list, so it can return fewer results than the limit, or none.
   `diagnostics.related_withheld` how many related results `match="any"` would
   add at the same limit (none when exact matches already fill it; absent with
   `match="all"`, which does not look for related messages).
+
+A search with words returns one result per conversation, so that a long thread
+does not fill the page. A result that stands for more matching messages counts
+them in `more_in_conversation`, `diagnostics.grouping.folded_messages` is their
+sum, and `tbmail search` prints both; `deduplicate_threads=false` /
+`--all-messages` lists each message. A search without words (filters only, such
+as `tbmail search --folder INBOX`) is a listing: it returns every message that
+passes the filters, newest first, one result per message unless
+`deduplicate_threads=true` / `--conversations` asks for conversations. Copies
+with the same Message-ID are one result either way; a listing counts them in
+`diagnostics.duplicate_copies`. The folder filter is a substring, ignoring
+case: `INBOX` also finds another account's `Inbox` and every subfolder.
+`diagnostics.folders_searched` names the folders it matched with their indexed
+message counts, and `tbmail search` prints them; give more of the name from
+`tbmail folders` to narrow it.
 
 The separate `since`/`until` parameters accept dates, with `until` including that
 whole day. Empty search lists recent mail. `semantic=False`/`--keyword` uses only

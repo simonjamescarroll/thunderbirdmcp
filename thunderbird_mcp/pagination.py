@@ -36,7 +36,7 @@ def _db():
 def search_page(query: str = "", *, source: str = "local", limit: int = 20,
                 cursor: str | None = None, account: str | None = None,
                 scopes: list[dict] | None = None, filters: dict | None = None,
-                semantic: bool = False, deduplicate_threads: bool = True,
+                semantic: bool = False, deduplicate_threads: bool | None = None,
                 match: str = "auto", freshness: dict | None = None) -> dict:
     """One page of a search snapshot.
 

@@ -117,7 +117,7 @@ def search_email(
     query: str = "", limit: int = 20, folder: str | None = None,
     since: str | None = None, until: str | None = None,
     sender: str | None = None, recipient: str | None = None,
-    semantic: bool = True, deduplicate_threads: bool = True,
+    semantic: bool = True, deduplicate_threads: bool | None = None,
     has_attachment: bool | None = None, attachment: str | None = None,
     account: str | None = None, live_inbox: bool = False, match: str = "auto",
     unread: bool | None = None, starred: bool | None = None,
@@ -141,8 +141,14 @@ def search_email(
     since and until accept ISO dates; until includes that whole calendar day.
     unread/starred cover Local Folders and POP3 mail only: IMAP accounts are
     left out and named in diagnostics; use search_live_email for those.
-    Empty query lists recent mail. Set semantic=False for quick keyword search;
-    set deduplicate_threads=False when you need every matching message.
+    Empty query lists recent mail, one result per message. A query with search
+    words returns one result per conversation: a result standing for more
+    matching messages counts them in more_in_conversation, and
+    diagnostics.grouping.folded_messages is their sum. deduplicate_threads=False
+    lists every matching message; True also groups a listing.
+    diagnostics.folders_searched names the folders a folder filter matched
+    (a substring: "INBOX" finds every account's Inbox and its subfolders).
+    Set semantic=False for quick keyword search.
     Use get_email(reference=...) for the body, get_thread for its conversation,
     and get_email_reference for a citation you can reuse in another session.
     Changed folders are refreshed first; freshness says how current results are.
@@ -691,12 +697,12 @@ def manage_folder(action: str, folder: str, destination: str | None = None,
 def search_page(query: str = "", source: str = "local", limit: int = 20,
                 cursor: str | None = None, account: str | None = None,
                 scopes: list[dict] | None = None, filters: dict | None = None,
-                semantic: bool = False, deduplicate_threads: bool = True,
+                semantic: bool = False, deduplicate_threads: bool | None = None,
                 match: str = "auto") -> dict:
     """Search a stable one-hour snapshot; use next_cursor for continuation and inspect coverage.
 
-    Local snapshots retain up to 5000 ranked results; query syntax and match
-    work as in search_email. Live searches accept up to
+    Local snapshots retain up to 5000 ranked results; query syntax, match and
+    deduplicate_threads work as in search_email. Live searches accept up to
     ten explicit {account, folder} scopes and return partial failures. New mail
     does not shift pages; moved/deleted live messages appear in page_errors.
     coverage_complete is false when matches were left out of the snapshot, or
