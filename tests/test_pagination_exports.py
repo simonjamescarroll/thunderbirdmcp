@@ -62,6 +62,14 @@ class PaginationExportTests(MailFixture):
         self.assertEqual(pagination.search_page("quantum lattice missing98765", match="all")["count"], 0)
         with self.assertRaises(ValueError):
             pagination.search_page("quantum", source="live", match="any")
+        # A page asked for by meaning, with no embeddings stored: the few sharing a word, and not as complete.
+        self.assertEqual(pagination.search_page("lattice missing98765")["count"], 0)  # keyword pages stay strict
+        resort = pagination.search_page("lattice missing98765", semantic=True, deduplicate_threads=False, limit=2)
+        self.assertEqual((resort["diagnostics"]["tier"], resort["snapshot_results"], resort["known_matching_messages"],
+                          resort["omitted_before_snapshot"], resort["coverage_complete"]), ("last_resort", 5, 6, 1, False))
+        self.assertEqual({row["match_type"] for row in resort["results"]}, {"any_term"})
+        self.assertEqual(pagination.search_page(cursor=resort["next_cursor"], limit=5)["diagnostics"]["tier"], "last_resort")
+        self.assertEqual(pagination.search_page("lattice missing98765", semantic=True, match="all")["count"], 0)
 
     def test_coverage_counts_results_by_meaning_and_what_the_snapshot_cut(self):
         self.folder("INBOX", [*[mail(f"quantum{i}", body="quantum notes") for i in range(3)],

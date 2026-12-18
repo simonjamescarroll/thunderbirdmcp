@@ -380,9 +380,8 @@ A search returns the messages that match the whole query and does not pad the
 list, so it can return fewer results than the limit, or none. An empty answer
 says why in `diagnostics.warnings`, which `tbmail search` prints: the words that
 occur in no searched mail (search again without them), that no message has
-enough of the words, that a quoted phrase is exact, and, when no embeddings are
-stored, that only words were compared and `tbmail reindex --embeddings` adds
-search by meaning.
+enough of the words, or that a quoted phrase or `subject:` term is what nothing
+meets.
 
 - `"a quoted phrase"` must occur word for word, in one field. No word endings
   or spelling corrections are tried inside quotes, and an operator inside them
@@ -412,9 +411,21 @@ search by meaning.
   occurs somewhere in the searched mail, so a made-up word or a stray string
   finds nothing; `diagnostics.warnings` then says so. Results related by their
   words (`some_terms`) are not capped.
+- The default mode searches by words and meaning, and meaning needs stored
+  embeddings (`tbmail reindex --embeddings`), which setup and a plain reindex
+  do not build. When a default search finds neither exact nor related messages
+  and search by meaning could not take part (no embeddings stored, or the
+  model cannot be loaded), it returns as a last resort the messages that share
+  at least one search word: at most 5, ranked like the any-word list,
+  `match_type: any_term`, `diagnostics.tier: last_resort`, with a warning that
+  says so and names the embeddings command. A query none of whose words occur
+  in the mail still returns nothing. Keyword search (`semantic=False`,
+  `--keyword`), `match="all"` and a default search with usable embeddings
+  never return this tier.
 - `match` (`--match`) selects the tiers: `auto` (default) as above; `all` only
   messages with every word, never related ones; `any` both, exact first.
-- Each result has `match_type`: `all_terms`, `some_terms` or `meaning`.
+- Each result has `match_type`: `all_terms`, `some_terms`, `meaning` or
+  `any_term`.
   `diagnostics.tier` says which tiers the returned results come from and
   `diagnostics.related_withheld` how many related results `match="any"` would
   add at the same limit (none when exact matches already fill it; absent with

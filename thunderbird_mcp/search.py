@@ -514,6 +514,10 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
     match="auto" returns the exact tier, or the related tier when no message is
     exact; "all" returns only the exact tier; "any" returns both, exact first.
     Filters, quoted phrases and subject: terms hold in every mode.
+    When search by meaning was asked for ("vec" in ``use``) and cannot take part
+    (no embeddings stored, or the model cannot be loaded) and both tiers are
+    empty, "auto" and "any" return up to MEANING_RESULTS messages that share at
+    least one query word, as match_type "any_term" (tier "last_resort").
     diagnostics["tier"] names the tiers among the results returned, and
     diagnostics["related_withheld"] is how many more results match="any" would
     return for the same limit; "all" does not look for related messages and
@@ -666,7 +670,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         enough = 0.0                   # the weight a message needs to count as related
         similarity: dict[str, float] = {}  # embedding key -> cosine to the query
         close = SEMANTIC_FLOOR             # the cosine a message needs to count as related
-        matched_all = matched_enough = enough_listed = 0
+        matched_all = matched_enough = enough_listed = matched_any = 0
         vectors_cut = False
         strict = []
         members = (f"SELECT e.id FROM emails_fts JOIN emails e ON e.id=emails_fts.rowid WHERE emails_fts MATCH ?{scope}"
@@ -719,6 +723,7 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             # the query. Messages with enough of the terms to be related are
             # listed even beyond the cut, so weaker matches cannot crowd them out.
             ordered = conn.execute(f"SELECT e.id, e.stable_key {source}{best_first}", [expression("OR"), *params]).fetchall()
+            matched_any = len({r[1] for r in ordered})
             passing = [r for r in ordered if share.get(r[0], 0.0) >= enough]
             matched_enough = len({r[1] for r in passing})
             enough_listed = 0
@@ -836,6 +841,15 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         # Vectors past the candidate cut are farther than every listed one, so
         # they matter only while the cap has places left.
         vectors_cut = vectors_cut and grounded and len(by_meaning) < MEANING_RESULTS
+        # Search by meaning was asked for and could not take part (no embeddings stored, or no
+        # model): a question in other words than the mail's would find nothing at all, where
+        # the default mode promises words or meaning. Then, and only when nothing is exact or
+        # related, the few best messages that share a word are offered under their own label.
+        last_resort = ("vec" in use and diagnostics["semantic"] in ("not_indexed", "unavailable")
+                       and match != "all" and not any(kinds.values()))
+        if last_resort:
+            sharing = set().union(*holders.values())
+            kinds.update((k, "any_term") for k in ranks if rows[k]["id"] in sharing)
         now = time.time()
         def score(k):
             age_days = max(0.0, (now - (rows[k]["date_ts"] or 0)) / 86400)
@@ -864,6 +878,8 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 continue
             seen.add(sig)
             (exact if kinds[k] == "all_terms" else related).append(k)
+        if last_resort:
+            del related[MEANING_RESULTS:]
         out = exact + (related if with_related else [])
         returned = []
         for k in out if _return_all else out[:limit]:
@@ -873,18 +889,25 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             if state:
                 # Shown only by a search that had this state checked for currency.
                 returned[-1].update(unread=bool(rows[k]["unread"]), starred=bool(rows[k]["starred"]))
-        if not returned and grounded:
-            diagnostics["warnings"].extend(_why_nothing(
-                [word for word in groups if not holders[word]], len(groups), bool(quoted), bool(f.get("subject")),
-                bool(filt), match))
-        # Only where search by meaning could have added something: some message passes the filters.
-        if not returned and groups and grounded and not required and match != "all" \
-                and diagnostics["semantic"] == "not_indexed" \
-                and conn.execute(f"SELECT 1 FROM emails e WHERE 1=1{filt} LIMIT 1", params).fetchone():
+        stored = diagnostics["semantic"] != "not_indexed"
+        embeddings_hint = ("no embeddings are stored: `tbmail reindex --embeddings` (reindex with embeddings=True) "
+                           "builds them, and the first run downloads a local model")
+        missing = [word for word in groups if not holders[word]]
+        if returned and last_resort:
             diagnostics["warnings"].append(
-                "Search by meaning is off because no embeddings are stored, so only the words were compared. "
-                "`tbmail reindex --embeddings` (reindex with embeddings=True) builds them; the first run "
-                "downloads a local model.")
+                "No message has every search word, or enough of them to count as related"
+                + (f" ({', '.join(missing)}: in no searched mail)" if missing else "")
+                + ". Search by meaning could not help"
+                + ("" if stored else f", because {embeddings_hint}")
+                + ". These are the closest messages that share at least one search word.")
+        elif not returned and grounded:
+            diagnostics["warnings"].extend(_why_nothing(
+                missing, len(groups), bool(quoted), bool(f.get("subject")), bool(filt), match))
+            # Only where search by meaning could have added something: some message passes the filters.
+            if groups and not required and match != "all" and "vec" in use and not stored \
+                    and conn.execute(f"SELECT 1 FROM emails e WHERE 1=1{filt} LIMIT 1", params).fetchone():
+                diagnostics["warnings"].append(
+                    f"Search by meaning is off because {embeddings_hint}; only the words were compared.")
         # Both describe the answer as returned, after the limit.
         diagnostics["tier"] = tier(returned)
         if match != "all":
@@ -896,7 +919,8 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
             "by": "conversation" if deduplicate_threads else "message", "folded_messages": hidden,
             **({"note": f"{hidden} more matching message(s) belong to conversations already listed; "
                         "deduplicate_threads=false lists every message."} if hidden else {})}
-        diagnostics["keyword_matched"] = matched_enough if with_related else matched_all
+        diagnostics["keyword_matched"] = (matched_any if returned and last_resort
+                                          else matched_enough if with_related else matched_all)
         diagnostics["ranked_candidates"] = len(out)
         diagnostics["candidate_coverage_limited"] = (
             matched_all > list(kinds.values()).count("all_terms")
@@ -937,10 +961,11 @@ def _why_nothing(missing: list[str], words: int, phrases: bool, subjects: bool, 
 
 
 def tier(results) -> str:
-    """The tiers among ``results``: "exact", "related", "exact+related" or "none"."""
+    """The tiers among ``results``: "exact", "related", "exact+related", "last_resort" or "none"."""
+    kinds = {r["match_type"] for r in results}
     return "+".join(name for name, part in (
-        ("exact", any(r["match_type"] == "all_terms" for r in results)),
-        ("related", any(r["match_type"] != "all_terms" for r in results))) if part) or "none"
+        ("exact", "all_terms" in kinds), ("related", kinds & {"some_terms", "meaning"}),
+        ("last_resort", "any_term" in kinds)) if part) or "none"
 
 
 def _conversation(row, key: str) -> str:

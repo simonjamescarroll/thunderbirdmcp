@@ -466,14 +466,63 @@ class MatchTests(MailFixture):
         # A phrase that does occur is not what to change when a word occurs nowhere.
         self.assertEqual(why('"covering my shift" xylophone'),
                          ["These search words occur in no searched mail: xylophone. Search again without them."])
-        # Without embeddings a default search compares words only, and says how to change that.
-        self.assertIn("no embeddings are stored", why("zeppelin xylophone", use=("fts", "vec"))[-1])
+        # Where search by meaning could have added nothing, embeddings are not mentioned.
         for query, options in (("xylophone", {}), ("zeppelin xylophone", {"match": "all"}), ('"covering the shift"', {}),
                                ("zeppelin", {"folder": "Sent"})):
-            with self.subTest(query=query):  # nothing that search by meaning could have added
+            with self.subTest(query=query):
                 self.assertNotIn("embeddings", " ".join(why(query, use=("fts", "vec"), **options)))
         # An answer with results needs no explanation.
         self.assertEqual(self.find("zeppelin", use=("fts", "vec")).diagnostics["warnings"], [])
+        # A filter that leaves mail, but none with the word: only words were compared, and it says so.
+        self.folder("Sent", [mail("sent", body="Nothing of note.")])
+        self.refresh()
+        self.assertEqual(why("glacier", use=("fts", "vec"), folder="Sent"), [
+            "No message has the search word within the filters. Try wider filters.",
+            "Search by meaning is off because no embeddings are stored: `tbmail reindex --embeddings` (reindex with "
+            "embeddings=True) builds them, and the first run downloads a local model; only the words were compared."])
+
+    def test_default_search_without_usable_meaning_falls_back_to_messages_sharing_a_word(self):
+        default = ("fts", "vec")
+        # No embeddings are stored, as after setup and a plain reindex: 0.6.0 found these by any word.
+        found = self.find("zeppelin xylophone", use=default)
+        self.assertEqual(self.names(found), ["both", "zeppelin0", "zeppelin1", "zeppelin2"])
+        self.assertEqual({row["match_type"] for row in found}, {"any_term"})
+        self.assertEqual((found.diagnostics["tier"], found.diagnostics["keyword_matched"]), ("last_resort", 4))
+        self.assertEqual(found.diagnostics["warnings"], [
+            "No message has every search word, or enough of them to count as related (xylophone: in no searched "
+            "mail). Search by meaning could not help, because no embeddings are stored: `tbmail reindex --embeddings` "
+            "(reindex with embeddings=True) builds them, and the first run downloads a local model. These are the "
+            "closest messages that share at least one search word."])
+        # Few, like results by meaning alone, and one per conversation counts once.
+        capped = self.find("weekly xylophone", use=default, limit=50)
+        self.assertEqual((len(capped), capped.diagnostics["keyword_matched"]), (search.MEANING_RESULTS, 7))
+        self.assertEqual(len(search.search("weekly xylophone", use=default, db_path=self.db, _return_all=True)),
+                         search.MEANING_RESULTS)
+        # Filters and phrases still hold, and a query that shares no word with the mail finds nothing.
+        for query, options in (("zeppelin xylophone", {"folder": "Sent"}), ('"weekly bulletin" zeppelin xylophone', {}),
+                               ("xylophone marimba", {}), ("zeppelin xylophone", {"match": "all"})):
+            with self.subTest(query=query, options=options):
+                self.assertEqual(self.find(query, use=default, **options), [])
+        # Explicit keyword search stays strict.
+        strict = self.find("zeppelin xylophone", use=("fts",))
+        self.assertEqual((strict, strict.diagnostics["tier"]), ([], "none"))
+        # Exact and related answers are not diluted.
+        self.assertEqual({row["match_type"] for row in self.find("weekly zeppelin", use=default)}, {"all_terms"})
+        self.assertEqual({row["match_type"] for row in self.find("avalanche hiking licence", use=default, match="any")},
+                         {"some_terms"})
+
+    def test_last_resort_also_covers_a_model_that_cannot_be_loaded_but_not_usable_embeddings(self):
+        keys = [row["stable_key"] for row in self.rows()]
+        with patch.object(search._cache, "get", return_value=(keys, np.ones((len(keys), 2), dtype=np.float32))), \
+                patch.object(search, "_embedder", side_effect=RuntimeError("model missing")):
+            found = self.find("zeppelin xylophone", use=("fts", "vec"))
+        self.assertEqual((len(found), found.diagnostics["semantic"], found.diagnostics["tier"]), (4, "unavailable", "last_resort"))
+        self.assertIn("Semantic search is unavailable", found.diagnostics["warnings"][0])
+        self.assertIn("Search by meaning could not help. These are the closest messages", found.diagnostics["warnings"][1])
+        # With embeddings that work, nothing close in meaning means nothing is returned.
+        self.vectors(both=.2, zeppelin0=.1)
+        usable = self.find("zeppelin xylophone", use=("fts", "vec"))
+        self.assertEqual((usable, usable.diagnostics["semantic"], usable.diagnostics["tier"]), ([], "used", "none"))
 
     def test_message_with_exactly_half_of_the_weight_is_related(self):
         # Two pairs of equally rare words in 100 messages: one message has one word of each pair.

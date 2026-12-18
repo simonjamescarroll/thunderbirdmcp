@@ -119,18 +119,28 @@
   subfolders), and a listing counts copies with the same Message-ID in
   `diagnostics.duplicate_copies`. `tbmail search` prints all of it in its first
   lines, and says when a listing shows only the newest of more messages (#12).
-- A local search that finds nothing says why, in `diagnostics.warnings` and in
-  `tbmail search`. Since 0.7.0 one word that occurs in no mail outweighs the
-  rest of a short query, so `dentist appointment` returned nothing where 0.6.0
-  listed the dentist's message, with no hint, also when the embedding model
-  could not be loaded ("keyword results are shown", and none were). The answer
-  now names the words that occur in no searched mail and says to search again
-  without them, or that no message has enough of the words, or that a quoted
-  phrase is exact. When no embeddings are stored, which is the state after
-  `thunderbird-mcp-setup` and a plain `tbmail reindex`, it adds that only words
-  were compared and that `tbmail reindex --embeddings` builds them. A keyword
-  search (`--keyword`, `semantic=False`) or `match="all"` whose words occur
-  nowhere says so as well. Results are unchanged.
+- **A default search finds mail again when search by meaning cannot take
+  part.** The default mode searches by words and meaning, but setup and a plain
+  `tbmail reindex` store no embeddings, and since 0.7.0 one word that occurs in
+  no mail outweighs the rest of a short query: `dentist appointment` returned
+  nothing where 0.6.0 listed the dentist's message, also when the embedding
+  model could not be loaded ("keyword results are shown", and none were). When
+  search by meaning was asked for and no embeddings are stored or the model
+  cannot be loaded, and no message is exact or related, the search now returns
+  the messages that share at least one search word as a last resort: at most
+  5, ranked like the any-word list, with `match_type: any_term`,
+  `diagnostics.tier: last_resort` and a warning that says so, names the words
+  found nowhere and gives the embeddings command. A query none of whose words
+  occur in the mail still returns nothing. Keyword search (`semantic=False`,
+  `--keyword`), `match="all"`, and a default search with usable embeddings are
+  as strict as before; `search_page(semantic=true)` follows the same rule and
+  reports such a snapshot as incomplete when more messages share a word.
+- **A search that finds nothing says why**, in `diagnostics.warnings` and in
+  `tbmail search`: the words that occur in no searched mail (search again
+  without them), that no message has enough of the words, or that a quoted
+  phrase or `subject:` term is what nothing meets; and, where only words were
+  compared because no embeddings are stored, that `tbmail reindex
+  --embeddings` builds them.
 - **Starting the MCP server after upgrading no longer empties the index.**
   0.7.0 runs one refresh at server start on an upgraded index. With
   `TB_PROFILE` set only in the shell that built the index, and another profile

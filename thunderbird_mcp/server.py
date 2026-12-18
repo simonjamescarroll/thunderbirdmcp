@@ -139,7 +139,9 @@ def search_email(
     the words, or close in meaning); match_type says which. Nothing pads the
     list: it may be short or empty, and diagnostics.warnings then says why and
     which words to drop. match="all" never falls back; match="any" lists
-    both, exact first.
+    both, exact first. If neither exists and search by meaning cannot run (no
+    embeddings stored), up to 5 messages sharing a query word are returned as
+    match_type any_term, with a warning; semantic=False never does that.
     account limits the search to one account. Separate sender/recipient/folder
     filters are literal substring matches ("INBOX" finds every account's Inbox
     and its subfolders; diagnostics.folders_searched names them). since and
