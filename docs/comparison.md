@@ -56,7 +56,7 @@ account.
 | [U-C4N/Thunderbird-MCP](https://github.com/U-C4N/Thunderbird-MCP) | [`1476d94`](https://github.com/U-C4N/Thunderbird-MCP/tree/1476d94054b55bcc9e829fa3fe8cc7e1a90a77a3) | v1.5.0, 12 Dec 2026 | 7 | 10 | 1 | 6 / 12 | Add-on plus a Python broker and MCP server |
 | [localai-org/thunderbird-mcp](https://github.com/localai-org/thunderbird-mcp) (formerly mudler/thunderbird-mcp) | [`aecbc7e`](https://github.com/localai-org/thunderbird-mcp/tree/aecbc7e1234bcfeb290998aedcc57e42b15055d3) | v0.5.0, 14 Nov 2026 | 6 | 3 | 2 + 1 bot | 0 / 0 | Go binary that reads profile files directly, IMAP/SMTP for live actions; no add-on |
 | [bb1/thunderbird-mcp](https://github.com/bb1/thunderbird-mcp) | [`9e93dd1`](https://github.com/bb1/thunderbird-mcp/tree/9e93dd160addb593165ae9857ae8a461af143eff) | none; last commit 8 Apr 2026 | 15 | 1 | 1 | 1 / 0 | Experimental add-on with an HTTP JSON-RPC server; **marked unmaintained** |
-| [simonjamescarroll/thunderbirdmcp](https://github.com/simonjamescarroll/thunderbirdmcp) (this project) | [v0.7.0](https://github.com/simonjamescarroll/thunderbirdmcp/tree/v0.7.0) | v0.7.0, 18 Dec 2026 | 2 | 2 | 3 | 0 / 0 | Python MCP server and `tbmail` CLI with its own index of Thunderbird's downloaded mail; IMAP/SMTP, CalDAV, Gmail API and Graph for live actions; no add-on |
+| [simonjamescarroll/thunderbirdmcp](https://github.com/simonjamescarroll/thunderbirdmcp) (this project) | [v0.7.1](https://github.com/simonjamescarroll/thunderbirdmcp/tree/v0.7.1) | v0.7.1, 18 Dec 2026 | 2 | 2 | 3 | 0 / 0 | Python MCP server and `tbmail` CLI with its own index of Thunderbird's downloaded mail; IMAP/SMTP, CalDAV, Gmail API and Graph for live actions; no add-on |
 
 Notes on the snapshots:
 

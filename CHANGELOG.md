@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 — 2026-12-18
+
+Fixes for upgrading from 0.6.0. Most important: starting the MCP server or refreshing
+no longer removes indexed mail when the mail store it came from is not found.
 
 ### Fixed
 
