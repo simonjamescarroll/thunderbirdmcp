@@ -176,7 +176,11 @@ class ProfileCommandTests(unittest.TestCase):
         freshness._profiles.clear()
         found = server.search_email("kept", semantic=False)
         self.assertEqual(found["count"], 1)
-        self.assertIn("built from the Thunderbird profile", found["freshness"]["error"])
+        self.assertTrue(found["freshness"]["error"].startswith("This index was built from the Thunderbird profile"))
+        # One message: the other profile's folders are not listed as changed folders of this index.
+        self.assertEqual(set(found["freshness"]), {"error"})
+        args = cli.parser().parse_args(["search", "kept", "--keyword"])
+        self.assertIn("\nIndex freshness unknown: This index was built from", cli.render(cli.dispatch(args), args))
         self.assertEqual(server.search_email("snapmail", semantic=False)["count"], 0)
         with patch.object(sys, "argv", ["thunderbird-mcp-index"]), self.assertRaises(SystemExit) as stop:
             index.cli()

@@ -186,6 +186,10 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
                 reason = "index_busy" if index.is_busy(exc) else "error"
                 if reason == "error":
                     result["error"] = _error(exc)
+            except index.ProfileChanged as exc:
+                # Nothing of this profile is in the index: its folders are not "changed folders",
+                # and the message already says what to do.
+                return {"error": _error(exc) if policy.current().principal is not None else str(exc)}
             except Exception as exc:
                 reason, result["error"] = "error", _error(exc)
             # Stat again: Thunderbird may have appended since the first look,
