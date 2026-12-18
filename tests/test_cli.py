@@ -84,6 +84,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(search.call_args.args, ("project meeting from:example",))
         self.assertEqual(search.call_args.kwargs["limit"], 4)
 
+    def test_search_passes_the_match_mode_and_explains_the_tiers(self):
+        with patch("thunderbird_mcp.server.search_email", return_value={"results": []}) as search:
+            cli.dispatch(cli.parser().parse_args(["search", '"exact phrase"', "subject:report", "--match", "any"]))
+            cli.dispatch(cli.parser().parse_args(["search", "report"]))
+        self.assertEqual(search.call_args_list[0].args, ('"exact phrase" subject:report',))
+        self.assertEqual([call.kwargs["match"] for call in search.call_args_list], ["any", "auto"])
+        with self.assertRaises(ValueError):
+            cli.dispatch(cli.parser().parse_args(["search", "report", "--live", "--match", "all"]))
+        args = cli.parser().parse_args(["search", "report"])
+        self.assertIn("these are related", cli.render({"results": [], "diagnostics": {"tier": "related"}}, args))
+        withheld = cli.render({"results": [], "diagnostics": {"tier": "exact", "related_withheld": 2}}, args)
+        self.assertIn("2 related results not shown; add --match any", withheld)
+        self.assertNotIn("these are related", withheld)
+
     def test_search_can_list_recent_mail_without_semantics(self):
         with patch("thunderbird_mcp.server.search_email", return_value={"results": []}) as search:
             cli.dispatch(cli.parser().parse_args(["search", "--keyword", "--all-messages", "--sender", "person"]))
@@ -108,9 +122,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(search.call_args.kwargs["account"], "account2")
 
     def test_search_rejects_filters_that_do_not_apply_to_source(self):
-        for args in (["--live", "--has-attachment"], ["--live", "--attachment", "a.pdf"], ["--unread"], ["--subject", "meeting"]):
+        for args in (["--live", "--has-attachment"], ["--live", "--attachment", "a.pdf"], ["--subject", "meeting"]):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 cli.dispatch(cli.parser().parse_args(["search", *args]))
+
+    def test_read_and_starred_flags_reach_local_and_live_search(self):
+        for flags, expected in ((["--unread"], (True, None)), (["--read", "--starred"], (False, True)),
+                                (["--unstarred"], (None, False)), ([], (None, None))):
+            for live in ([], ["--live"]):
+                target = "search_live_email" if live else "search_email"
+                with self.subTest(flags=flags, live=live), \
+                        patch(f"thunderbird_mcp.server.{target}", return_value={"results": []}) as search:
+                    cli.dispatch(cli.parser().parse_args(["search", "report", *flags, *live]))
+                self.assertEqual((search.call_args.kwargs["unread"], search.call_args.kwargs["starred"]), expected)
+        for conflict in (["--unread", "--read"], ["--starred", "--unstarred"]):
+            with self.subTest(conflict=conflict), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                cli.parser().parse_args(["search", *conflict])
 
     def test_oauth_import_reads_stdin_without_returning_token(self):
         output = io.StringIO()

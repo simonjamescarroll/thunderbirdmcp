@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email
+import email.parser
 import email.policy
 import hashlib
 import json
@@ -12,20 +13,61 @@ import re
 import sqlite3
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import defaultdict, deque
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
 from .profile import Folder, discover_folders, find_profile
 
 # Cap stored body length so the index stays manageable on huge newsletters.
 MAX_BODY_CHARS = 50_000
-SCHEMA_VERSION = 3
+# An mbox's last indexed message is hashed in full to verify that the file up
+# to it is unchanged before only the appended tail is indexed. Every search of
+# a changed folder re-reads it, so a larger last message gets no tail state.
+ANCHOR_MAX_BYTES = 64 * 1024 * 1024
+_ANCHOR_CHUNK = 1024 * 1024
+# Digests recorded before schema 5 covered at most this many bytes.
+_LEGACY_ANCHOR_BYTES = 64 * 1024
+# A folder interrupted at the deadline is remembered (and not retried while
+# unchanged) only if its parse began with at least this share of the budget.
+INTERRUPTED_BUDGET_SHARE = 0.9
+# A search-time refresh starts a full mbox parse only if it can finish within
+# the budget at this deliberately low rate; larger folders wait for a full refresh.
+SEARCH_PARSE_BYTES_PER_SECOND = 2 * 1024 * 1024
+# Headers Thunderbird patches in place (read/flag status and tags) without
+# moving any other byte; they must not invalidate the anchor.
+_MUTABLE_HEADERS = re.compile(rb"(?im)^X-Mozilla-(?:Status2?|Keys):[^\r\n]*")
+_ATTACHMENT_FIELDS = frozenset({"attachment_text", "attachment_names", "attachments_json", "attachments_indexed"})
+_STATE_FIELDS = ("unread", "starred")
+# Thunderbird looks for the status header it patches only in a message's first
+# 512 bytes, "From " line included, and by this exact spelling
+# (nsMsgLocalStoreUtils::FindXMozillaStatusHeaders). Any other is never
+# rewritten, so it says nothing about the state now.
+STATUS_WINDOW = 512
+_STATUS = re.compile(rb"(?m)^X-Mozilla-Status:[ \t]*([0-9a-fA-F]{1,8})[ \t]*\r?\n")
+# Before a row takes its state from the bytes at its recorded offset, the
+# Message-ID in the headers there is compared with the row's. Headers are read
+# this much at a time; beyond the maximum the comparison is given up.
+_IDENTITY_CHUNK = 8 * 1024
+_IDENTITY_MAX_BYTES = 256 * 1024
+_HEADERS_END = re.compile(rb"\n\r?\n")
+_HEADER_VALUE = re.compile(rb"(?:[^\r\n]*\r?\n[ \t])*[^\r\n]*")  # Folded lines included.
+SCHEMA_VERSION = 6
+# Lets a search by read/starred state count each folder's messages of unknown
+# state and find the few unread or starred ones without reading every row.
+# Building it reads the whole table, so a search-time refresh never does.
+_STATE_INDEX = "CREATE INDEX IF NOT EXISTS idx_emails_state ON emails(folder, unread, starred)"
+# Search needs this version's full-text schema; later versions only add or
+# change refresh state, which a search-time refresh migrates within its budget.
+SEARCHABLE_SCHEMA_VERSION = 3
+# How a folder's messages were parsed; a folder indexed with an older value is
+# parsed again. Unlike SCHEMA_VERSION, bumping it forces a full re-parse.
+FOLDER_SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS emails (
@@ -51,7 +93,9 @@ CREATE TABLE IF NOT EXISTS emails (
     attachment_text TEXT DEFAULT '',
     attachment_names TEXT DEFAULT '',
     attachments_json TEXT DEFAULT '[]',
-    attachments_indexed INTEGER DEFAULT 0
+    attachments_indexed INTEGER DEFAULT 0,
+    unread      INTEGER,            -- 1/0 from X-Mozilla-Status; NULL if unknown
+    starred     INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_emails_folder ON emails(folder);
 CREATE INDEX IF NOT EXISTS idx_emails_date ON emails(date_ts);
@@ -88,14 +132,32 @@ CREATE TABLE IF NOT EXISTS folders (
     mtime       REAL,
     count       INTEGER,
     indexed_at  INTEGER,
-    schema_version INTEGER DEFAULT 0
+    schema_version INTEGER DEFAULT 0,
+    tail_size   INTEGER,            -- mbox bytes indexed through, by any refresh
+    dir_mtime   REAL,               -- Maildir cur/new directory time when indexed
+    anchor_id   INTEGER,            -- mbox: last indexed message and a digest of
+    anchor_offset INTEGER,          -- all its anchor_length bytes
+    anchor_length INTEGER,
+    anchor_digest TEXT,
+    tail_base_size INTEGER,         -- size and mtime of this row that the tail
+    tail_base_mtime REAL,           -- and anchor columns above belong to
+    keeps_state INTEGER,            -- 1 if the account writes read/starred state into its files
+    state_size  INTEGER,            -- file size and mtime that the unread/starred
+    state_mtime REAL                -- columns of this folder's messages are current for
 );
 CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 INSERT OR IGNORE INTO index_meta(key, value) VALUES ('revision', 0);
 CREATE TRIGGER IF NOT EXISTS emails_revision_ai AFTER INSERT ON emails BEGIN
     UPDATE index_meta SET value = value + 1 WHERE key = 'revision';
 END;
-CREATE TRIGGER IF NOT EXISTS emails_revision_au AFTER UPDATE ON emails BEGIN
+-- The revision tells search when what it derived from the indexed text is out
+-- of date. A change of read/starred state alone leaves that text as it was.
+-- Replaced, not kept: an index from before state was recorded counts every update.
+-- Only unreleased development builds had schema version 6 with the older
+-- trigger, so no version-6 index in use needs it replaced: no migration step.
+DROP TRIGGER IF EXISTS emails_revision_au;
+CREATE TRIGGER emails_revision_au
+AFTER UPDATE OF subject, sender, recipients, body, attachment_text, attachment_names ON emails BEGIN
     UPDATE index_meta SET value = value + 1 WHERE key = 'revision';
 END;
 CREATE TRIGGER IF NOT EXISTS emails_revision_ad AFTER DELETE ON emails BEGIN
@@ -130,10 +192,28 @@ def default_db_path() -> Path:
     return data / "thunderbird-mcp" / "mail-index.sqlite"
 
 
-def connect(db_path: Path | None = None, *, read_only: bool = False) -> sqlite3.Connection:
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        # Reported like any other lock wait that ran out (see is_busy).
+        raise sqlite3.OperationalError("database is locked: refresh time budget spent")
+    return remaining
+
+
+def _wait_at_most(conn: sqlite3.Connection, deadline: float | None) -> None:
+    """Bound the next lock wait by what remains until ``deadline``."""
+    if deadline is not None:
+        conn.execute(f"PRAGMA busy_timeout={int(_remaining(deadline) * 1000)}")
+
+
+def connect(db_path: Path | None = None, *, read_only: bool = False, timeout: float = 30,
+            deadline: float | None = None) -> sqlite3.Connection:
+    """Open the index; with a ``deadline`` no lock wait outlasts it."""
     path = Path(db_path or default_db_path()).expanduser().resolve()
+    if deadline is not None:
+        timeout = _remaining(deadline)
     if read_only:
-        conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=30)
+        conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=timeout)
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Create with private permissions before SQLite can create journal files.
@@ -143,14 +223,14 @@ def connect(db_path: Path | None = None, *, read_only: bool = False) -> sqlite3.
             pass
         else:
             os.close(descriptor)
-        conn = sqlite3.connect(path, timeout=30)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        conn = sqlite3.connect(path, timeout=timeout)
     conn.row_factory = sqlite3.Row
     if not read_only:
         try:
-            _migrate(conn)
-        except Exception:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            _migrate(conn, deadline)
+        except BaseException:
             conn.close()
             raise
     return conn
@@ -175,10 +255,12 @@ def stable_key(message_id: str | None, sender: str | None, recipients: str | Non
     return "sha256:" + hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
 
 
-def _migrate(conn: sqlite3.Connection) -> None:
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+def _migrate(conn: sqlite3.Connection, deadline: float | None = None) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version >= SCHEMA_VERSION:
         return
     had_fts = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name='emails_fts'").fetchone())
+    _wait_at_most(conn, deadline)
     # The derived FTS table and its triggers must change together. An aborted
     # migration rolls back to the original searchable database.
     conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
@@ -190,12 +272,28 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "attachment_count": "INTEGER DEFAULT 0", "body_truncated": "INTEGER DEFAULT 0",
         "attachment_text": "TEXT DEFAULT ''", "attachment_names": "TEXT DEFAULT ''",
         "attachments_json": "TEXT DEFAULT '[]'", "attachments_indexed": "INTEGER DEFAULT 0",
+        "unread": "INTEGER", "starred": "INTEGER",
     }
     for name, definition in additions.items():
         if name not in columns:
             conn.execute(f"ALTER TABLE emails ADD COLUMN {name} {definition}")
-    if "schema_version" not in {r[1] for r in conn.execute("PRAGMA table_info(folders)")}:
-        conn.execute("ALTER TABLE folders ADD COLUMN schema_version INTEGER DEFAULT 0")
+    if deadline is None:
+        conn.execute(_STATE_INDEX)
+    folder_columns = {r[1] for r in conn.execute("PRAGMA table_info(folders)")}
+    for name, definition in {"schema_version": "INTEGER DEFAULT 0", "tail_size": "INTEGER",
+                             "dir_mtime": "REAL", "anchor_id": "INTEGER", "anchor_offset": "INTEGER",
+                             "anchor_length": "INTEGER", "anchor_digest": "TEXT",
+                             "tail_base_size": "INTEGER", "tail_base_mtime": "REAL",
+                             "keeps_state": "INTEGER", "state_size": "INTEGER", "state_mtime": "REAL"}.items():
+        if name not in folder_columns:
+            conn.execute(f"ALTER TABLE folders ADD COLUMN {name} {definition}")
+    if version < 5:
+        # Older digests may cover only a message's first 64 KiB, or none of
+        # it. Drop such tail state; the next full refresh records it again.
+        conn.execute("UPDATE folders SET tail_size=NULL, anchor_id=NULL, anchor_offset=NULL, anchor_length=NULL,"
+                     " anchor_digest=NULL, tail_base_size=NULL, tail_base_mtime=NULL"
+                     " WHERE NOT COALESCE(anchor_length > 0 AND anchor_length < ? AND anchor_digest IS NOT NULL, 0)",
+                     (_LEGACY_ANCHOR_BYTES,))
     # FTS5 columns cannot be altered. Replace only the derived search index;
     # content rows, numeric IDs, references, and source locations stay intact.
     fts_columns = "subject,sender,recipients,body,attachment_text,attachment_names"
@@ -344,6 +442,70 @@ class ParsedMessage:
     attachment_names: str = ""
     attachments_json: str = "[]"
     attachments_indexed: int = 0
+    unread: int | None = None
+    starred: int | None = None
+
+
+def message_state(head: bytes) -> dict:
+    """Read/starred state from a message's first bytes as stored; None where unknown."""
+    head = head[:STATUS_WINDOW]
+    end = _HEADERS_END.search(head)
+    found = _STATUS.findall(head[:end.end()] if end else head)
+    if len(found) != 1:
+        return dict.fromkeys(_STATE_FIELDS)
+    status = int(found[0], 16)
+    return {"unread": int(not status & 0x0001), "starred": int(bool(status & 0x0004))}
+
+
+def _state_at(source, offset: int | None, message_id: str = "") -> dict:
+    """State of the mbox message whose headers start at ``offset`` of an open file.
+
+    ``message_id`` is that of the indexed row the offset was recorded for. A
+    file rewritten by something other than Thunderbird can hold another
+    message there with every size and offset still fitting; if the headers
+    name another Message-ID, or run past _IDENTITY_MAX_BYTES unchecked, the
+    row's state is unknown, not that message's.
+    A row indexed without a Message-ID is taken to be where it was.
+    """
+    if offset is None:
+        return message_state(b"")
+    begin = max(0, offset - STATUS_WINDOW)
+    source.seek(begin)
+    data = source.read(offset - begin + (_IDENTITY_CHUNK if message_id else STATUS_WINDOW))
+    before = data[:offset - begin]
+    line = before.rfind(b"\n", 0, len(before) - 1) + 1
+    # No "From " line ends here: this is not the file that was indexed.
+    if not before.endswith(b"\n") or (line == 0 and begin > 0) or not before.startswith(b"From ", line):
+        return message_state(b"")
+    if message_id:
+        # From the line break that ends the "From " line: a message without
+        # headers has its blank line right there.
+        start, stop = offset - begin - 1, None
+        while not (end := _HEADERS_END.search(data, start)) and len(data) - start < _IDENTITY_MAX_BYTES:
+            more = source.read(_IDENTITY_CHUNK)
+            if not more:
+                stop = len(data)  # The file ends inside the headers: they are all there is.
+                break
+            data += more
+        if end:
+            stop = end.end()
+        # Headers not read to their end cannot show that this is the indexed message.
+        if stop is None or not _has_message_id(data[start:stop], message_id):
+            return message_state(b"")
+    return message_state(data[line:line + STATUS_WINDOW])
+
+
+def _has_message_id(headers: bytes, message_id: str) -> bool:
+    """Whether a complete header block, from the line break before it, yields ``message_id`` when indexed."""
+    # Plain byte searches first: this runs for every row of a folder at search time.
+    at = headers.lower().find(b"\nmessage-id:")
+    if at >= 0:
+        value = _HEADER_VALUE.match(headers, at + len(b"\nmessage-id:"))[0]
+        if normalize_message_id(value.decode("ascii", "replace")) == message_id:
+            return True
+    # Not at a glance. Decide the way the row was indexed, which is slower.
+    parsed = email.message_from_bytes(headers[1:], policy=_POLICY)
+    return normalize_message_id(_header(parsed, "message-id")) == message_id
 
 
 def parse_message(msg, *, extract_attachments: bool = True, **location) -> ParsedMessage:
@@ -367,13 +529,47 @@ def parse_message(msg, *, extract_attachments: bool = True, **location) -> Parse
     return item
 
 
-def _iter_messages(mbox_path: Path) -> Iterable[ParsedMessage]:
+def _toc_from(file, start: int, first_key: int, deadline: float | None) -> dict:
+    """mailbox.mbox._generate_toc, but scanning only from ``start``, a "From " line."""
+    linesep = mailbox.linesep
+    starts, stops = [], []
+    last_was_empty = False
+    file.seek(start)
+    while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _DeadlineReached
+        line_pos = file.tell()
+        line = file.readline()
+        if line.startswith(b"From "):
+            if len(stops) < len(starts):
+                stops.append(line_pos - len(linesep) if last_was_empty else line_pos)
+            starts.append(line_pos)
+            last_was_empty = False
+        elif not line:
+            stops.append(line_pos - len(linesep) if last_was_empty else line_pos)
+            break
+        else:
+            last_was_empty = line == linesep
+    return {first_key + i: bounds for i, bounds in enumerate(zip(starts, stops))}
+
+
+def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0, *,
+                   deadline: float | None = None, extract_attachments: bool = True,
+                   state: bool = False) -> Iterable[ParsedMessage]:
+    """Parse an mbox; ``state`` also reads read/starred state, for folders that keep it."""
     box = mailbox.mbox(
         str(mbox_path),
         factory=lambda f: email.message_from_binary_file(f, policy=_POLICY),
         create=False,
     )
+    states = None
     try:
+        if state:
+            states = open(mbox_path, "rb")
+        if start is not None:
+            # Appended mail: index the tail without scanning the whole file.
+            box._toc = _toc_from(box._file, start, first_key, deadline)
+            box._next_key = first_key + len(box._toc)
         for key in box.iterkeys():
             msg = box[key]
             try:
@@ -387,10 +583,13 @@ def _iter_messages(mbox_path: Path) -> Iterable[ParsedMessage]:
             with box.get_file(key) as source:
                 offset = getattr(source, "_start", None)
                 stop = getattr(source, "_stop", None)
-            yield parse_message(msg, source_key=key, source_offset=offset,
-                                source_length=stop - offset if offset is not None and stop is not None else None)
+            yield parse_message(msg, extract_attachments=extract_attachments, source_key=key, source_offset=offset,
+                                source_length=stop - offset if offset is not None and stop is not None else None,
+                                **(_state_at(states, offset) if states else {}))
     finally:
         box.close()
+        if states:
+            states.close()
 
 
 # --- indexing ---------------------------------------------------------------
@@ -403,6 +602,272 @@ class IndexStats:
     messages_added: int = 0
     seconds: float = 0.0
     folders_deferred: int = 0
+    # Only a run with a deadline leaves changed folders unrefreshed.
+    unrefreshed: list[str] = field(default_factory=list)
+    interrupted: str | None = None
+    index_busy: bool = False
+    # Folders a deadline run would have to parse in full but could not finish.
+    too_large: list[str] = field(default_factory=list)
+    # New messages whose attachment text waits for the next full refresh.
+    attachments_deferred: int = 0
+    # Folders whose new mail was indexed but whose read/starred state was not
+    # re-read before the deadline.
+    state_unrefreshed: list[str] = field(default_factory=list)
+    # Folders that needed nothing but their read/starred state re-read.
+    state_refreshed: int = 0
+    # Folders no longer on disk, and their messages, dropped by a run without a deadline.
+    folders_removed: int = 0
+    messages_removed: int = 0
+
+
+class _DeadlineReached(Exception):
+    pass
+
+
+def is_busy(error: sqlite3.OperationalError) -> bool:
+    return getattr(error, "sqlite_errorcode", None) in (5, 6) or "locked" in str(error)
+
+
+def _unchanged(conn: sqlite3.Connection, prior, folder: Folder) -> bool:
+    """Whether ``folder`` matches its indexed state, so reindex would skip it."""
+    from . import maildir
+    if (prior is None or prior["schema_version"] != FOLDER_SCHEMA_VERSION or prior["path"] != str(folder.path)
+            or prior["size"] != folder.size or prior["mtime"] != folder.mtime):
+        return False
+    if not isinstance(folder, maildir.MaildirFolder):
+        return True
+    try:
+        return maildir.fingerprint_matches(conn, folder)
+    except sqlite3.OperationalError:  # Read-only index without Maildir checkpoints yet.
+        return False
+
+
+def folder_changes(conn: sqlite3.Connection, folders: Iterable[Folder]) -> tuple[list[Folder], list[Folder]]:
+    """Split folders that differ from the index into (unindexed, reconcile_only).
+
+    Uses stats, plus one bounded read per mbox whose size is unchanged since
+    it was last indexed. Thunderbird appends new mail to an mbox and patches
+    status flags in place, so such an mbox whose last indexed message is intact
+    holds no unindexed mail: it waits only for a full refresh. Anything else
+    (another size, a moved anchor, a new folder, a changed Maildir directory)
+    may hold unindexed mail.
+    """
+    from . import maildir
+    seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
+    unindexed, reconcile = [], []
+    for folder in folders:
+        prior = seen.get(folder.name)
+        keys = prior.keys() if prior is not None else ()
+        if (prior is None or prior["schema_version"] != FOLDER_SCHEMA_VERSION
+                or prior["path"] != str(folder.path)):
+            unindexed.append(folder)
+        elif isinstance(folder, maildir.MaildirFolder):
+            if "dir_mtime" not in keys or prior["dir_mtime"] != folder.dir_mtime:
+                unindexed.append(folder)
+        elif prior["size"] == folder.size and prior["mtime"] == folder.mtime:
+            continue
+        elif _patched_in_place(prior, folder):
+            reconcile.append(folder)
+        else:
+            unindexed.append(folder)
+    return unindexed, reconcile
+
+
+def _patched_in_place(prior, folder: Folder) -> bool:
+    """Whether an mbox differs from its indexed rows by in-place patches alone.
+
+    Its size is the one indexed through and its last indexed message is
+    intact, so every row's offset still leads to that row's message.
+    """
+    tail = _tail_state(prior)
+    return bool(tail and prior["schema_version"] == FOLDER_SCHEMA_VERSION and prior["path"] == str(folder.path)
+                and folder.size == tail["tail_size"] and _anchor_offset(folder, tail) is not None)
+
+
+def _state_due(prior, folder: Folder) -> bool:
+    """Whether an indexed folder's stored read/starred state predates its files."""
+    from . import maildir
+    if prior is None or not folder.keeps_state:
+        return False
+    if isinstance(folder, maildir.MaildirFolder):
+        # A changed message file is parsed again, state included; only a folder
+        # indexed before state was recorded needs a visit of its own.
+        return prior["state_mtime"] is None
+    return (prior["state_size"], prior["state_mtime"]) != (folder.size, folder.mtime)
+
+
+def state_changes(conn: sqlite3.Connection, folders: Iterable[Folder], deadline: float | None = None,
+                  listed: Collection[str] = (), unlisted: Collection[str] = (),
+                  timed_out: dict[str, float] | None = None) -> tuple[list[Folder], list[Folder]]:
+    """Split indexed folders whose read/starred state is not current into (due, unrecorded).
+
+    ``due`` folders keep state in their files, which changed since it was read:
+    a refresh re-reads it. ``unrecorded`` folders have no current note of
+    whether they keep state at all; any refresh writes it. Stats only for an
+    mbox; a Maildir that keeps state costs one lstat per message, because
+    Thunderbird patches a message file without touching its directory. No
+    such listing starts or goes on after ``deadline`` (time.monotonic()): a
+    Maildir not listed in full counts as due, since nothing says its state is
+    current. ``listed`` names Maildir folders already known to be current,
+    which are not listed again; ``unlisted`` names ones not to list, which
+    count as due. A listing cut off by the deadline is added to ``timed_out``
+    with the seconds it had.
+    """
+    from . import maildir
+    seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
+    due, unrecorded = [], []
+    for folder in folders:
+        prior = seen.get(folder.name)
+        if prior is None:
+            continue  # Not indexed at all: folder_changes reports it.
+        if "keeps_state" not in prior.keys() or prior["keeps_state"] != int(folder.keeps_state):
+            unrecorded.append(folder)
+            if "keeps_state" not in prior.keys():
+                continue
+        if not folder.keeps_state:
+            continue
+        if isinstance(folder, maildir.MaildirFolder) and prior["state_mtime"] is not None:
+            if folder.name in listed:
+                continue
+            current = False
+            # A changed directory is due without a listing: the refresh makes its own.
+            if (prior["dir_mtime"] == folder.dir_mtime and folder.name not in unlisted
+                    and (deadline is None or time.monotonic() < deadline)):
+                listing_started = time.monotonic()
+                try:
+                    current = maildir.fingerprint_matches(
+                        conn, maildir.snapshot(folder.path, folder.name, deadline=deadline))
+                except TimeoutError:
+                    if timed_out is not None:
+                        timed_out[folder.name] = deadline - listing_started
+                except (OSError, ValueError, sqlite3.OperationalError):
+                    pass
+            if not current:
+                due.append(folder)
+        elif _state_due(prior, folder):
+            due.append(folder)
+    return due, unrecorded
+
+
+def _refresh_state(conn: sqlite3.Connection, folder: Folder, deadline: float | None,
+                   before: int | None = None) -> None:
+    """Re-read the read/starred state of an mbox's indexed messages from its file.
+
+    Thunderbird patches the status header in place, so each row's recorded
+    offset still leads to its message; only the bytes around that offset are
+    read, never the message. ``before`` limits the pass to rows ahead of that
+    offset. Nothing is written if the deadline arrives first.
+    """
+    query, values = "SELECT id,source_offset,message_id,unread,starred FROM emails WHERE folder=?", [folder.name]
+    if before is not None:
+        query += " AND (source_offset IS NULL OR source_offset < ?)"
+        values.append(before)
+    changes = []
+    with open(folder.path, "rb") as source:
+        for row in conn.execute(query + " ORDER BY source_offset", values).fetchall():
+            if deadline is not None and time.monotonic() >= deadline:
+                raise _DeadlineReached
+            state = _state_at(source, row["source_offset"], row["message_id"] or "")
+            if (state["unread"], state["starred"]) != (row["unread"], row["starred"]):
+                changes.append((state["unread"], state["starred"], row["id"]))
+    conn.executemany("UPDATE emails SET unread=?,starred=? WHERE id=?", changes)
+
+
+_TAIL_COLUMNS = ("tail_size", "anchor_id", "anchor_offset", "anchor_length", "anchor_digest")
+
+
+def _tail_state(prior) -> dict | None:
+    """The tail-refresh state of a folders row, if it belongs to the row's baseline.
+
+    A writer that does not know these columns (an older version still running)
+    re-parses a folder by updating size and mtime only; the recorded baseline
+    then no longer matches and the tail state is ignored until repaired.
+    """
+    if (prior is None or "tail_base_size" not in prior.keys() or prior["tail_size"] is None
+            or not prior["anchor_digest"] or not prior["anchor_length"]):
+        return None
+    if prior["tail_base_size"] != prior["size"] or prior["tail_base_mtime"] != prior["mtime"]:
+        return None
+    return {name: prior[name] for name in _TAIL_COLUMNS}
+
+
+def _anchor_state(conn: sqlite3.Connection, folder: Folder) -> tuple:
+    """Anchor columns for an mbox as indexed now: its last message by file offset."""
+    row = conn.execute("SELECT id,source_offset,source_length FROM emails WHERE folder=? AND source_offset IS NOT NULL"
+                       " AND source_length IS NOT NULL ORDER BY source_offset DESC LIMIT 1", (folder.name,)).fetchone()
+    if row is None:
+        return (None,) * 4
+    read = _anchor_read(folder.path, row["source_offset"], row["source_length"])
+    return (row["id"], row["source_offset"], row["source_length"], read[0]) if read else (None,) * 4
+
+
+def _anchor_read(path: Path, offset: int, length: int) -> tuple[str, int] | None:
+    """Digest of all ``length`` bytes of a message and its "From " line offset.
+
+    The headers Thunderbird patches in place are left out, so a read/unread
+    toggle does not invalidate it. None if no "From " line ends at ``offset``,
+    if fewer bytes could be read, or if the message is empty or too large: an
+    empty digest would match any message later written at that offset.
+    """
+    if not 0 < length <= ANCHOR_MAX_BYTES:
+        return None
+    digest, head, left = hashlib.sha256(), b"", length
+    try:
+        with open(path, "rb") as source:
+            begin = max(0, offset - 1024)
+            source.seek(begin)
+            before = source.read(offset - begin)
+            line = before.rfind(b"\n", 0, len(before) - 1) + 1
+            if (len(before) != offset - begin or not before.endswith(b"\n") or (line == 0 and begin > 0)
+                    or not before[line:].startswith(b"From ")):
+                return None
+            while left:
+                chunk = source.read(min(left, _ANCHOR_CHUNK))
+                if not chunk:
+                    return None
+                left -= len(chunk)
+                if head is None:
+                    digest.update(chunk)
+                    continue
+                head += chunk
+                blank = re.search(rb"\r?\n\r?\n", head)
+                if blank or not left:
+                    split = blank.end() if blank else len(head)
+                    digest.update(_MUTABLE_HEADERS.sub(b"", head[:split]) + head[split:])
+                    head = None
+                elif len(head) > _ANCHOR_CHUNK:
+                    return None  # No end of headers in the first MiB: not worth tracking.
+    except OSError:
+        return None
+    return digest.hexdigest(), begin + line
+
+
+def _anchor_offset(folder: Folder, tail: dict) -> int | None:
+    """The "From " line offset of the last indexed message, if its bytes are unchanged."""
+    read = _anchor_read(folder.path, tail["anchor_offset"], tail["anchor_length"])
+    return read[1] if read and read[0] == tail["anchor_digest"] else None
+
+
+def _tail_anchor(conn: sqlite3.Connection, folder: Folder, prior) -> dict | None:
+    """The last indexed message of an mbox that has only grown, if still intact.
+
+    A tail refresh re-parses from this message, so one that Thunderbird was
+    still writing when indexed is completed. Compaction or any rewrite of the
+    file before it changes the anchor digest and falls back to a full parse.
+    """
+    tail = _tail_state(prior)
+    if (tail is None or prior["schema_version"] != FOLDER_SCHEMA_VERSION or prior["path"] != str(folder.path)
+            or folder.size <= tail["tail_size"]):
+        return None
+    from_offset = _anchor_offset(folder, tail)
+    if from_offset is None:
+        return None
+    row = conn.execute("SELECT id,stable_key,source_key,source_offset FROM emails "
+                       "WHERE id=? AND folder=? AND source_offset=?",
+                       (tail["anchor_id"], folder.name, tail["anchor_offset"])).fetchone()
+    if row is None or row["source_key"] is None:
+        return None
+    return {**dict(row), "from_offset": from_offset, "anchor_length": tail["anchor_length"]}
 
 
 def reindex(
@@ -412,23 +877,46 @@ def reindex(
     profile: Path | None = None,
     progress: Callable[[str], None] | None = None,
     folder: str | None = None,
+    only: Collection[str] | None = None,
+    deadline: float | None = None,
+    state: bool = True,
 ) -> IndexStats:
     """Refresh the index atomically per folder while preserving message IDs.
 
     A folder is re-parsed only when its mbox size or mtime changed since the
     last run, so day-to-day reindexing is cheap. ``folder`` (a folder name or
     its file path) limits the run to that folder; no other folder is parsed.
+    ``only`` limits it to these discovered folder names, ignoring unknown ones.
+    With a ``deadline`` (time.monotonic()), smaller folders go first; a folder
+    unfinished at the deadline is rolled back and listed in ``unrefreshed``.
+    A deadline run (refresh at search time) indexes only the appended tail of
+    an mbox that has only grown, skips a full mbox parse it cannot finish,
+    defers attachment text of new mbox mail, and removes no missing folders.
+    It records an mbox as reconciled only after a full parse that changed no
+    message, so the next run without a deadline still reconciles in-place
+    changes and deletions before a tail, and extracts deferred attachments.
+    Read/starred state is recorded for folders that keep it in their files.
+    An indexed mbox that needs nothing else (its file is as indexed, or, in a
+    deadline run, differs by in-place patches alone) has only that state
+    re-read at its messages' offsets, without parsing any message.
+    ``state=False`` (a search that does not filter by state) does no work for
+    state alone: messages it parses anyway get theirs, and a folder whose
+    other messages may have changed state keeps a baseline that says so.
     """
     from . import maildir, policy
     policy.require("index", tool="reindex")
     started = time.time()
+    budget = deadline - time.monotonic() if deadline is not None else None
     profile = profile or find_profile()
-    folders = discover_folders(profile)
+    # At search time, list Maildir message files only for folders to refresh.
+    folders = discover_folders(profile, files=deadline is None)
     # The loop below reuses the name ``folder`` for each discovered folder.
     wanted, scoped, selected = folder, folder is not None, folders
     if scoped:
         wanted_path = Path(os.path.abspath(Path(wanted).expanduser()))
         selected = [f for f in folders if f.name == wanted or f.path == wanted_path]
+    if only is not None:
+        selected = [f for f in selected if f.name in only]
     unknown = ValueError(f"Unknown folder: {wanted}. Use a name from `tbmail folders` or the folder's file path.")
     stats = IndexStats()
 
@@ -437,9 +925,13 @@ def reindex(
     fresh = not Path(db_path or default_db_path()).expanduser().is_file()
     if scoped and not selected and fresh:
         raise unknown
-    conn = connect(db_path)
+    # A search-time refresh must not wait out another writer's migration lock.
+    conn = connect(db_path, deadline=deadline)
     try:
+        _wait_at_most(conn, deadline)
         maildir.ensure_schema(conn)
+        if deadline is None:
+            conn.execute(_STATE_INDEX)  # An index migrated by a search has none yet.
         if fresh:
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
         conn.commit()
@@ -451,51 +943,214 @@ def reindex(
                 wanted == row["folder"] or str(wanted_path) == row["path"] for row in seen.values()):
             raise unknown
 
+        def due(prior, folder) -> bool:
+            return state and _state_due(prior, folder)
+
+        def state_only(prior, folder, unchanged: bool) -> bool:
+            return (not full and not isinstance(folder, maildir.MaildirFolder) and due(prior, folder)
+                    and (unchanged or (deadline is not None and _patched_in_place(prior, folder))))
+
+        anchors, state_passes, listing_seconds = {}, set(), {}
+
+        def parse_interrupted(folder, parse_started) -> None:
+            conn.rollback()
+            # Remembered only if it had (nearly) the whole budget to itself:
+            # connecting, migrating or waiting for the lock does not count.
+            # Listing a Maildir does: every try for the folder pays it again.
+            if attempted == 1 and (deadline - parse_started + listing_seconds.get(folder.name, 0)
+                                   >= INTERRUPTED_BUDGET_SHARE * budget):
+                stats.interrupted = folder.name
+            stats.unrefreshed.append(folder.name)
+        if deadline is not None:
+            snapshots = []
+            for folder in selected:
+                # Planning costs a Maildir listing or the hash of an mbox's last
+                # message (up to ANCHOR_MAX_BYTES) per folder: none starts late.
+                if isinstance(folder, maildir.MaildirFolder):
+                    listing_started = time.monotonic()
+                    try:
+                        folder = maildir.snapshot(folder.path, folder.name, folder.keeps_state, deadline=deadline)
+                    except TimeoutError:
+                        # Not listed, so not known to be unchanged. With (nearly)
+                        # the whole budget gone on it, the next try would end the same.
+                        if deadline - listing_started >= INTERRUPTED_BUDGET_SHARE * budget:
+                            stats.interrupted = folder.name
+                        stats.unrefreshed.append(folder.name)
+                        continue
+                    except OSError:  # Includes SnapshotChanged: still being written.
+                        stats.folders_deferred += 1
+                        continue
+                    listing_seconds[folder.name] = time.monotonic() - listing_started
+                elif not full and time.monotonic() < deadline:
+                    prior = seen.get(folder.name)
+                    anchors[folder.name] = _tail_anchor(conn, folder, prior)
+                    if state_only(prior, folder, _unchanged(conn, prior, folder)):
+                        state_passes.add(folder.name)
+                snapshots.append(folder)
+            # Cheapest first: tail and state passes take milliseconds, full parses grow with size.
+            selected = sorted(snapshots, key=lambda f: (anchors.get(f.name) is None and f.name not in state_passes,
+                                                        f.size))
+
+        stamps, repairs, attempted = [], [], 0
         for folder in selected:
             is_maildir = isinstance(folder, maildir.MaildirFolder)
             prior = seen.get(folder.name)
-            if (
-                not full
-                and prior is not None
-                and prior["schema_version"] == SCHEMA_VERSION
-                and prior["path"] == str(folder.path)
-                and prior["size"] == folder.size
-                and prior["mtime"] == folder.mtime
-                and (not is_maildir or maildir.fingerprint_matches(conn, folder))
-            ):
+            unchanged = not full and _unchanged(conn, prior, folder)
+            if unchanged and not due(prior, folder):
                 stats.folders_skipped += 1
+                if is_maildir and prior["dir_mtime"] != folder.dir_mtime:
+                    stamps.append((folder.dir_mtime, folder.name))
+                if not is_maildir and _tail_state(prior) is None:
+                    repairs.append(folder)
                 continue
+            anchor = anchors.get(folder.name)
+            only_state = (folder.name in state_passes if deadline is not None
+                          else state_only(prior, folder, unchanged))
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    stats.unrefreshed.append(folder.name)
+                    continue
+                if not is_maildir and not full and not only_state:
+                    if anchor is None and folder.size > remaining * SEARCH_PARSE_BYTES_PER_SECOND:
+                        stats.too_large.append(folder.name)
+                        stats.unrefreshed.append(folder.name)
+                        continue
+                # Another refresh (timer, tbmail, MCP server) may hold the write
+                # lock for a whole folder; wait no longer than the budget.
+                conn.execute(f"PRAGMA busy_timeout={int(remaining * 1000)}")
 
             if progress:
-                progress(f"indexing {folder.name} ({folder.size // (1024*1024)} MB)")
+                progress(f"{'reading read/starred state of' if only_state else 'indexing'} {folder.name}"
+                         f" ({folder.size // (1024*1024)} MB)")
 
-            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                if deadline is None or not is_busy(error):
+                    raise
+                stats.index_busy = True
+                stats.unrefreshed.append(folder.name)
+                continue
+            # Another process may have refreshed this folder since ``seen`` was
+            # read; every decision and write below must use its current row.
+            current = conn.execute("SELECT * FROM folders WHERE folder=?", (folder.name,)).fetchone()
+            if (tuple(current) if current else None) != (tuple(prior) if prior else None):
+                prior = current
+                unchanged = not full and _unchanged(conn, prior, folder)
+                if unchanged and not due(prior, folder):
+                    conn.rollback()
+                    stats.folders_skipped += 1
+                    continue
+                was_only_state, only_state = only_state, state_only(prior, folder, unchanged)
+                if deadline is not None and was_only_state and not only_state:
+                    # Another process changed what this folder needs; a parse
+                    # was not weighed against the budget, so it waits.
+                    conn.rollback()
+                    stats.unrefreshed.append(folder.name)
+                    continue
+                if deadline is not None and not is_maildir and not full:
+                    anchor = _tail_anchor(conn, folder, prior)
+            if deadline is not None and not is_maildir and not full and not only_state and anchor is None:
+                # The lock wait (and any new anchor read) came out of the budget,
+                # and a full parse cannot stop partway through scanning the file.
+                # This also holds a pass planned as a tail, now needing a full
+                # parse, to the same limit as one planned from the start.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or folder.size > remaining * SEARCH_PARSE_BYTES_PER_SECOND:
+                    conn.rollback()
+                    if remaining > 0:
+                        stats.too_large.append(folder.name)
+                    stats.unrefreshed.append(folder.name)
+                    continue
+            if only_state:
+                # No row is added, removed or moved, so the folder stays as
+                # unreconciled as it was: only its state baseline advances.
+                pass_started = time.monotonic()
+                try:
+                    _refresh_state(conn, folder, deadline)
+                except _DeadlineReached:
+                    conn.rollback()
+                    # Like a parse below: a pass that had (nearly) the whole
+                    # budget would only spend the next search's as well.
+                    if deadline - pass_started >= INTERRUPTED_BUDGET_SHARE * budget:
+                        stats.interrupted = folder.name
+                    stats.unrefreshed.append(folder.name)
+                    continue
+                after = folder.path.stat()
+                if after.st_size != folder.size or after.st_mtime != folder.mtime:
+                    conn.rollback()
+                    stats.folders_deferred += 1
+                    continue
+                conn.execute("UPDATE folders SET keeps_state=1, state_size=?, state_mtime=? WHERE folder=?",
+                             (folder.size, folder.mtime, folder.name))
+                conn.commit()
+                stats.state_refreshed += 1
+                if unchanged and _tail_state(prior) is None:
+                    repairs.append(folder)
+                continue
+            attempted += 1
+            parse_started = time.monotonic()
+            # Attachment extraction can take seconds per document; at search time
+            # it waits for the next full refresh, which runs it for these messages.
+            extract = deadline is None or is_maildir
             existing = defaultdict(deque)
-            for row in conn.execute("SELECT id,stable_key FROM emails WHERE folder=? ORDER BY id", (folder.name,)):
+            for row in conn.execute("SELECT id,stable_key FROM emails WHERE folder=? AND source_offset >= ? ORDER BY id"
+                                    if anchor else "SELECT id,stable_key FROM emails WHERE folder=? ORDER BY id",
+                                    (folder.name, anchor["source_offset"]) if anchor else (folder.name,)):
                 existing[row["stable_key"]].append(row["id"])
             next_id = max(conn.execute("SELECT value FROM index_meta WHERE key='next_message_id'").fetchone()[0],
                           conn.execute("SELECT COALESCE(MAX(id),0)+1 FROM emails").fetchone()[0])
             count = 0
+            last = None
             changed_during_read = False
-            iterator = maildir.iter_messages(folder, conn, full=full or prior is None or
-                prior["schema_version"] != SCHEMA_VERSION) if is_maildir else _iter_messages(folder.path)
+            # Rows written without attachment extraction, which may now carry
+            # stale or missing attachment text until a full refresh.
+            unextracted = 0
+            if is_maildir:
+                iterator = maildir.iter_messages(folder, conn, fill_state=state, full=full or prior is None or
+                                                 prior["schema_version"] != FOLDER_SCHEMA_VERSION)
+            elif anchor:
+                iterator = _iter_messages(folder.path, anchor["from_offset"], anchor["source_key"],
+                                          deadline=deadline, extract_attachments=False, state=folder.keeps_state)
+            else:
+                iterator = _iter_messages(folder.path, **({} if extract else {"extract_attachments": False}),
+                                          **({"state": True} if folder.keeps_state else {}))
             try:
                 for m in iterator:
-                    previous_id = getattr(m, "_maildir_previous_id", None)
-                    if previous_id is not None and previous_id in existing[m.stable_key]:
-                        existing[m.stable_key].remove(previous_id)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise _DeadlineReached
+                    previous_id, previous_key = getattr(m, "_maildir_previous_id", None), m.stable_key
+                    if (anchor and m.source_offset == anchor["source_offset"]
+                            and (m.source_length or 0) >= anchor["anchor_length"]):
+                        # Its bytes as indexed were verified by the digest and it
+                        # holds them all: the same message, completed if it was
+                        # indexed mid-write. Keep its ID even if its key changed.
+                        previous_id, previous_key = anchor["id"], anchor["stable_key"]
+                    if previous_id is not None and previous_id in existing[previous_key]:
+                        existing[previous_key].remove(previous_id)
                         row_id = previous_id
                     else:
                         row_id = existing[m.stable_key].popleft() if existing[m.stable_key] else next_id
                     if row_id == next_id:
                         next_id += 1
+                        if not extract and m.attachment_count:
+                            stats.attachments_deferred += 1
                     fields = ("folder", *m.__dataclass_fields__)
                     values = (folder.name, *(getattr(m, f) for f in m.__dataclass_fields__))
-                    assignments = ",".join(f"{f}=excluded.{f}" for f in fields)
-                    changed = " OR ".join(f"emails.{f} IS NOT excluded.{f}" for f in fields)
-                    conn.execute(
+                    # Without extraction, keep the attachment text already indexed.
+                    # State is written apart: a flag change alone is no reason
+                    # to extract this message's attachments again.
+                    updated = [f for f in fields if f not in _STATE_FIELDS and (extract or f not in _ATTACHMENT_FIELDS)]
+                    assignments = ",".join(f"{f}=excluded.{f}" for f in updated)
+                    changed = " OR ".join(f"emails.{f} IS NOT excluded.{f}" for f in updated)
+                    written = conn.execute(
                         f"INSERT INTO emails(id,{','.join(fields)}) VALUES ({','.join('?' for _ in range(len(values)+1))}) "
-                        f"ON CONFLICT(id) DO UPDATE SET {assignments} WHERE {changed}", (row_id, *values))
+                        f"ON CONFLICT(id) DO UPDATE SET {assignments} WHERE {changed}", (row_id, *values)).rowcount
+                    conn.execute("UPDATE emails SET unread=?1, starred=?2 WHERE id=?3"
+                                 " AND (unread IS NOT ?1 OR starred IS NOT ?2)", (m.unread, m.starred, row_id))
+                    if not extract:
+                        unextracted += written
                     links = message_ids(m.in_reply_to) + json.loads(m.references_json)
                     conn.execute("DELETE FROM message_links WHERE email_id=?", (row_id,))
                     conn.executemany("INSERT OR IGNORE INTO message_links(email_id,message_id) VALUES (?,?)",
@@ -503,8 +1158,26 @@ def reindex(
                     if is_maildir:
                         maildir.record_entry(conn, folder, m, row_id)
                     count += 1
+                    last = (row_id, m)
             except maildir.SnapshotChanged:
                 changed_during_read = True
+            except _DeadlineReached:
+                iterator.close()
+                parse_interrupted(folder, parse_started)
+                continue
+            # Every message parsed above carries its state. A tail pass leaves
+            # the rows before its anchor, and a Maildir indexed before state
+            # was recorded its unchanged files: read here only if state matters
+            # to the caller, else the baseline below keeps saying "not current".
+            state_current = folder.keeps_state and (state or not (
+                anchor or (is_maildir and prior is not None and prior["state_mtime"] is None)))
+            if anchor and state_current:
+                try:
+                    _refresh_state(conn, folder, deadline, before=anchor["source_offset"])
+                except _DeadlineReached:
+                    # The appended mail is indexed all the same.
+                    state_current = False
+                    stats.state_unrefreshed.append(folder.name)
             if not is_maildir:
                 after = folder.path.stat()
                 changed_during_read = after.st_size != folder.size or after.st_mtime != folder.mtime
@@ -512,9 +1185,12 @@ def reindex(
                 conn.executemany("DELETE FROM emails WHERE id=?", [(i,) for i in ids])
             if is_maildir and not changed_during_read:
                 try:
-                    changed_during_read = not maildir.finish_folder(conn, folder)
+                    changed_during_read = not maildir.finish_folder(conn, folder, deadline)
                 except maildir.SnapshotChanged:
                     changed_during_read = True
+                except TimeoutError:  # Not validated in time: not committed either.
+                    parse_interrupted(folder, parse_started)
+                    continue
             if changed_during_read:
                 conn.rollback()
                 stats.folders_deferred += 1
@@ -522,38 +1198,122 @@ def reindex(
                     progress(f"deferred changing folder {folder.name}; retaining prior index")
                 continue
             conn.execute("UPDATE index_meta SET value=? WHERE key='next_message_id'", (next_id,))
+            new_anchor = (None,) * 4
+            if last is not None and not is_maildir and last[1].source_length is not None:
+                read = _anchor_read(folder.path, last[1].source_offset, last[1].source_length)
+                if read:
+                    new_anchor = (last[0], last[1].source_offset, last[1].source_length, read[0])
+            elif anchor and last is None:
+                kept = _tail_state(prior)
+                new_anchor = (kept["anchor_id"], kept["anchor_offset"], kept["anchor_length"], kept["anchor_digest"])
+            # A tail pass leaves the file before its anchor unreconciled. A full
+            # parse at search time is complete except for attachment text, so
+            # it counts as reconciled unless it wrote rows without extracting.
+            reconciled = is_maildir or deadline is None or not (anchor or unextracted)
+            if reconciled:
+                size, mtime = folder.size, folder.mtime
+            elif anchor:
+                size, mtime = prior["size"], prior["mtime"]
+            else:
+                # No baseline: the next full refresh parses it again and extracts.
+                size, mtime = None, None
+            tail = (folder.size, *new_anchor, size, mtime) if new_anchor[3] else (None,) * 7
+            # Not named ``state``: that is this run's parameter, read for every folder.
+            if state_current:
+                state_baseline = (folder.size, folder.mtime)
+            elif folder.keeps_state and prior is not None:
+                state_baseline = (prior["state_size"], prior["state_mtime"])
+            else:
+                state_baseline = (None, None)
             conn.execute(
-                "INSERT INTO folders(folder, path, size, mtime, count, indexed_at, schema_version)"
-                " VALUES (?,?,?,?,?,?,?)"
-                " ON CONFLICT(folder) DO UPDATE SET"
-                " path=excluded.path, size=excluded.size, mtime=excluded.mtime,"
-                " count=excluded.count, indexed_at=excluded.indexed_at, schema_version=excluded.schema_version",
-                (folder.name, str(folder.path), folder.size, folder.mtime, count, int(time.time()), SCHEMA_VERSION),
+                "INSERT INTO folders(folder, path, size, mtime, count, indexed_at, schema_version, dir_mtime,"
+                " tail_size, anchor_id, anchor_offset, anchor_length, anchor_digest, tail_base_size, tail_base_mtime,"
+                " keeps_state, state_size, state_mtime)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(folder) DO UPDATE SET path=excluded.path, size=excluded.size, mtime=excluded.mtime,"
+                " schema_version=excluded.schema_version,"
+                + (" count=excluded.count, dir_mtime=excluded.dir_mtime," if reconciled else "")
+                + " indexed_at=excluded.indexed_at, tail_size=excluded.tail_size, anchor_id=excluded.anchor_id,"
+                " anchor_offset=excluded.anchor_offset, anchor_length=excluded.anchor_length,"
+                " anchor_digest=excluded.anchor_digest, tail_base_size=excluded.tail_base_size,"
+                " tail_base_mtime=excluded.tail_base_mtime, keeps_state=excluded.keeps_state,"
+                " state_size=excluded.state_size, state_mtime=excluded.state_mtime",
+                (folder.name, str(folder.path), size, mtime, count, int(time.time()), FOLDER_SCHEMA_VERSION,
+                 getattr(folder, "dir_mtime", None), *tail, int(folder.keeps_state), *state_baseline),
             )
             conn.commit()
             stats.folders_indexed += 1
             stats.messages_added += count
 
-        # Drop rows for folders that no longer exist on disk.
-        live = {f.name for f in folders}
-        stale = [name for name in seen if name not in live]
-        for name in stale:
-            conn.execute("DELETE FROM emails WHERE folder = ?", (name,))
-            conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
-        maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
-        for row in conn.execute("SELECT folder FROM maildir_folders").fetchall():
-            if row[0] not in maildir_names:
-                conn.execute("DELETE FROM maildir_entries WHERE folder=?", (row[0],))
-                conn.execute("DELETE FROM maildir_folders WHERE folder=?", (row[0],))
-        conn.execute("UPDATE folders SET count=(SELECT count(*) FROM emails WHERE emails.folder=folders.folder)")
-        if not stats.folders_deferred and not scoped:
-            conn.execute("DELETE FROM index_meta WHERE key='build_incomplete'")
-        conn.commit()
+        if deadline is not None:
+            # Housekeeping only: the next unbounded refresh does it if the lock is held.
+            conn.execute("PRAGMA busy_timeout=0")
+        try:
+            # Drop rows for folders that no longer exist on disk. Not at search
+            # time: an unmounted store would lose its rows and, later, its IDs.
+            # Rows can also outlive their folder record: an index upgraded from
+            # an older schema may hold messages of folders it no longer lists.
+            live = {f.name for f in folders}
+            stale = [] if deadline is not None else sorted(
+                {*seen, *(row[0] for row in conn.execute("SELECT DISTINCT folder FROM emails"))} - live)
+            for name in stale:
+                stats.messages_removed += conn.execute("DELETE FROM emails WHERE folder = ?", (name,)).rowcount
+                conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
+            stats.folders_removed = len(stale)
+            maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
+            for row in conn.execute("SELECT folder FROM maildir_folders").fetchall() if deadline is None else ():
+                if row[0] not in maildir_names:
+                    conn.execute("DELETE FROM maildir_entries WHERE folder=?", (row[0],))
+                    conn.execute("DELETE FROM maildir_folders WHERE folder=?", (row[0],))
+            conn.executemany("UPDATE folders SET dir_mtime=? WHERE folder=?", stamps)
+            # Whether a folder keeps state follows its account, not its contents.
+            conn.executemany("UPDATE folders SET keeps_state=?1 WHERE folder=?2 AND keeps_state IS NOT ?1",
+                             [(int(f.keeps_state), f.name) for f in folders])
+            for folder in repairs:
+                # Tail state lost to an older writer: rebuild it for the file as
+                # indexed. An anchor that cannot be read now is retried next run.
+                rebuilt = _anchor_state(conn, folder)
+                if rebuilt[3]:
+                    conn.execute("UPDATE folders SET tail_size=size, anchor_id=?, anchor_offset=?, anchor_length=?,"
+                                 " anchor_digest=?, tail_base_size=size, tail_base_mtime=mtime"
+                                 " WHERE folder=? AND size=? AND mtime=?",
+                                 (*rebuilt, folder.name, folder.size, folder.mtime))
+            conn.executemany("UPDATE folders SET count=(SELECT count(*) FROM emails WHERE emails.folder=folders.folder)"
+                             " WHERE folder=?", [(f.name,) for f in selected])
+            if not (stats.folders_deferred or stats.unrefreshed or scoped or only is not None):
+                conn.execute("DELETE FROM index_meta WHERE key='build_incomplete'")
+            conn.commit()
+        except sqlite3.OperationalError as error:
+            if deadline is None or not is_busy(error):
+                raise
+            stats.index_busy = True
+            conn.rollback()
     finally:
         conn.close()
 
     stats.seconds = round(time.time() - started, 1)
     return stats
+
+
+def tail_state_missing(db_path: Path | None = None) -> bool:
+    """Whether an indexed mbox folder has no tail state, as after an upgrade.
+
+    Until a refresh without a deadline records it, a change to such a folder
+    needs a full parse, which a search-time refresh skips for a large file.
+    """
+    path = Path(db_path or default_db_path()).expanduser()
+    if not path.is_file():
+        return False
+    conn = connect(path, read_only=True)
+    try:
+        maildirs = ({row[0] for row in conn.execute("SELECT folder FROM maildir_folders")}
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='maildir_folders'").fetchone() else set())
+        return any(_tail_state(row) is None for row in conn.execute("SELECT * FROM folders WHERE count > 0")
+                   if row["folder"] not in maildirs)
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
 
 
 def build_incomplete(db_path: Path | None = None) -> bool:

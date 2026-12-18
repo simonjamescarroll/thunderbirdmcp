@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +38,13 @@ class Entry:
 class MaildirFolder(Folder):
     entries: tuple[Entry, ...] = ()
     fingerprint: str = ""
+    # Latest cur/new directory change: a file-free signal that mail arrived,
+    # moved or was renamed (Maildir flags live in file names).
+    dir_mtime: float | None = None
+
+
+def directory_mtime(path: Path) -> float:
+    return max((path / name).stat().st_mtime for name in ("cur", "new") if (path / name).is_dir())
 
 
 def is_maildir(path: Path) -> bool:
@@ -49,8 +57,14 @@ def _signature(state) -> str:
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
 
 
-def snapshot(path: Path, name: str = "") -> MaildirFolder:
+def snapshot(path: Path, name: str = "", keeps_state: bool = False, *,
+             deadline: float | None = None) -> MaildirFolder:
+    """List a Maildir's message files; TimeoutError if ``deadline`` (time.monotonic()) comes first."""
     path = Path(path)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("No time left to list the Maildir")
+    # Read before listing, so a change made during the listing is seen next time.
+    stamp = directory_mtime(path)
     entries = []
     for subdir in ("cur", "new"):
         directory = path / subdir
@@ -60,23 +74,31 @@ def snapshot(path: Path, name: str = "") -> MaildirFolder:
             raise ValueError("Maildir cur/new directories must not be symlinks")
         try:
             for candidate in directory.iterdir():
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("Maildir listing ran out of time")
                 if candidate.name.startswith("."):
                     continue
                 state = candidate.lstat()
                 if not stat.S_ISREG(state.st_mode):
                     continue
-                entries.append(Entry(candidate.relative_to(path).as_posix(), _signature(state), state.st_size, state.st_mtime_ns))
+                # Built by hand: Path.relative_to took most of the time of a large listing.
+                entries.append(Entry(f"{subdir}/{candidate.name}", _signature(state), state.st_size, state.st_mtime_ns))
         except FileNotFoundError as exc:
             raise SnapshotChanged("Maildir changed during enumeration") from exc
     entries.sort(key=lambda item: item.relative)
     fingerprint = hashlib.sha256(json.dumps([(e.relative, e.signature) for e in entries], separators=(",", ":")).encode()).hexdigest()
     return MaildirFolder(name=name, path=path, size=sum(e.size for e in entries),
                          mtime=max((e.mtime_ns for e in entries), default=0) / 1_000_000_000,
-                         entries=tuple(entries), fingerprint=fingerprint)
+                         keeps_state=keeps_state, entries=tuple(entries), fingerprint=fingerprint, dir_mtime=stamp)
 
 
-def discover(profile: Path, stores: list[tuple[Path, str]] | None = None) -> list[MaildirFolder]:
-    """Discover only stores beneath Thunderbird's mail roots, including empty ones."""
+def discover(profile: Path, stores: list[tuple[Path, str]] | None = None, *,
+             files: bool = True) -> list[MaildirFolder]:
+    """Discover only stores beneath Thunderbird's mail roots, including empty ones.
+
+    files=False stats only each folder's cur/new directories, not its messages;
+    such folders carry dir_mtime but no entries, size or fingerprint.
+    """
     folders = []
     stores = mail_stores(profile) if stores is None else stores
     for root, _ in stores:
@@ -87,7 +109,12 @@ def discover(profile: Path, stores: list[tuple[Path, str]] | None = None) -> lis
             children[:] = [child for child in children if child not in {"cur", "new", "tmp"}
                            and not (path / child).is_symlink()]
             if is_maildir(path):
-                folders.append(snapshot(path, _folder_name(profile, path, stores)))
+                name = _folder_name(profile, path, stores)
+                if files:
+                    folders.append(snapshot(path, name))
+                else:
+                    stamp = directory_mtime(path)
+                    folders.append(MaildirFolder(name=name, path=path, size=0, mtime=stamp, dir_mtime=stamp))
     return sorted(folders, key=lambda folder: folder.name.casefold())
 
 
@@ -105,7 +132,8 @@ def fingerprint_matches(conn, folder: MaildirFolder) -> bool:
     return row is not None and row[0] == folder.fingerprint
 
 
-def read_entry(folder: Path, entry: Entry) -> bytes:
+def read_entry(folder: Path, entry: Entry, *, head: int | None = None) -> bytes:
+    """The bytes of a message file as snapshotted, or only its first ``head`` bytes."""
     folder = Path(folder).resolve()
     parts = entry.relative.split("/")
     if len(parts) != 2 or parts[0] not in {"cur", "new"} or parts[1] in {"", ".", ".."} or "\\" in parts[1]:
@@ -121,18 +149,22 @@ def read_entry(folder: Path, entry: Entry) -> bytes:
             before = os.fstat(stream.fileno())
             if not stat.S_ISREG(before.st_mode) or _signature(before) != entry.signature:
                 raise SnapshotChanged("Maildir message changed before reading")
-            raw = stream.read(MAX_MESSAGE_BYTES + 1)
+            raw = stream.read(MAX_MESSAGE_BYTES + 1 if head is None else head)
             if len(raw) > MAX_MESSAGE_BYTES:
                 raise ValueError("Maildir message exceeds the 100 MiB limit")
-            if _signature(os.fstat(stream.fileno())) != entry.signature or len(raw) != entry.size:
+            if _signature(os.fstat(stream.fileno())) != entry.signature or (head is None and len(raw) != entry.size):
                 raise SnapshotChanged("Maildir message changed while reading")
         return raw
     except FileNotFoundError as exc:
         raise SnapshotChanged("Maildir message moved while reading") from exc
 
 
-def iter_messages(folder: MaildirFolder, conn, *, full: bool = False):
-    """Reuse unchanged parsed rows; only new/changed files run MIME extraction."""
+def iter_messages(folder: MaildirFolder, conn, *, full: bool = False, fill_state: bool = True):
+    """Reuse unchanged parsed rows; only new/changed files run MIME extraction.
+
+    ``fill_state`` also reads the first bytes of an unchanged file whose row has
+    no read/starred state yet.
+    """
     from . import index
     previous = {row["relative"]: row for row in conn.execute(
         "SELECT * FROM maildir_entries WHERE folder=?", (folder.name,))}
@@ -144,6 +176,10 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False):
             cached = conn.execute("SELECT * FROM emails WHERE id=? AND folder=?", (old["email_id"], folder.name)).fetchone()
         if cached is not None:
             parsed = index.ParsedMessage(**{field: cached[field] for field in fields})
+            if fill_state and folder.keeps_state and parsed.unread is None:
+                # Indexed before state was recorded: its first bytes hold it.
+                state = index.message_state(read_entry(folder.path, entry, head=index.STATUS_WINDOW))
+                parsed.unread, parsed.starred = state["unread"], state["starred"]
         else:
             raw = read_entry(folder.path, entry)
             message = email.message_from_bytes(raw, policy=email.policy.default)
@@ -153,7 +189,8 @@ def iter_messages(folder: MaildirFolder, conn, *, full: bool = False):
                 expunged = False
             if expunged:
                 continue
-            parsed = index.parse_message(message, source_length=len(raw))
+            parsed = index.parse_message(message, source_length=len(raw),
+                                         **(index.message_state(raw) if folder.keeps_state else {}))
         parsed._maildir_entry = entry
         parsed._maildir_previous_id = old["email_id"] if old is not None else None
         yield parsed
@@ -166,9 +203,12 @@ def record_entry(conn, folder: MaildirFolder, parsed, email_id: int) -> None:
                  (folder.name, entry.relative, entry.signature, email_id))
 
 
-def finish_folder(conn, folder: MaildirFolder) -> bool:
-    """Validate the entire snapshot before the surrounding transaction commits."""
-    if snapshot(folder.path, folder.name).fingerprint != folder.fingerprint:
+def finish_folder(conn, folder: MaildirFolder, deadline: float | None = None) -> bool:
+    """Validate the entire snapshot before the surrounding transaction commits.
+
+    TimeoutError if ``deadline`` (time.monotonic()) comes first; nothing is recorded then.
+    """
+    if snapshot(folder.path, folder.name, deadline=deadline).fingerprint != folder.fingerprint:
         return False
     active = {entry.relative for entry in folder.entries}
     for row in conn.execute("SELECT relative,email_id FROM maildir_entries WHERE folder=?", (folder.name,)).fetchall():

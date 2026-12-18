@@ -45,13 +45,21 @@ TOOL_CAPABILITIES = {
     "reindex": "index",
     "search_page": "read", "special_folders": "read", "watch_mail": "read",
     "run_scheduled": "send", "recover_export": "file-write",
+    "bridge_status": "read", "bridge_search": "read", "bridge_get_message": "read",
+    "bridge_compose": "draft",
     "provider_search": "read", "provider_labels": "read", "provider_update_labels": "mail-write",
     "save_draft_to_provider": "draft", "send_draft_via_provider": "send",
     "oauth_setup_guide": "read", "ocr_status": "read",
-    **dict.fromkeys(("list_calendars", "list_events", "get_event", "get_invitation"), "read"),
+    **dict.fromkeys(("list_calendars", "list_events", "get_event", "list_tasks", "get_invitation"), "read"),
     "draft_invitation_reply": "draft",
-    "create_event": "calendar-write",
+    **dict.fromkeys(("create_event", "update_event", "delete_event"), "calendar-write"),
+    **dict.fromkeys(("list_address_books", "search_contacts", "get_contact", "list_filters"), "read"),
 }
+# Address books belong to the whole profile, not to an account, so an account
+# boundary cannot be applied to them; these tools refuse instead.
+PROFILE_WIDE_TOOLS = frozenset({"list_address_books", "search_contacts", "get_contact"})
+PROFILE_WIDE_MESSAGE = ("Address books are shared by every account in the profile, so contacts tools are "
+                        "unavailable while TB_MCP_ACCOUNTS restricts accounts")
 
 
 # Every tool schema costs context on each request and dilutes tool choice. The
@@ -67,7 +75,7 @@ TOOLSETS = {
     }),
     "organize": frozenset({
         "special_folders", "create_folder", "manage_folder",
-        "organize_emails", "follow_up_candidates", "search_page",
+        "organize_emails", "follow_up_candidates", "search_page", "list_filters",
     }),
     "export": frozenset({
         "export_email", "export_attachment", "plan_export", "execute_export", "recover_export",
@@ -81,10 +89,15 @@ TOOLSETS = {
         "provider_search", "provider_labels", "provider_update_labels",
         "save_draft_to_provider", "send_draft_via_provider",
     }),
-    "calendar": frozenset({
-        "list_calendars", "list_events", "get_event",
-        "get_invitation", "draft_invitation_reply", "create_event",
+    # Needs the optional add-on in a running Thunderbird; see docs/bridge.md.
+    "bridge": frozenset({
+        "bridge_status", "bridge_search", "bridge_get_message", "bridge_compose",
     }),
+    "calendar": frozenset({
+        "list_calendars", "list_events", "get_event", "list_tasks",
+        "get_invitation", "draft_invitation_reply", "create_event", "update_event", "delete_event",
+    }),
+    "contacts": frozenset({"list_address_books", "search_contacts", "get_contact"}),
     "admin": frozenset({
         "list_identities", "authentication_evidence",
         "oauth_setup_guide", "ocr_status",
@@ -237,7 +250,8 @@ def allowed(tool: str, capability: str | None = None) -> bool:
 def _argument_scope(arguments: dict) -> tuple[str | None, list[str | Path]]:
     account = arguments.get("account")
     reference = arguments.get("reference")
-    if isinstance(reference, str) and reference.startswith(("thunderbird://imap/", "thunderbird://gmail/", "thunderbird://graph/")):
+    if isinstance(reference, str) and reference.startswith(("thunderbird://imap/", "thunderbird://gmail/", "thunderbird://graph/",
+                                                             "thunderbird://bridge/")):
         encoded_account = urlsplit(reference).path.strip("/").split("/", 1)[0]
         reference_account = unquote(encoded_account)
         if account is not None and account != reference_account:
@@ -329,12 +343,15 @@ def guard(fn, name: str, capability: str):
         values = signature.bind(*args, **kwargs)
         values.apply_defaults()
         selected_policy = current()
+        if name in PROFILE_WIDE_TOOLS and selected_policy.accounts is not None:
+            raise PolicyError(PROFILE_WIDE_MESSAGE)
         if (selected_policy.accounts is not None and len(selected_policy.accounts) == 1
                 and "account" in values.arguments and values.arguments["account"] is None
                 and not values.arguments.get("reference") and values.arguments.get("id") is None):
             values.arguments["account"] = next(iter(selected_policy.accounts))
         account, paths = _argument_scope(values.arguments)
-        if name in {"list_accounts", "oauth_setup_guide", "ocr_status"} and account is None and selected_policy.accounts:
+        if (name in {"list_accounts", "oauth_setup_guide", "ocr_status", "bridge_status"}
+                and account is None and selected_policy.accounts):
             account = next(iter(selected_policy.accounts))
         # Every public call is checked independently, even nested Python calls.
         _require_tool(current(), capability, name)

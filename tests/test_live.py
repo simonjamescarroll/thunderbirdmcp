@@ -130,6 +130,33 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(len(fetches), 2)
         self.assertTrue(all("BODY.PEEK[HEADER]" in call[2] for call in fetches))
 
+    def test_starred_and_read_state_become_imap_flag_criteria(self):
+        def criteria(query="", **options):
+            self.connection.calls.clear()
+            result = live.search_email(query, **options)
+            return next(call for call in self.connection.calls if call[0] == "SEARCH"), result
+        for options, present, absent in (
+                ({"starred": True}, {"FLAGGED"}, {"UNFLAGGED", "SEEN", "UNSEEN"}),
+                ({"starred": False, "unread": False}, {"UNFLAGGED", "SEEN"}, {"FLAGGED", "UNSEEN"}),
+                ({"query": "is:starred is:unread budget"}, {"FLAGGED", "UNSEEN"}, {"UNFLAGGED", "SEEN"}),
+                ({"query": "is:unstarred", "unread": True}, {"UNFLAGGED", "UNSEEN"}, {"FLAGGED"})):
+            with self.subTest(options=options):
+                call, _ = criteria(**options)
+                self.assertLessEqual(present, set(call))
+                self.assertFalse(absent & set(call))
+        self.assertIn(b'"budget"', criteria("is:starred budget")[0])
+        self.assertNotIn(b'"is:starred"', criteria("is:starred budget")[0])
+        self.connection.flags = b"\\Seen \\Flagged"
+        row = criteria(starred=True)[1]["results"][0]
+        self.assertEqual((row["unread"], row["starred"]), (False, True))
+        for query, options, message in (("is:unstarred", {"starred": True}, "conflicts with starred=True"),
+                                        ("", {"starred": 1}, "starred must be true, false, or omitted"),
+                                        ("", {"unread": "no"}, "unread must be true, false, or omitted"),
+                                        ("is:flagged", {}, "Supported is: filters"),
+                                        ("has:attachment", {}, "does not support attachment filters")):
+            with self.subTest(query=query, options=options), self.assertRaisesRegex(ValueError, message):
+                live.search_email(query, **options)
+
     def test_search_operators_quotes_dates_and_utf8(self):
         live.search_email('"project notes" from:"José Example" to:reader@example.test '
                           'folder:"Saved Mail" after:2026-01-01 before:2026-02-01', unread=True)
@@ -143,6 +170,7 @@ class LiveTests(unittest.TestCase):
         self.assertIn("01-Jan-2026", call)
         self.assertIn("01-Feb-2026", call)
         self.assertIn("UNSEEN", call)
+        self.assertNotIn("FLAGGED", call)
         self.connection.calls.clear()
         live.search_email(until="2026-02-28")
         call = next(call for call in self.connection.calls if call[0] == "SEARCH")
@@ -159,6 +187,24 @@ class LiveTests(unittest.TestCase):
         live.search_email(subject='one" OR ALL "two')
         call = next(call for call in self.connection.calls if call[0] == "SEARCH")
         self.assertIn(b'"one\\" OR ALL \\"two"', call)
+
+    def test_subject_operator_becomes_a_server_subject_match(self):
+        live.search_email('notes subject:budget subject:"third quarter"')
+        call = next(call for call in self.connection.calls if call[0] == "SEARCH")
+        self.assertEqual(call[-6:], ("TEXT", b'"notes"', "SUBJECT", b'"budget"', "SUBJECT", b'"third quarter"'))
+
+    def test_operators_inside_a_quoted_phrase_are_literal_text(self):
+        def criteria(query):
+            self.connection.calls.clear()
+            live.search_email(query)
+            return next(call for call in self.connection.calls if call[0] == "SEARCH")[3:]
+        self.assertEqual(criteria('"note to: all staff"'), ("TEXT", b'"note to: all staff"'))
+        self.assertEqual(criteria('"status is:unread now"'), ("TEXT", b'"status is:unread now"'))
+        self.assertEqual(criteria('budget "status is:read now" is:unread don\'t'),
+                         ("TEXT", b'"budget"', "TEXT", b'"don\'t"', "TEXT", b'"status is:read now"', "UNSEEN"))
+        for query in ('"unclosed phrase', '""', "from:"):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                live.search_email(query)
 
     def test_wrong_uid_does_not_return_someone_elses_message(self):
         self.connection.wrong_uid = True

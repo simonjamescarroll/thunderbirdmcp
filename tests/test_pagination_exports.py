@@ -2,8 +2,10 @@ import contextlib
 import os
 from pathlib import Path
 from unittest.mock import patch
-from thunderbird_mcp import exports, index, insights, pagination, policy
+import numpy as np
+from thunderbird_mcp import exports, index, insights, pagination, policy, search
 from test_index import MailFixture, mail
+from test_search import FakeModel, unit
 
 
 class PaginationExportTests(MailFixture):
@@ -35,11 +37,68 @@ class PaginationExportTests(MailFixture):
         self.folder("INBOX", [mail(str(i), subject="quantum project") for i in range(3)])
         self.refresh()
         with policy.context(policy.Policy(principal="one")):
-            first = pagination.search_page("the quantum missing98765", limit=1)
+            first = pagination.search_page("the quantum", limit=1)
+            absent = pagination.search_page("the quantum missing98765", limit=1)
         self.assertIn("the", first["diagnostics"]["ignored_keyword_terms"])
-        self.assertIn("missing98765", first["diagnostics"]["unmatchable_keyword_terms"])
+        self.assertIn("missing98765", absent["diagnostics"]["unmatchable_keyword_terms"])
+        self.assertEqual((absent["count"], absent["next_cursor"], absent["coverage_complete"]), (0, None, True))
         with policy.context(policy.Policy(principal="two")), self.assertRaises(PermissionError):
             pagination.search_page(cursor=first["next_cursor"])
+
+    def test_snapshot_holds_the_tiers_the_match_mode_asks_for(self):
+        self.folder("INBOX", [mail("both", body="quantum lattice"),
+                              *[mail(f"quantum{i}", body="quantum notes") for i in range(2)],
+                              *[mail(f"lattice{i}", body="lattice notes") for i in range(5)]])
+        self.refresh()
+        exact = pagination.search_page("quantum lattice", limit=1, deduplicate_threads=False)
+        self.assertEqual((exact["snapshot_results"], exact["next_cursor"]), (1, None))
+        self.assertEqual(exact["diagnostics"]["related_withheld"], 2)
+        self.assertTrue(exact["coverage_complete"])
+        both = pagination.search_page("quantum lattice", limit=2, deduplicate_threads=False, match="any")
+        self.assertEqual((both["snapshot_results"], both["known_matching_messages"]), (3, 3))
+        self.assertEqual([row["match_type"] for row in both["results"]], ["all_terms", "some_terms"])
+        last = pagination.search_page(cursor=both["next_cursor"], limit=2)
+        self.assertEqual([row["match_type"] for row in last["results"]], ["some_terms"])
+        self.assertEqual(pagination.search_page("quantum lattice missing98765", match="all")["count"], 0)
+        with self.assertRaises(ValueError):
+            pagination.search_page("quantum", source="live", match="any")
+
+    def test_coverage_counts_results_by_meaning_and_what_the_snapshot_cut(self):
+        self.folder("INBOX", [*[mail(f"quantum{i}", body="quantum notes") for i in range(3)],
+                              mail("glacier", subject="Norway", body="We need a hiking licence.")])
+        self.refresh()
+        key = next(row["stable_key"] for row in self.rows() if row["message_id"] == "<glacier@example.test>")
+        vectors = [key], np.array([unit(.9)], dtype=np.float32)
+        with patch.object(search._cache, "get", return_value=vectors), \
+                patch.object(search, "_embedder", return_value=FakeModel()):
+            # Only "notes" occurs, in other messages: the one result is there by meaning alone.
+            meaning = pagination.search_page("icy mountain walk notes", semantic=True)
+            self.assertEqual([row["match_type"] for row in meaning["results"]], ["meaning"])
+            self.assertEqual((meaning["known_matching_messages"], meaning["snapshot_results"],
+                              meaning["omitted_before_snapshot"], meaning["coverage_complete"]), (1, 1, 0, True))
+            # Three exact matches fill the snapshot; the neighbour by meaning is cut off.
+            with patch.object(pagination, "MAX_SNAPSHOT_RESULTS", 3):
+                cut = pagination.search_page("quantum", semantic=True, match="any", deduplicate_threads=False)
+            self.assertEqual((cut["known_matching_messages"], cut["snapshot_results"],
+                              cut["omitted_before_snapshot"], cut["coverage_complete"]), (4, 3, 1, False))
+            whole = pagination.search_page("quantum", semantic=True, match="any", deduplicate_threads=False)
+            self.assertEqual((whole["snapshot_results"], whole["coverage_complete"]), (4, True))
+
+    def test_snapshot_cut_within_the_keyword_matches_counts_those_by_meaning_too(self):
+        self.folder("INBOX", [*[mail(f"quantum{i}", body="quantum notes") for i in range(4)],
+                              mail("glacier", subject="Norway", body="We need a hiking licence.")])
+        self.refresh()
+        key = next(row["stable_key"] for row in self.rows() if row["message_id"] == "<glacier@example.test>")
+        vectors = [key], np.array([unit(.9)], dtype=np.float32)
+        with patch.object(search._cache, "get", return_value=vectors), \
+                patch.object(search, "_embedder", return_value=FakeModel()), \
+                patch.object(pagination, "MAX_SNAPSHOT_RESULTS", 3):
+            # More keyword matches than the snapshot keeps, and one more by meaning.
+            cut = pagination.search_page("quantum", semantic=True, match="any", deduplicate_threads=False)
+        self.assertEqual((cut["known_matching_messages"], cut["snapshot_results"],
+                          cut["omitted_before_snapshot"], cut["coverage_complete"]), (5, 3, 2, False))
+        self.assertEqual({row["match_type"] for row in cut["results"]}, {"all_terms"})
+        self.assertEqual(cut["diagnostics"]["tier"], "exact")  # What the snapshot holds.
 
     def test_export_frozen_bytes_collision_plan_and_checksum_resume(self):
         self.folder("INBOX", [mail("one", body="Reviewed original")])

@@ -26,6 +26,11 @@ CREATE TABLE cal_events (cal_id TEXT, id TEXT, time_created INTEGER, last_modifi
 CREATE TABLE cal_recurrence (item_id TEXT, cal_id TEXT, icalString TEXT);
 CREATE TABLE cal_attendees (item_id TEXT, recurrence_id INTEGER, recurrence_id_tz TEXT, cal_id TEXT, icalString TEXT);
 CREATE TABLE cal_properties (item_id TEXT, key TEXT, value BLOB, recurrence_id INTEGER, recurrence_id_tz TEXT, cal_id TEXT);
+CREATE TABLE cal_todos (cal_id TEXT, id TEXT, time_created INTEGER, last_modified INTEGER, title TEXT, priority INTEGER,
+  privacy TEXT, ical_status TEXT, flags INTEGER, todo_entry INTEGER, todo_due INTEGER, todo_completed INTEGER,
+  todo_complete INTEGER, todo_entry_tz TEXT, todo_due_tz TEXT, todo_completed_tz TEXT, recurrence_id INTEGER,
+  recurrence_id_tz TEXT, alarm_last_ack INTEGER, todo_stamp INTEGER, offline_journal INTEGER);
+CREATE TABLE cal_metadata (cal_id TEXT, item_id TEXT, value BLOB);
 """
 
 
@@ -53,7 +58,19 @@ def event(cal_id, uid, title, start, end, *, flags=0, rid=None, journal=None, st
             "offline_journal": journal, "ical_status": status, "last_modified": prtime(dt.datetime(2026, 1, 1))}
 
 
-def write_store(path: Path, events=(), recurrence=(), attendees=(), properties=()):
+def task(cal_id, uid, title, *, due=None, entry=None, completed=None, percent=None, status=None, priority=None,
+         flags=0, journal=None, rid=None):
+    if due is not None and not isinstance(due, dt.datetime):
+        flags |= calendars.ALL_DAY
+    row = {"cal_id": cal_id, "id": uid, "title": title, "flags": flags, "ical_status": status, "priority": priority,
+           "todo_complete": percent, "offline_journal": journal, "recurrence_id": prtime(rid) if rid else None}
+    for column, value in (("todo_due", due), ("todo_entry", entry), ("todo_completed", completed)):
+        if value is not None:
+            row[column], row[column + "_tz"] = prtime(value), tz_name(value)
+    return row
+
+
+def write_store(path: Path, events=(), recurrence=(), attendees=(), properties=(), tasks=(), metadata=()):
     """Leave the data only in an uncheckpointed WAL without -shm, as a closed Thunderbird can."""
     staging = path.with_name("staging-" + path.name)
     conn = sqlite3.connect(staging)
@@ -65,6 +82,9 @@ def write_store(path: Path, events=(), recurrence=(), attendees=(), properties=(
     conn.executemany("INSERT INTO cal_recurrence (cal_id,item_id,icalString) VALUES (?,?,?)", recurrence)
     conn.executemany("INSERT INTO cal_attendees (cal_id,item_id,recurrence_id,icalString) VALUES (?,?,?,?)", attendees)
     conn.executemany("INSERT INTO cal_properties (cal_id,item_id,recurrence_id,key,value) VALUES (?,?,?,?,?)", properties)
+    for row in tasks:
+        conn.execute(f"INSERT INTO cal_todos ({','.join(row)}) VALUES ({','.join('?' for _ in row)})", tuple(row.values()))
+    conn.executemany("INSERT INTO cal_metadata (cal_id,item_id,value) VALUES (?,?,?)", metadata)
     conn.commit()
     shutil.copyfile(staging, path)
     shutil.copyfile(str(staging) + "-wal", str(path) + "-wal")
@@ -133,6 +153,31 @@ def build_profile(profile: Path):
     write_store(data / "cache.sqlite", events=[
         event("cal-net", "team", "Team planning", dt.datetime(2026, 3, 20, 13, tzinfo=dt.timezone.utc),
               dt.datetime(2026, 3, 20, 14, tzinfo=dt.timezone.utc)),
+    ])
+
+
+def write_tasks(profile: Path):
+    utc = dt.timezone.utc
+    write_store(profile / "calendar-data" / "local.sqlite", tasks=[
+        task("cal-local", "report", "Write report", due=dt.datetime(2026, 3, 20, 17, tzinfo=BERLIN),
+             entry=dt.datetime(2026, 3, 16, 9, tzinfo=BERLIN), priority=1),
+        task("cal-local", "taxes", "Taxes", due=dt.date(2026, 4, 30)),
+        task("cal-local", "someday", "Someday"),
+        task("cal-local", "half", "Half done", due=dt.datetime(2026, 3, 18, 12)),
+        task("cal-local", "done", "Done by date", due=dt.datetime(2026, 3, 17, 12, tzinfo=utc),
+             completed=dt.datetime(2026, 3, 17, 10, tzinfo=utc)),
+        task("cal-local", "status", "Done by status", status="COMPLETED"),
+        task("cal-local", "legacy", "Done by legacy column", percent=100),
+        task("cal-local", "gone", "Deleted offline", journal=4),
+        task("cal-local", "weekly", "Water plants", due=dt.datetime(2026, 3, 19, 8, tzinfo=BERLIN),
+             flags=calendars.RECURRING),
+        task("cal-local", "weekly", "Moved occurrence", due=dt.datetime(2026, 3, 27, 8, tzinfo=BERLIN),
+             rid=dt.datetime(2026, 3, 26, 8, tzinfo=BERLIN)),
+        task("cal-off", "hidden", "Disabled calendar task"),
+        {**task("cal-local", "broken", "Broken"), "todo_due": 2 ** 62, "todo_due_tz": "UTC"},
+    ], properties=[
+        ("cal-local", "half", None, "PERCENT-COMPLETE", 50),
+        ("cal-local", "report", None, "PERCENT-COMPLETE", 0),
     ])
 
 
@@ -304,6 +349,52 @@ class CalendarTests(unittest.TestCase):
         with policy.context(policy.Policy(accounts={"account2"})):
             self.assertNotIn("cal-nokey", json.dumps(server.list_calendars()))
 
+    def test_list_tasks_states_due_range_and_fields(self):
+        write_tasks(self.profile)
+        result = server.list_tasks(timezone="Europe/Berlin")
+        self.assertEqual([item["task_id"] for item in result["tasks"]], ["half", "weekly", "report", "taxes", "someday"])
+        report = result["tasks"][2]
+        self.assertEqual({key: report[key] for key in ("title", "start", "due", "completed", "percent_complete",
+                                                       "priority", "all_day", "calendar_id")},
+                         {"title": "Write report", "start": "2026-03-16T09:00:00+01:00",
+                          "due": "2026-03-20T17:00:00+01:00", "completed": False, "percent_complete": 0,
+                          "priority": 1, "all_day": False, "calendar_id": "cal-local"})
+        self.assertEqual((result["tasks"][0]["percent_complete"], result["tasks"][0]["due"]),
+                         (50, "2026-03-18T12:00:00+01:00"))
+        self.assertEqual((result["tasks"][3]["due"], result["tasks"][3]["all_day"]), ("2026-04-30", True))
+        self.assertTrue(result["tasks"][1]["recurring"])
+        self.assertIsNone(result["tasks"][4]["due"])
+        self.assertEqual(result["skipped_calendars"][0]["id"], "cal-off")
+        self.assertEqual(result["incomplete"], [{"calendar_id": "cal-local", "task_id": "broken",
+                                                 "reason": "the stored task data could not be read"}])
+        done = server.list_tasks(state="completed", timezone="UTC")
+        self.assertEqual([item["task_id"] for item in done["tasks"]], ["done", "legacy", "status"])
+        self.assertEqual(done["tasks"][0]["completed_at"], "2026-03-17T10:00:00+00:00")
+        self.assertEqual(server.list_tasks(state="all")["total"], 8)
+        ranged = server.list_tasks(due_start="2026-03-18", due_end="2026-03-19", timezone="Europe/Berlin")
+        self.assertEqual([item["task_id"] for item in ranged["tasks"]], ["half", "weekly"])
+        self.assertEqual([item["task_id"] for item in server.list_tasks(due_start="2026-04-01")["tasks"]], ["taxes"])
+        limited = server.list_tasks(limit=2)
+        self.assertEqual((limited["count"], limited["total"], limited["truncated"]), (2, 5, True))
+        self.assertEqual(server.list_tasks(calendars=["cal-net"])["tasks"], [])
+        for arguments, message in (({"state": "pending"}, "state"), ({"calendars": ["missing"]}, "Unknown calendar"),
+                                   ({"due_start": "2026-03-19", "due_end": "2026-03-18"}, "after"),
+                                   ({"due_start": "next week"}, "ISO"), ({"limit": 0}, "limit")):
+            with self.subTest(arguments=arguments), self.assertRaisesRegex(ValueError, message):
+                server.list_tasks(**arguments)
+
+    def test_list_tasks_follows_account_scope_and_read_policy(self):
+        write_tasks(self.profile)
+        with policy.context(policy.Policy(accounts={"account2"})):
+            self.assertEqual([item["id"] for item in server.list_tasks()["calendars"]], ["cal-net"])
+        with patch.dict(os.environ, TB_MCP_PROFILE="read-only"):
+            self.assertGreater(server.list_tasks()["count"], 0)
+        with patch.dict(os.environ, TB_MCP_TOOLS="list_events"), self.assertRaises(policy.PolicyError):
+            server.list_tasks()
+        self.assertEqual(policy.TOOL_CAPABILITIES["list_tasks"], "read")
+        self.assertIn("list_tasks", policy.TOOLSETS["calendar"])
+        self.assertNotIn("list_tasks", policy.TOOLSETS["core"])
+
     def test_read_only_profile_and_tool_allowlist(self):
         with patch.dict(os.environ, TB_MCP_PROFILE="read-only"):
             self.assertGreater(self.events()["count"], 0)
@@ -316,6 +407,16 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual({policy.TOOL_CAPABILITIES[name] for name in ("list_calendars", "list_events", "get_event",
                                                                      "get_invitation")}, {"read"})
         self.assertEqual(policy.TOOL_CAPABILITIES["draft_invitation_reply"], "draft")
+
+    def test_uncached_calendar_says_whether_it_is_a_local_file_or_a_network_one(self):
+        def reason(uri):
+            write_prefs(self.profile, {**calendar_prefs(), "calendar.registry.cal-nokey.uri": uri})
+            found = {item["id"]: item for item in server.list_calendars()["calendars"]}["cal-nokey"]
+            self.assertFalse(found["available"])
+            return found["reason"]
+        self.assertIn("from its .ics file", reason("file:///home/user/holidays.ics"))
+        self.assertNotIn("network", reason("file:///home/user/holidays.ics"))
+        self.assertIn("network calendar", reason("https://calendar.example.test/holidays.ics"))
 
 
 UTC = dt.timezone.utc

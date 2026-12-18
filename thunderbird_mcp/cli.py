@@ -68,7 +68,11 @@ def parser() -> argparse.ArgumentParser:
     password_set.add_argument("--calendar", help="Calendar ID from list_calendars; required for caldav")
     password_set.add_argument("--stdin", action="store_true", help="Read one password line from stdin instead of a hidden prompt")
     search = command("search", "Search mail by keywords, meaning or filters")
-    search.add_argument("query", nargs="*", help='Search text; filters include from:, folder:, after: and before:; omit for recent mail')
+    search.add_argument("query", nargs="*", help='Search text; a "quoted phrase" and subject:word must match exactly; '
+                        'filters include from:, folder:, after: and before:; omit for recent mail')
+    search.add_argument("--match", choices=("auto", "all", "any"), default="auto",
+                        help="auto: mail with every word, or related mail when there is none; "
+                             "all: never fall back; any: both, exact first (local search)")
     search.add_argument("--limit", type=int, default=20)
     search.add_argument("--folder")
     search.add_argument("--since")
@@ -79,10 +83,16 @@ def parser() -> argparse.ArgumentParser:
     search.add_argument("--all-messages", action="store_true", help="Show individual messages instead of one result per conversation")
     search.add_argument("--account", help="Restrict search to this Thunderbird account")
     search.add_argument("--live", action="store_true", help="Search IMAP directly; default folder INBOX, server text matching")
+    search.add_argument("--live-inbox", action="store_true",
+                        help="Also list matching INBOX mail on the server that is newer than the local index")
     search.add_argument("--subject", help="Subject filter (live search only)")
+    # Locally these cover Local Folders and POP3 mail; IMAP state needs --live.
     flags = search.add_mutually_exclusive_group()
-    flags.add_argument("--unread", action="store_true", default=None, help="Find unread messages (live search only)")
-    flags.add_argument("--read", action="store_false", dest="unread", help="Find read messages (live search only)")
+    flags.add_argument("--unread", action="store_true", default=None, help="Find unread messages")
+    flags.add_argument("--read", action="store_false", dest="unread", help="Find read messages")
+    stars = search.add_mutually_exclusive_group()
+    stars.add_argument("--starred", action="store_true", default=None, help="Find starred messages")
+    stars.add_argument("--unstarred", action="store_false", dest="starred", help="Find messages without a star")
     attachment_filter = search.add_mutually_exclusive_group()
     attachment_filter.add_argument("--has-attachment", action="store_true", default=None, help="Only mail with attachments (local search)")
     attachment_filter.add_argument("--no-attachment", action="store_false", dest="has_attachment", help="Only mail without attachments (local search)")
@@ -293,16 +303,21 @@ def dispatch(args: argparse.Namespace) -> dict:
         if args.live:
             if args.has_attachment is not None or args.attachment is not None:
                 raise ValueError("Attachment filters use the local index; omit --live for attachment search.")
+            if args.live_inbox:
+                raise ValueError("--live-inbox adds live mail to a local search; omit --live.")
+            if args.match != "auto":
+                raise ValueError("--match applies to the local index; omit --live.")
             return server.search_live_email(" ".join(args.query), limit=args.limit,
                 folder=args.folder, account=args.account, sender=args.sender,
                 recipient=args.recipient, subject=args.subject, since=args.since,
-                until=args.until, unread=args.unread)
-        if args.unread is not None or args.subject is not None:
-            raise ValueError("--unread, --read and --subject need --live.")
+                until=args.until, unread=args.unread, starred=args.starred)
+        if args.subject is not None:
+            raise ValueError("--subject needs --live.")
         return server.search_email(" ".join(args.query), limit=args.limit, folder=args.folder,
             since=args.since, until=args.until, sender=args.sender, recipient=args.recipient,
             semantic=not args.keyword, deduplicate_threads=not args.all_messages,
-            has_attachment=args.has_attachment, attachment=args.attachment, account=args.account)
+            has_attachment=args.has_attachment, attachment=args.attachment, account=args.account,
+            live_inbox=args.live_inbox, unread=args.unread, starred=args.starred, match=args.match)
     if args.command == "read":
         return server.get_email(reference=args.reference)
     if args.command == "thread":
@@ -365,6 +380,30 @@ def _json(result: dict) -> str:
     return "".join(f"\\u{ord(c):04x}" if 127 <= ord(c) <= 159 else c for c in raw)
 
 
+def _freshness(fresh: dict) -> str:
+    if fresh.get("error") and "current" not in fresh:
+        return "Index freshness unknown: " + _safe(fresh["error"])
+    stale = fresh.get("stale")
+    if stale:
+        line = (f"Index: {stale['count']} changed folder(s) not refreshed ({_safe(stale['reason'])}): "
+                + ", ".join(_safe(name) for name in stale["folders"]) + ("…" if stale["count"] > len(stale["folders"]) else ""))
+    else:
+        line = "Index: up to date with Thunderbird's local mail"
+    if fresh.get("refreshed"):
+        line += f" · refreshed {fresh['refreshed']} folder(s) now"
+    if fresh.get("state_stale"):
+        state = fresh["state_stale"]
+        line += (f" · read/starred state not current in {state['count']} folder(s) ({_safe(state['reason'])}): "
+                 + ", ".join(_safe(name) for name in state["folders"]))
+    if fresh.get("pending_full_refresh"):
+        line += f" · {fresh['pending_full_refresh']} folder(s) await a full refresh for in-place changes"
+    line += f" · last indexed {_safe(fresh.get('last_indexed') or 'never')}"
+    for key in ("error", "note", "attachments_pending", "hint"):
+        if fresh.get(key):
+            line += " · " + _safe(fresh[key])
+    return line
+
+
 def _message(message: dict) -> str:
     lines = []
     for key, title in (("subject", "Subject"), ("date", "Date"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("account_id", "Account"), ("folder", "Folder"), ("reference", "Reference"), ("id", "ID")):
@@ -389,6 +428,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
             if result.get("truncated"):
                 lines[0] += f" · showing {result.get('count', 0)} of {result.get('matched', 'more')} matches"
             lines.append("Folder: " + _safe(result.get("folder", "INBOX")))
+        if result.get("notice"):
+            lines.append(_safe(result["notice"]))
         for row in result.get("results", []):
             lines.append(f"\n{_safe(row.get('id') or '')}  {_safe(row.get('date', ''))}  {_safe(row.get('subject', ''))}")
             lines.append(f"  From: {_safe(row.get('from', row.get('sender', '')))} · {_safe(row.get('folder', ''))}")
@@ -400,8 +441,28 @@ def render(result: dict, args: argparse.Namespace) -> str:
                 lines.append("  Match in attachment text")
         if result.get("results"):
             lines.append("\nRead: tbmail read <id-or-reference> · Cite: tbmail reference <id-or-reference>")
-        for warning in result.get("diagnostics", {}).get("warnings", []):
+        diagnostics = result.get("diagnostics", {})
+        if diagnostics.get("tier") == "related":
+            lines.append("\nNo message has every search word; these are related.")
+        if diagnostics.get("related_withheld"):
+            lines.append(f"\n{diagnostics['related_withheld']} related results not shown; add --match any to list them.")
+        for warning in diagnostics.get("warnings", []):
             lines.append("\n" + _safe(warning))
+        if result.get("diagnostics", {}).get("state", {}).get("note"):
+            lines.append("\n" + _safe(result["diagnostics"]["state"]["note"]))
+        if result.get("freshness"):
+            lines.append("\n" + _freshness(result["freshness"]))
+        inbox = result.get("live_inbox")
+        if inbox is not None:
+            lines.append(f"\nNewer on the server (INBOX, not ranked): {len(inbox.get('results', []))}")
+            for row in inbox.get("results", []):
+                lines.append(f"  {_safe(row.get('date', ''))}  {_safe(row.get('subject', ''))}")
+                lines.append(f"    From: {_safe(row.get('from', ''))} · {_safe(row.get('reference', ''))}")
+            for entry in inbox.get("accounts", []):
+                if entry.get("error"):
+                    lines.append(f"  {_safe(entry['account_id'])}: {_safe(entry['error'])}")
+            if inbox.get("error"):
+                lines.append("  " + _safe(inbox["error"]))
         return "\n".join(lines)
     if args.command == "read":
         return _message(result)

@@ -1,6 +1,6 @@
 # Thunderbird MCP: search and draft your Thunderbird mail from an AI agent
 
-**No add-on. Works with Thunderbird closed. Finds text inside PDF and Office attachments.**
+**Finds text inside PDF and Office attachments and searches by meaning. No add-on required; searches and reads your mail with Thunderbird closed.**
 
 <!-- mcp-name: io.github.simonjamescarroll/thunderbirdmcp -->
 
@@ -15,7 +15,12 @@ An open-source (MIT) MCP server and `tbmail` CLI for Claude Desktop, Claude Code
 Codex, OpenCode and Gemini.
 
 - **Nothing to install inside Thunderbird.** It reads the mail Thunderbird has
-  already downloaded, so Thunderbird updates and add-on restrictions cannot break it.
+  already downloaded, so there is no add-on for a Thunderbird update to disable. It
+  does depend on Thunderbird's file formats (mail stores, preferences, calendar and
+  address book databases), which an update could change.
+  Mail that arrived since Thunderbird last synced is not in the local search: each
+  search refreshes changed folders first and reports how current it is, and live
+  IMAP search covers the rest when credentials are set up.
 - **Finds what Thunderbird search misses.** Keyword and local semantic search over
   messages and the text of PDF/Office attachments. The index stays on your machine.
 - **Safe by default.** Agents get a draft-only profile: drafts are saved to
@@ -50,8 +55,10 @@ tools, set `TB_MCP_TOOLSETS` (see [profiles and toolsets](#profiles-and-toolsets
 | Reference and export | Reusable message references; original-message and attachment export; reviewed batch plans, checksums and recovery. |
 | Automate and inspect | Explicitly approved scheduled drafts, durable new-mail events, operation history/cancellation, authentication evidence and follow-up candidates. |
 | Accounts and access | Multiple accounts, BYO OAuth enrollment, enforced tool profiles/allowlists and optional authenticated Streamable HTTP. |
-| Calendars and invitations | Read-only calendar listing, recurrence-expanded events and event details from Thunderbird's local stores; parse mailed invitations and draft accept/decline/tentative replies to the organizer; create single events with attendees on Thunderbird's CalDAV calendars after a preview. |
-| Thunderbird desktop | Event edits and deletions, tasks, contacts, filters and settings through the separate [pinned native companion](docs/native-integration.md). |
+| Calendars and invitations | Read-only calendar listing, recurrence-expanded events, event details and tasks from Thunderbird's local stores; parse mailed invitations and draft accept/decline/tentative replies to the organizer; create single events with attendees, edit non-recurring events and delete events or whole series on Thunderbird's CalDAV calendars after a preview. |
+| Contacts and filters | Read-only address book search and contact details (all emails in preference order, phones, organization, mailing lists) and each account's message filters, straight from the profile files. |
+| Optional add-on bridge (experimental, Linux) | With our small add-on installed and Thunderbird running: search, read and open compose windows for review through Thunderbird's own signed-in accounts, with no stored credentials. It searches what Thunderbird holds locally, not the server, and it cannot send. See [the bridge guide](docs/bridge.md). |
+| Thunderbird desktop | Task changes, contact and filter changes, and settings only through a separate third-party [native companion](docs/native-integration.md), pinned one release behind upstream and not exercised by this project against a real Thunderbird. |
 
 Local indexing and document extraction run on your machine; content returned to a
 hosted AI client goes to that client's model provider. The demo shows one workflow:
@@ -208,8 +215,11 @@ tbmail accounts                         # Account IDs and identities; no credent
 tbmail search 'from:alex storage' --limit 5
 tbmail search 'folder:INBOX after:2026-11-01' --keyword
 tbmail search --live --unread --limit 5  # Fresh IMAP mail, default INBOX
+tbmail search --unread --starred --keyword  # Local Folders and POP3 mail only; IMAP state needs --live
 tbmail search 'folder:Archive receipt' --live --account account2
 tbmail search 'has:attachment agreement' --keyword
+tbmail search '"signed agreement" subject:renewal'  # Exact phrase; word in the subject
+tbmail search 'storage invoice' --match any         # Also list related mail
 tbmail search --attachment report.pdf --account account2
 tbmail read 12345
 tbmail thread 12345 --bodies
@@ -307,7 +317,9 @@ for complete examples and limits.
 | Native providers | `oauth_setup_guide`, `provider_search`, `provider_labels`, `provider_update_labels`, `save_draft_to_provider`, `send_draft_via_provider` |
 | Operations and evidence | `get_operation`, `list_operations`, `cancel_operation`, `authentication_evidence`, `follow_up_candidates` |
 | Scheduled sending and events | `schedule_draft`, `get_schedule`, `list_schedules`, `cancel_schedule`, `run_scheduled`, `watch_mail`, `list_mail_events` |
-| Calendars and invitations | `list_calendars`, `list_events`, `get_event`, `get_invitation`, `draft_invitation_reply`, `create_event` |
+| Calendars and invitations | `list_calendars`, `list_events`, `get_event`, `list_tasks`, `get_invitation`, `draft_invitation_reply`, `create_event`, `update_event`, `delete_event` |
+| Contacts and filters | `list_address_books`, `search_contacts`, `get_contact`, `list_filters` |
+| Optional add-on bridge | `bridge_status`, `bridge_search`, `bridge_get_message`, `bridge_compose` |
 
 Resources: `thunderbird://status`, `thunderbird://message/{key}`, and
 `thunderbird://imap/{account}/{fingerprint}/{folder}/{uidvalidity}/{uid}`.
@@ -330,7 +342,7 @@ send, move or export. Set these in the client's MCP environment to change that.
 | `TB_MCP_PROFILE=draft-only` | Default. Adds drafting and saving drafts to Thunderbird. |
 | `TB_MCP_PROFILE=full` | Adds sending, mailbox changes and file exports. |
 | `TB_MCP_TOOLSETS=core` | Default. Search, read, attachments, drafts and, with `full`, send/move/flags. |
-| `TB_MCP_TOOLSETS=core,organize,export` | Adds folder management and triage, or exports. Others: `automation` (scheduled send, events, operations, `send_email`), `provider` (Gmail/Graph), `calendar` (calendars, invitations, `create_event`), `admin` (identities, OAuth/OCR diagnostics). |
+| `TB_MCP_TOOLSETS=core,organize,export` | Adds folder management, triage and `list_filters`, or exports. Others: `automation` (scheduled send, events, operations, `send_email`), `provider` (Gmail/Graph), `calendar` (calendars, tasks, invitations, `create_event`, `update_event`, `delete_event`), `contacts` (address books), `bridge` (optional add-on), `admin` (identities, OAuth/OCR diagnostics). |
 | `TB_MCP_TOOLSETS=all` | Every tool. |
 | `TB_MCP_TOOLS=a,b` | Explicit allowlist; overrides toolsets. |
 
@@ -341,21 +353,66 @@ delivery. Live references use `organize_emails`; the older `move_emails` path
 continues to accept indexed IDs. Agents see the calendar tools only with the
 `calendar` toolset (`TB_MCP_TOOLSETS=core,calendar`). Calendar read tools only read Thunderbird's local
 calendar stores, so cached network calendars are as current as Thunderbird's
-last sync. `create_event` (capability `calendar-write`, only in `full`) writes
-one event directly to a CalDAV calendar from Thunderbird's registry. With
-attendees it may make the server email them, so it also requires `send_draft` to be permitted;
-otherwise it writes only events without attendees. Event edits and deletions,
-tasks, contacts, filters and settings are supplied by
+last sync. `create_event`, `update_event` and `delete_event` (capability
+`calendar-write`, only in `full`) write directly to a CalDAV calendar from
+Thunderbird's registry, each after a preview. With attendees they may make the
+server email them, so they also require `send_draft` to be permitted;
+otherwise they handle only events without other people. Contact and filter reads
+(`contacts` toolset and `list_filters`) read the profile's address book and
+`msgFilterRules.dat` files; contacts tools refuse while `TB_MCP_ACCOUNTS` is set,
+because address books belong to no single account. Task changes, contact and
+filter changes, and settings are supplied by
 the [optional native companion](docs/native-integration.md), which has its own
 profile and policy. See [implementation status](docs/implementation-status.md)
 for delivered capabilities and remaining validation requirements.
 
 ## Search and indexing
 
-Local search combines FTS5 keywords, common-word typo correction, multilingual
+Local search combines FTS5 keywords, typo correction, multilingual
 local embeddings, recency, and optional conversation deduplication. Filters
 include `from:`, `to:`, `folder:`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`,
-`has:attachment`, and `attachment:filename`; `before:` is exclusive.
+`has:attachment`, `attachment:filename`, and `is:unread`, `is:read`,
+`is:starred`, `is:unstarred`; `before:` is exclusive.
+
+A search returns the messages that match the whole query and does not pad the
+list, so it can return fewer results than the limit, or none.
+
+- `"a quoted phrase"` must occur word for word, in one field. No word endings
+  or spelling corrections are tried inside quotes, and an operator inside them
+  (`"note to: all staff"`) is part of the phrase.
+- `subject:word` requires the word in the subject; repeat it for several words.
+  A bare word is matched like any other search word (also as the start of a
+  longer word when it has four or more letters, and with its spelling
+  correction). `subject:"two words"` requires that exact phrase in the subject.
+- Every other word must occur as well. A word of four or more letters also
+  matches longer words that start with it, and a misspelt word also matches the
+  indexed word it is closest to: a word found in three or more messages, or,
+  when the typed word finds nothing at all, a rarer word one edit away.
+  `diagnostics.spelling_corrections` lists the corrections used.
+- If no message matches every word, the search returns related messages
+  instead: those whose words carry at least half of the query's weight (rare
+  words weigh more, and a word that occurs nowhere weighs most), and, with
+  semantic search, those whose embedding has a cosine similarity to the query
+  of at least 0.5 that is also at least 3.2 standard deviations above the
+  query's average over the mailbox (or the searched account; this second
+  condition applies from 100 embedded messages). Phrases, `subject:` terms and
+  filters still apply to them.
+- Results by meaning alone (`match_type: meaning`) are capped at the 5 closest,
+  in every mode and at any mailbox size: every query has nearest neighbours,
+  and on a large mailbox ever more of them pass both thresholds. They are
+  returned only when at least one query word other than common words like
+  "the" (or its spelling correction, a quoted phrase or a `subject:` term)
+  occurs somewhere in the searched mail, so a made-up word or a stray string
+  finds nothing; `diagnostics.warnings` then says so. Results related by their
+  words (`some_terms`) are not capped.
+- `match` (`--match`) selects the tiers: `auto` (default) as above; `all` only
+  messages with every word, never related ones; `any` both, exact first.
+- Each result has `match_type`: `all_terms`, `some_terms` or `meaning`.
+  `diagnostics.tier` says which tiers the returned results come from and
+  `diagnostics.related_withheld` how many related results `match="any"` would
+  add at the same limit (none when exact matches already fill it; absent with
+  `match="all"`, which does not look for related messages).
+
 The separate `since`/`until` parameters accept dates, with `until` including that
 whole day. Empty search lists recent mail. `semantic=False`/`--keyword` uses only
 keywords; search diagnostics explain when semantic search is unavailable.
@@ -373,15 +430,120 @@ sync new messages and folders before local search can find them. Refreshing
 this index does not fetch mail from IMAP. To refresh one folder only, use
 `tbmail reindex --folder NAME` or the `reindex` tool's `folder` argument, with a
 name from `tbmail folders` / `list_folders` (or the folder's file path): no other
-folder is parsed, and an unknown folder is an error. Local exports need the local original;
+folder is parsed, and an unknown folder is an error.
+
+Before a local search (`search_email`, a new local `search_page`, `tbmail search`
+without `--live`), folders that may hold mail the index lacks are refreshed
+within `TB_SEARCH_REFRESH_SECONDS` (default 3; `0` turns it off). The check stats
+mbox files and Maildir `cur`/`new` directories and reads at most the last indexed
+message of each changed mbox; it never lists Maildir message files, and the refresh lists them only for the
+Maildir folders it refreshes.
+Thunderbird appends new mail to an mbox, so when an mbox has only grown, just
+the appended messages are indexed, starting again from the last indexed message
+so that one caught mid-write is completed. That shortcut is taken only if a
+digest of that whole message, with the status and tag headers Thunderbird
+rewrites in place left out, still matches; otherwise (for example after
+compaction) the folder needs a full parse. A last message that is empty or
+larger than 64 MiB gets no shortcut. A search starts a full parse
+only if the folder could be parsed at 2 MiB/s within the remaining budget;
+larger folders are reported as needing a background refresh. Tail passes run
+first, then full parses from the smallest file. A folder still being parsed at
+the limit is rolled back. One message's MIME parsing cannot be interrupted, so
+a single very large message can overrun the budget by that parse. Search-time
+refreshes of mbox mail do not extract attachment text or names: `freshness` says
+so, and the next full refresh adds them. A search-time full parse that changed no
+indexed message counts as a full refresh, so a moved profile is parsed once. Maildir folders refreshed at search
+time are parsed as usual, including attachment extraction, which can overrun the
+budget by up to ten seconds per PDF (see the limits below).
+
+**Read and starred state is searchable for Local Folders, POP3 and feed
+accounts only.** `search_email(unread=..., starred=...)`, the `is:` operators
+and `tbmail search --unread/--read/--starred/--unstarred` read it from the
+`X-Mozilla-Status` header in the mail file. Thunderbird rewrites that header
+only for those account types. For IMAP (and Exchange) it keeps the state on the
+server and in its own summary database, and the downloaded copy always says
+"read", so the local index cannot know it. A state-filtered search therefore
+leaves IMAP accounts out and names them in a top-level `notice` and in
+`diagnostics.state`, whose counts are of all messages in the searched folders;
+scoped to an IMAP account or folder it returns an error instead of an empty
+list. Use
+`search_live_email(unread=..., starred=...)` / `tbmail search --live` for IMAP,
+or `bridge_search` when the add-on is connected. A message whose header
+Thunderbird could not rewrite (absent, or not in the message's first 512 bytes)
+has unknown state: it is left out and counted in `diagnostics.state`. Before a
+state-filtered search, a changed mail file has the state of its indexed
+messages re-read at their recorded offsets (no message is parsed; a Maildir
+folder has its message files listed for this) within the same time budget,
+which the listing counts against. If
+that could not finish, `freshness.state_stale` names the folders and the reason;
+results from them may show an older state. A folder whose state could not be
+re-read within one whole budget is not tried again by every search: it stays in
+`state_stale` until its file changes or a full refresh runs; a Maildir that
+could not even be listed within one whole budget is not listed again until its
+directory changes. With
+`TB_SEARCH_REFRESH_SECONDS=0`, or while a refresh is not allowed, no Maildir is
+listed, so each Maildir folder that keeps state is reported there, changed or
+not. The re-read uses a recorded offset only if the headers there carry the
+indexed Message-ID. If they do not (another program rewrote the file), or are
+too long (over 256 KiB) to read through, that message's state is unknown until the next full refresh; a message indexed
+without a Message-ID cannot be checked and is taken to be where it was.
+Results carry `unread` and `starred`
+only in such a search. Other searches do no work for state: one that indexes
+newly arrived mail leaves the state of the folder's earlier messages to the
+next state-filtered search or full refresh. A few Thunderbird actions change the state without
+rewriting the header (for example marking a whole thread read from the message
+list), so the file can lag behind what Thunderbird shows. An index built by an
+earlier version gets the state from one `tbmail reindex`, or from the first
+state-filtered search, without parsing mail again. A full refresh also builds
+the lookup index on folder and state that keeps "all unread mail" fast on a
+large index; a search never builds it, so until then such a search reads every
+row of the folders it covers.
+
+Deletions that Thunderbird writes in place and status flags outside such a
+search do not make results stale; they, attachment text and folders that
+disappeared are handled by the next full refresh (`tbmail reindex` or the
+timer), which keeps the IDs of mail indexed at search time. That refresh also
+drops messages of folders that are neither on disk nor recorded as indexed
+(an index upgraded from an earlier version can hold such rows), and its result
+reports `folders_removed` and `messages_removed`. A search-time refresh never deletes another folder's
+messages. Nothing is refreshed, and the index schema is not upgraded, while a
+background build runs, when refresh is off, or when the policy does not permit
+`reindex`. If another process holds the index, the search uses the index as it
+is and reports `index_busy`. Each response carries a compact `freshness` block:
+whether the searched folders are current, when they were last indexed, the
+newest change to Thunderbird's local files, which folders still lack mail and
+why, and how many await a full refresh. A refresh error is reported there; the
+search still runs on the existing index. A changed Maildir folder counts as
+possibly holding new mail, even when only a flag (a file rename) changed.
+After upgrading, a large changed mbox gets the tail shortcut only once a full
+refresh has indexed it with this version: the MCP server runs that refresh in
+the background when it starts and finds an indexed mbox without it (a plain
+`tbmail reindex` does the same; it takes about a second when little changed).
+Until it has run, a change to an mbox over about 6 MB (2 MiB/s for the default
+3-second budget) is reported as `needs_background_refresh`. Just-indexed mail is found by
+keywords; semantic matching includes it after `thunderbird-mcp-embed` runs.
+
+`search_email(live_inbox=true)` / `tbmail search --live-inbox` also asks each
+account's IMAP INBOX for matching mail newer than that account's newest indexed
+message dated no later than now (at most 10 per account, 20 seconds in all;
+connecting, logging in and each IMAP step wait no longer than what remains, and
+a connection cut off by the limit is closed without waiting for the server) and returns it
+as a separate, unranked `live_inbox` list with per-account errors. Mail already
+indexed for the same account is left out. It is off by default; a default search
+does not use the network.
+
+Local exports need the local original;
 live references fetch their original from IMAP. Reads do not change read/unread
 flags. Bodies are indexed up to 50,000 characters, with truncation reported.
 Export original `.eml` files for complete local content. Exports do not overwrite
 existing files or write inside Thunderbird mail storage.
 
 `search_live_email` / `tbmail search --live` searches one server folder, default
-INBOX. Words and quoted phrases use IMAP text matching and combine with AND;
-header/date filters and `--unread`/`--read` are supported. Live dates require
+INBOX. Words and `"quoted phrases"` use IMAP text matching and combine with AND
+(the query is read as local search reads it: double quotes only, and an operator
+inside them is text);
+header/date filters, `--unread`/`--read` and `--starred`/`--unstarred` (also
+`is:unread` and the other `is:` operators) are supported. Live dates require
 `YYYY-MM-DD` and use the message header's calendar day; timestamps are rejected.
 Results are headers, ordered by newest UID, and report omitted matches.
 Live threads follow reply headers within that folder, bounded to 100 candidates
@@ -390,7 +552,11 @@ thread, including attachments, are capped at 25 MiB. Live search does not provid
 semantic ranking or extracted document text search; those use the local index.
 For pagination and bounded searches across multiple account/folder scopes, use
 `search_page`. Its cursor identifies a frozen result selection; responses report
-coverage, omitted matches and partial scope failures. Native API searches expose
+coverage, omitted matches and partial scope failures. `coverage_complete` is
+false when matches did not fit the snapshot (`omitted_before_snapshot`) and
+when an unread/starred filter left accounts or messages out; a local snapshot's
+`freshness` is that of the search that made it and repeats on every page.
+Native API searches expose
 their provider's query semantics and continuation.
 
 Attachment text search supports TXT/CSV/JSON and other text formats, HTML/XML,
@@ -478,6 +644,7 @@ Environment overrides:
 | `TB_IMAP_AUTH`, `TB_SMTP_AUTH` | `password` or `oauth2`; follows Thunderbird's OAuth setting when present |
 | `TB_SENT_FOLDER`, `TB_IMAP_ACCOUNT_DIR` | Sent folder and local account-directory mapping |
 | `TB_NETWORK_TIMEOUT` | Connection timeout in seconds; default 15 |
+| `TB_SEARCH_REFRESH_SECONDS` | Time limit for refreshing changed folders before a local search; default 3, `0` disables |
 | `TB_EMBED_THREADS` | Local model CPU threads per process; default 2 |
 | `MAIL_WEB_HOST`, `MAIL_WEB_PORT` | Web bind address and port |
 
@@ -490,7 +657,9 @@ Sending supports international display names and ASCII mailbox addresses.
 Outgoing attachments are capped at 25 MiB total; local MIME export at 100 MiB.
 Account selectors accept a Thunderbird account ID or a unique primary identity
 email configured in Thunderbird. Use the account ID when overriding the sending
-address. Local account filtering uses its Thunderbird storage directory. Never
+address. Local account filtering uses its Thunderbird storage directory, so
+`search_email`, `search_page` and `list_folders` also accept a Local Folders,
+POP3 or feed account; live search, drafts and sending still need IMAP and SMTP. Never
 put credentials, exported mail, or index/outbox databases in source control.
 
 ## OAuth accounts
@@ -555,9 +724,9 @@ These checks do not establish real desktop/keyring/provider integration on every
 platform. See [current workflow limits](docs/workflows.md) and the
 [native companion verification record](docs/native-integration.md#verify-the-desktop-connection).
 
-For v0.3.0, all 162 tests, the keyword benchmark, and package builds passed on
-the full matrix in [GitHub Actions](https://github.com/simonjamescarroll/thunderbirdmcp/actions/runs/41479433495).
-Local verification on 2026-11-02 also covered Codex, Claude Code, and OpenCode
+Current test counts and what has and has not been run against real mail are in the
+[implementation record](docs/implementation-status.md). Local verification on
+2026-11-02 also covered Codex, Claude Code, and OpenCode
 with GLM calling the tools against synthetic mail, session reconnects, read-only
 live IMAP access with unchanged read flags, and attachment text retrieval.
 These checks did not send mail.
@@ -575,6 +744,11 @@ uv run python scripts/benchmark_search.py --export-corpus /tmp/synthetic-mail-be
 # Save ranked Message-IDs as {"case-id": ["<message-id>", ...], ...}.
 uv run python scripts/benchmark_search.py --score-results /tmp/other-system-results.json
 ```
+
+A separate head-to-head run against the TKasperczyk/thunderbird-mcp add-on
+(3,193 synthetic messages, 99 queries, both tools through MCP) is reported in
+[docs/benchmark.md](docs/benchmark.md), including the categories where the
+add-on did better and the limits of the test.
 
 The dependency lock is checked in and the MCP SDK is constrained to its supported
 v1 API. Keep `backups/`, `exports/`, private retrieval evaluation data, logs,

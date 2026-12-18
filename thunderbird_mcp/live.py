@@ -14,7 +14,6 @@ import hashlib
 import imaplib
 import json
 import re
-import shlex
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -101,9 +100,9 @@ def _config(locator: Locator) -> dict:
 
 
 @contextmanager
-def _session(config):
+def _session(config, deadline: float | None = None):
     try:
-        with imap.session(config=config) as connection:
+        with imap.session(config=config, deadline=deadline) as connection:
             yield connection
     except (imaplib.IMAP4.error, OSError) as exc:
         # Protocol exceptions can include server responses and credentials.
@@ -113,6 +112,16 @@ def _session(config):
 def _deadline(deadline: float) -> None:
     if time.monotonic() >= deadline:
         raise TimeoutError("Live IMAP operation reached its time limit; narrow the search")
+
+
+def _bounded_timeout(deadline: float, configured: float, connection=None) -> float:
+    """Wait no longer than the remaining time, nor than the configured network timeout."""
+    _deadline(deadline)
+    timeout = min(configured, deadline - time.monotonic())
+    sock = getattr(connection, "sock", None)
+    if sock is not None:
+        sock.settimeout(timeout)
+    return timeout
 
 
 @contextmanager
@@ -240,8 +249,8 @@ def _summary(msg, locator: Locator, *, raw_header: bytes | None = None) -> dict:
         "reference_scope": "account_folder_uidvalidity",
     }
     if raw_header is not None:
-        flags = imaplib.ParseFlags(raw_header)
-        result["unread"] = b"\\seen" not in {flag.lower() for flag in flags}
+        flags = {flag.lower() for flag in imaplib.ParseFlags(raw_header)}
+        result.update(unread=b"\\seen" not in flags, starred=b"\\flagged" in flags)
         size = _SIZE.search(raw_header)
         result["size"] = int(size[1]) if size else None
     return result
@@ -272,23 +281,26 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
                  account: str | None = None, sender: str | None = None,
                  recipient: str | None = None, subject: str | None = None,
                  since: str | None = None, until: str | None = None,
-                 unread: bool | None = None, _snapshot_limit: int | None = None) -> dict:
+                 unread: bool | None = None, starred: bool | None = None,
+                 _snapshot_limit: int | None = None, _deadline: float | None = None) -> dict:
     """Search one live folder, returning headers without marking messages read.
 
-    Words/quoted phrases are literal IMAP TEXT matches joined with AND. Supports
-    from:, to:, folder:, after:, before:; before is exclusive, until inclusive.
+    Words and "quoted phrases" are literal IMAP TEXT matches joined with AND; the
+    query is read as local search reads it, so an operator inside a phrase is text. Supports
+    from:, to:, subject:, folder:, after:, before:; before is exclusive, until inclusive.
     Date filters use the Date header's calendar day. No semantic ranking occurs.
+    unread/starred (or is:unread, is:read, is:starred, is:unstarred) match the
+    server's \\Seen and \\Flagged flags.
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
     if _snapshot_limit is not None and not 1 <= _snapshot_limit <= 5000:
         raise ValueError("snapshot limit must be between 1 and 5000")
     _text(query, "Query", empty=True)
-    if unread is not None and not isinstance(unread, bool):
-        raise ValueError("unread must be true, false, or omitted")
-    from .search import _parse
-    text, filters = _parse(query)
-    if set(filters) - {"from", "to", "folder", "after", "before"}:
+    from .search import _state_filters, parse_query
+    text, phrases, filters = parse_query(query)
+    state = _state_filters(filters, unread, starred)
+    if set(filters) - {"from", "to", "folder", "after", "before", "subject", "is"}:
         raise ValueError("Live search does not support attachment filters; use local search")
     for name, value in (("from", sender), ("to", recipient), ("folder", folder), ("after", since)):
         if value is not None:
@@ -304,10 +316,7 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
             raise ValueError("until must be earlier than 9999-12-31") from exc
     if lower is not None and upper is not None and lower >= upper:
         raise ValueError("The lower date bound must be earlier than the upper date bound")
-    try:
-        words = shlex.split(text)
-    except ValueError as exc:
-        raise ValueError("Unclosed quote in live search query") from exc
+    words = [*text.split(), *phrases]
     if len(words) > 30:
         raise ValueError("Live search accepts at most 30 words or quoted phrases")
     criteria = []
@@ -318,21 +327,35 @@ def search_email(query: str = "", limit: int = 20, *, folder: str | None = None,
     if "to" in filters:
         recipient_value = _quoted(filters["to"])
         criteria.extend(("OR", "TO", recipient_value, "CC", recipient_value))
+    for value in filters.get("subject", ()):
+        criteria.extend(("SUBJECT", _quoted(value.strip('"'))))
     if subject is not None:
         criteria.extend(("SUBJECT", _quoted(subject)))
     if lower is not None:
         criteria.extend(("SENTSINCE", _imap_date(lower)))
     if upper is not None:
         criteria.extend(("SENTBEFORE", _imap_date(upper)))
-    if unread is not None:
-        criteria.append("UNSEEN" if unread else "SEEN")
+    if "unread" in state:
+        criteria.append("UNSEEN" if state["unread"] else "SEEN")
+    if "starred" in state:
+        criteria.append("FLAGGED" if state["starred"] else "UNFLAGGED")
     config = outgoing.account_config(account)
-    deadline = time.monotonic() + OPERATION_SECONDS
+    deadline = time.monotonic() + OPERATION_SECONDS if _deadline is None else _deadline
+    if _deadline is not None:
+        configured = config["timeout"]
+        # The caller's short budget bounds connecting, logging in and each step.
+        config = {**config, "timeout": _bounded_timeout(deadline, configured)}
     warnings, results = [], []
-    with _session(config) as connection:
+    with _session(config, _deadline) as connection:
+        if _deadline is not None:
+            _bounded_timeout(deadline, configured, connection)
         validity = _select(connection, folder)
+        if _deadline is not None:
+            _bounded_timeout(deadline, configured, connection)
         uids = _search_uids(connection, criteria, deadline)
         for uid in uids[:_snapshot_limit or limit]:
+            if _deadline is not None:
+                _bounded_timeout(deadline, configured, connection)
             locator = Locator(config["account_id"], _fingerprint(config), folder, validity, uid)
             if _snapshot_limit is not None:
                 results.append({"reference": locator.reference, "account_id": locator.account,

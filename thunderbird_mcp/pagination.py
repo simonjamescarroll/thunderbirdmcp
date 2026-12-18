@@ -36,11 +36,19 @@ def _db():
 def search_page(query: str = "", *, source: str = "local", limit: int = 20,
                 cursor: str | None = None, account: str | None = None,
                 scopes: list[dict] | None = None, filters: dict | None = None,
-                semantic: bool = False, deduplicate_threads: bool = True) -> dict:
+                semantic: bool = False, deduplicate_threads: bool = True,
+                match: str = "auto", freshness: dict | None = None) -> dict:
+    """One page of a search snapshot.
+
+    ``freshness`` is how current the index was for a new local search; it is
+    kept with the snapshot, whose every page then reports it.
+    """
     if isinstance(limit, bool) or not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
     if source not in {"local", "live"}:
         raise ValueError("source must be local or live")
+    if source == "live" and match != "auto":
+        raise ValueError("match applies to local search")
     current = policy.current()
     if cursor is not None:
         if not isinstance(cursor, str) or not re.fullmatch(r"[0-9a-f]{32}:[0-9]{1,5}", cursor):
@@ -66,14 +74,16 @@ def search_page(query: str = "", *, source: str = "local", limit: int = 20,
         filters = filters or {}
         if not isinstance(filters, dict):
             raise ValueError("filters must be an object")
-        allowed = {"folder", "sender", "recipient", "since", "until", "has_attachment", "attachment"} if source == "local" else {"sender", "recipient", "subject", "since", "until", "unread"}
+        allowed = ({"folder", "sender", "recipient", "since", "until", "has_attachment", "attachment"} if source == "local"
+                   else {"sender", "recipient", "subject", "since", "until"}) | {"unread", "starred"}
         if set(filters) - allowed:
             raise ValueError("Unsupported filters: " + ", ".join(sorted(set(filters) - allowed)))
         results, accounts, errors = [], [], []
         known_matches = 0
         diagnostics = {}
+        state_complete = True
         if source == "local":
-            config = outgoing.account_config(account) if account else None
+            config = outgoing.local_account(account) if account else None
             selected = config["account_id"] if config else None
             policy.require("read", tool="search_page", account=selected)
             if selected:
@@ -81,10 +91,19 @@ def search_page(query: str = "", *, source: str = "local", limit: int = 20,
             values = search.search(query, limit=200, use=("fts", "vec") if semantic else ("fts",),
                                    account_prefix=config["account_prefix"] if config else None,
                                    deduplicate_threads=deduplicate_threads, _candidate_limit=MAX_SNAPSHOT_RESULTS,
-                                   _return_all=True, **filters)
+                                   _return_all=True, match=match, **filters)
             results = list(values)[:MAX_SNAPSHOT_RESULTS]
-            diagnostics = values.diagnostics
-            known_matches = diagnostics["keyword_matched"]
+            # The search describes every result it ranked; the snapshot may hold fewer.
+            diagnostics = {**values.diagnostics, "tier": search.tier(results)}
+            # Results found by meaning are matches no keyword count includes,
+            # and keyword matches can be more than were ranked.
+            known_matches = max(diagnostics["keyword_matched"] + sum(r["match_type"] == "meaning" for r in values),
+                                len(values))
+            state = diagnostics.get("state", {})
+            # A read/starred filter cannot answer for accounts and messages
+            # whose state the index does not have.
+            state_complete = not (state.get("unavailable") or state.get("excluded_messages")
+                                  or state.get("unknown_messages"))
         else:
             scopes = scopes or [{"account": account, "folder": "INBOX"}]
             if not isinstance(scopes, list) or not 1 <= len(scopes) <= 10:
@@ -117,7 +136,10 @@ def search_page(query: str = "", *, source: str = "local", limit: int = 20,
         metadata = {"diagnostics": diagnostics, "scope_errors": errors,
                     "known_matching_messages": known_matches,
                     "snapshot_results": len(results), "omitted_before_snapshot": max(0, known_matches - len(results)),
-                    "coverage_complete": not errors and known_matches <= len(results) and not diagnostics.get("candidate_coverage_limited", False)}
+                    "coverage_complete": (not errors and known_matches <= len(results) and state_complete
+                                          and not diagnostics.get("candidate_coverage_limited", False))}
+        if freshness is not None:
+            metadata["freshness"] = freshness
         snapshot_id, offset, created = uuid.uuid4().hex, 0, time.time()
         with _db() as conn:
             conn.execute("DELETE FROM snapshots WHERE id IN (SELECT id FROM snapshots ORDER BY created DESC LIMIT -1 OFFSET 127)")

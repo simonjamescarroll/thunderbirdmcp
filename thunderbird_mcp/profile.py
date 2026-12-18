@@ -6,6 +6,7 @@ import configparser
 import json
 import os
 import re
+import stat
 import sys
 import urllib.parse
 from dataclasses import dataclass
@@ -72,6 +73,8 @@ def find_profile() -> Path:
         # Prefer a profile that actually has mail stores on disk.
         with_mail = [p for p in profiles if (p / "ImapMail").is_dir() or (p / "Mail").is_dir()]
         candidates = with_mail or profiles
+        if len(candidates) == 1:
+            return candidates[0]
         if candidates:
             # Largest mail footprint wins (handles default vs default-release).
             return max(candidates, key=_mail_footprint)
@@ -101,6 +104,8 @@ class Folder:
     path: Path  # absolute path to the mbox file
     size: int
     mtime: float
+    # Whether Thunderbird writes read/starred changes into this folder's files.
+    keeps_state: bool = False
 
 
 _PREF = re.compile(r'^user_pref\(("(?:[^"\\]|\\.)*"),\s*(.+)\);$')
@@ -128,7 +133,14 @@ def _server_order(server: str) -> tuple[int, str]:
     return (int(digits), server) if server.startswith("server") and digits.isdigit() else (sys.maxsize, server)
 
 
-def mail_stores(profile: Path) -> list[tuple[Path, str]]:
+def _readable_prefs(profile: Path) -> dict:
+    try:
+        return read_prefs(profile)
+    except (OSError, UnicodeError):
+        return {}
+
+
+def mail_stores(profile: Path, prefs: dict | None = None) -> list[tuple[Path, str]]:
     """Return each mail store root with the prefix of its folder names.
 
     ImapMail and Mail hold one directory per account, so their folder names
@@ -145,36 +157,65 @@ def mail_stores(profile: Path) -> list[tuple[Path, str]]:
     for root in covered:
         if root.is_dir():
             names.update(child.name for child in root.iterdir())
-    try:
-        prefs = read_prefs(profile)
-    except (OSError, UnicodeError):
-        prefs = {}
+    prefs = _readable_prefs(profile) if prefs is None else prefs
     servers = {key.split(".")[2] for key in prefs
                if key.startswith("mail.server.") and key.endswith((".directory", ".directory-rel"))}
     for server in sorted(servers, key=_server_order):
-        candidates = []
-        relative = prefs.get(f"mail.server.{server}.directory-rel")
-        if isinstance(relative, str) and relative.startswith("[ProfD]"):
-            candidates.append(profile / relative[len("[ProfD]"):].lstrip("/\\"))
-        absolute = prefs.get(f"mail.server.{server}.directory")
-        if isinstance(absolute, str) and absolute and Path(absolute).expanduser().is_absolute():
-            candidates.append(Path(absolute).expanduser())
-        for candidate in candidates:
-            try:
-                directory = candidate.resolve(strict=True)
-            except (OSError, RuntimeError):
-                continue
-            if not directory.is_dir():
-                continue
-            overlaps = any(directory == root or root in directory.parents or directory in root.parents
-                           for root in covered)
-            name = urllib.parse.unquote(directory.name)
-            if not overlaps and name not in names:
-                stores.append((directory, name))
-                covered.append(directory)
-                names.add(name)
-            break
+        directory = _server_directory(profile, prefs, server)
+        if directory is None:
+            continue
+        overlaps = any(directory == root or root in directory.parents or directory in root.parents
+                       for root in covered)
+        name = urllib.parse.unquote(directory.name)
+        if not overlaps and name not in names:
+            stores.append((directory, name))
+            covered.append(directory)
+            names.add(name)
     return stores
+
+
+def _server_directory(profile: Path, prefs: dict, server: str) -> Path | None:
+    """The existing directory prefs.js records for an account's mail, resolved."""
+    candidates = []
+    relative = prefs.get(f"mail.server.{server}.directory-rel")
+    if isinstance(relative, str) and relative.startswith("[ProfD]"):
+        candidates.append(profile / relative[len("[ProfD]"):].lstrip("/\\"))
+    absolute = prefs.get(f"mail.server.{server}.directory")
+    if isinstance(absolute, str) and absolute and Path(absolute).expanduser().is_absolute():
+        candidates.append(Path(absolute).expanduser())
+    for candidate in candidates:
+        try:
+            directory = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if directory.is_dir():
+            return directory
+    return None
+
+
+# Account types whose folders are Thunderbird's nsMsgLocalMailFolder. Only that
+# class writes a read or starred change into the mail file (X-Mozilla-Status);
+# IMAP, Exchange and news keep it on the server and in the .msf database, and
+# an IMAP offline copy always says "read".
+_STATE_IN_FILES = frozenset({"none", "pop3", "rss"})
+
+
+def state_directories(profile: Path, prefs: dict) -> dict[Path, bool]:
+    """Each account's mail directory, and whether read/starred state is kept in its files."""
+    kept = {}
+    # Only mail.server.<id>.<name>: a longer key such as mail.server.<id>.auth.type
+    # is another preference, and says nothing about the account's type.
+    servers = {parts[2] for parts in (key.split(".") for key in prefs)
+               if len(parts) == 4 and parts[:2] == ["mail", "server"]
+               and parts[3] in ("type", "directory", "directory-rel")}
+    for server in sorted(servers, key=_server_order):
+        directory = _server_directory(profile, prefs, server)
+        if directory is not None:
+            kind = prefs.get(f"mail.server.{server}.type")
+            # Two accounts sharing a directory: trust it only if both keep state.
+            # An account whose type is missing or not a known string keeps none.
+            kept[directory] = kept.get(directory, True) and isinstance(kind, str) and kind in _STATE_IN_FILES
+    return kept
 
 
 def _folder_name(profile: Path, mbox: Path, stores: list[tuple[Path, str]] | None = None) -> str:
@@ -190,37 +231,73 @@ def _folder_name(profile: Path, mbox: Path, stores: list[tuple[Path, str]] | Non
     return urllib.parse.unquote(mbox.name)
 
 
-def discover_folders(profile: Path) -> list[Folder]:
+def discover_folders(profile: Path, *, files: bool = True) -> list[Folder]:
     """Return Thunderbird mbox and Maildir folders of the profile's mail stores.
+
+    files=False does not list Maildir message files (see maildir.discover).
 
     A file is treated as an mbox folder iff a sibling ``<name>.msf`` summary
     file exists — that is exactly how Thunderbird marks a real mail folder, and
     it cleanly skips .msf/.dat/.sbd and other metadata.
     """
+    from .maildir import discover, is_maildir
     folders: list[Folder] = []
-    stores = mail_stores(profile)
+    prefs = _readable_prefs(profile)  # Parsed once: this runs before every search.
+    stores = mail_stores(profile, prefs)
     for root, _ in stores:
         if not root.is_dir():
             continue
-        for msf in root.rglob("*.msf"):
-            mbox = msf.with_suffix("")  # strip ".msf"
-            if not mbox.is_file():
-                continue
+        for current, children, names in os.walk(root):
+            # Never descend into Maildir message directories: they can hold
+            # many thousands of files and no .msf summaries.
+            if "cur" in children and is_maildir(Path(current)):
+                children[:] = [child for child in children if child not in {"cur", "new", "tmp"}]
+            for name in names:
+                if not name.endswith(".msf"):
+                    continue
+                mbox = Path(current) / name[:-4]  # strip ".msf"
+                try:
+                    st = mbox.stat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if st.st_size == 0:
+                    continue
+                folders.append(Folder(name=_folder_name(profile, mbox, stores), path=mbox,
+                                      size=st.st_size, mtime=st.st_mtime))
+    folders.extend(discover(profile, stores, files=files))
+    kept, known = state_directories(profile, prefs), {}
+    for folder in folders if any(kept.values()) else ():
+        parent = folder.path.parent
+        if parent not in known:
             try:
-                st = mbox.stat()
-            except OSError:
-                continue
-            if st.st_size == 0:
-                continue
-            folders.append(
-                Folder(
-                    name=_folder_name(profile, mbox, stores),
-                    path=mbox,
-                    size=st.st_size,
-                    mtime=st.st_mtime,
-                )
-            )
-    from .maildir import discover
-    folders.extend(discover(profile, stores))
+                resolved = parent.resolve()
+            except (OSError, RuntimeError):
+                known[parent] = False
+            else:
+                # The nearest account directory above the folder decides.
+                known[parent] = next((kept[above] for above in (resolved, *resolved.parents) if above in kept), False)
+        folder.keeps_state = known[parent]
     folders.sort(key=lambda f: f.name.lower())
     return folders
+
+
+class NotRegularFile(OSError):
+    """A profile path is a FIFO, device or directory, not a regular file."""
+
+
+def open_regular(path: Path):
+    """Open a profile file for binary reading, refusing anything not regular.
+
+    O_NONBLOCK keeps a FIFO swapped in after a stat() from blocking the open;
+    fstat() then checks the file actually opened.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise NotRegularFile(f"{path.name} is not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise

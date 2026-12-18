@@ -69,6 +69,19 @@ read-only selection and `BODY.PEEK`. Changing read/unread, starred state,
 keywords or supported Gmail labels is an explicit mutation through the triage
 tools. Preview a change before applying it.
 
+## Can it find unread or starred mail?
+
+Yes, with one limit. `search_live_email(unread=true)` or `(starred=true)` asks
+the IMAP server, so it is right for IMAP accounts. `search_email` takes the same
+parameters and `is:unread`, `is:read`, `is:starred`, `is:unstarred`, but only
+for Local Folders and POP3 accounts: Thunderbird writes that state into the
+mail file for those, while for IMAP it stays on the server and in Thunderbird's
+own database. A local state search leaves IMAP accounts out, names them in its
+diagnostics, and returns an error rather than an empty list when nothing it
+searched keeps the state. `search_email(account=...)` accepts a Local Folders or
+POP3 account id to search only that account. With the optional add-on,
+`bridge_search` filters on Thunderbird's own state for every account.
+
 ## Can it send replies, forwards and scheduled email?
 
 Yes. Prepare and inspect a saved draft, then explicitly send the reviewed
@@ -141,11 +154,18 @@ desktop behavior has a different verification scope from our mail tools.
 
 Its main combination is local mail and document retrieval, reusable references,
 reviewable outgoing mail, multiple transports and a terminal interface.
-The [comparison](comparison.md) reviews five projects and links their source and
-issue evidence; its baseline is explicitly v0.3.1. The
-[implementation record](implementation-status.md) tracks subsequent work. No
-shared competitor benchmark establishes this project as the most accurate,
-fastest or “best” MCP. The included synthetic benchmark is a regression test.
+The [comparison](comparison.md) reviews the Thunderbird MCP servers at their
+releases of 16 December 2026, with pinned source links, and says where each one
+is the better choice. The [implementation record](implementation-status.md)
+tracks what this project has verified. One
+[head-to-head search benchmark](benchmark.md) against the TKasperczyk add-on has
+been run twice on synthetic mail, before and after this project changed its
+search in response to the first run. On the query types both tools support the
+second run is a tie; this project is ahead where the add-on has no feature
+(attachment text, typos, paraphrases) and the add-on is faster than this
+project's default mode. The second run is not a blind test, and it does not
+establish either as the most accurate, fastest or “best” MCP. The
+smaller synthetic benchmark in the README is a regression test.
 
 ## Is this the same project as U-C4N/Thunderbird-MCP?
 

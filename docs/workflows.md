@@ -1,8 +1,7 @@
 # Mail workflows and operating limits
 
-This guide describes the roadmap implementation after v0.3.1. The separate
-[comparison](comparison.md) is a dated review of that older release, not a claim
-that every current competitor is missing these features.
+This guide describes how to use the tools and where their limits are. The separate
+[comparison](comparison.md) is a dated review of other Thunderbird MCP servers.
 
 `tbmail tools --json` lists the installed MCP tools and their input schemas.
 Every tool is also available from a terminal as
@@ -17,10 +16,10 @@ Set these variables in the MCP server or service environment:
 
 | Variable | Meaning |
 | --- | --- |
-| `TB_MCP_PROFILE=read-only` | Search, read, references, evidence, events, calendars, invitations, status and local index refresh. No draft, mailbox, calendar, export or delivery effects. |
+| `TB_MCP_PROFILE=read-only` | Search, read, references, evidence, events, calendars, invitations, contacts, filters, status and local index refresh. No draft, mailbox, calendar, export or delivery effects. |
 | `TB_MCP_PROFILE=draft-only` | Read plus local drafting/editing and unsent server-draft handoff. No delivery, calendar writes or ordinary mailbox changes. The MCP server's default. |
-| `TB_MCP_PROFILE=full` | All capabilities, including `calendar-write` (`create_event`); the default for `tbmail` and the HTTP server. |
-| `TB_MCP_TOOLSETS=core` | The MCP server's default visible tools. Add `organize`, `export`, `automation`, `provider`, `calendar` or `admin`, or use `all`. |
+| `TB_MCP_PROFILE=full` | All capabilities, including `calendar-write` (`create_event`, `update_event`, `delete_event`); the default for `tbmail` and the HTTP server. |
+| `TB_MCP_TOOLSETS=core` | The MCP server's default visible tools. Add `organize`, `export`, `automation`, `provider`, `calendar`, `contacts` or `admin`, or use `all`. |
 | `TB_MCP_TOOLS=search_email,get_email,get_email_reference` | Optional comma-separated tool allowlist; an empty value allows no tools. |
 | `TB_MCP_ACCOUNTS=account1` | Optional explicit account boundary. Single-account tools resolve that account; mixed-account access fails closed. |
 | `TB_MCP_FILE_ROOTS=/absolute/export:/absolute/attachments` | Optional source-attachment and export roots, separated by the platform path separator. |
@@ -92,9 +91,21 @@ folders; INBOX and special-use folders are protected.
 ```sh
 tbmail call search_page --args '{"query":"invoice","limit":20,"semantic":false}'
 tbmail call search_page --args '{"cursor":"CURSOR_FROM_PREVIOUS_RESULT","limit":20}'
+tbmail call search_page --args '{"query":"\"signed agreement\" subject:renewal","match":"any"}'
 tbmail call search_page --args '{"source":"live","scopes":[{"account":"account1","folder":"INBOX"},{"account":"account1","folder":"Projects"}]}'
 ```
 
+A new local search first indexes mail added to the searched folders within
+`TB_SEARCH_REFRESH_SECONDS` and reports it in `freshness`; continuation pages do not.
+Local snapshots follow the [query syntax and `match` modes](../README.md#search-and-indexing)
+of `search_email`: a snapshot holds the messages that match every word, or the
+related ones when there are none, and `match="any"` holds both; results by
+meaning alone are capped at 5 there too. `account` may name a Local Folders or
+POP3 account for a local snapshot.
+`filters` accepts `unread` and `starred` for both sources. Locally they cover
+Local Folders and POP3 mail only: Thunderbird does not keep the read/starred
+state of IMAP accounts in its mail files, so those accounts are left out and
+named in `diagnostics.state`. Use `"source":"live"` for them.
 Private snapshots last one hour, retain at most 5,000 results, and remain stable
 when new mail arrives. Live fan-out accepts up to ten explicit scopes. Results
 report known matches, omitted items, failed scopes, moved/deleted page entries,
@@ -205,7 +216,9 @@ no reminders. Same-subject messages are not merged.
 Reindexing discovers Thunderbird mbox and Maildir folders beneath `Mail` and
 `ImapMail`, and in account stores kept outside the profile (Local Directory).
 `tbmail reindex --folder NAME` parses one folder only, but every folder is still
-discovered, so a Maildir profile is still scanned file by file. Maildir `cur` and `new` files are indexed; `tmp` files are ignored.
+discovered, so a Maildir profile is still scanned file by file. The
+freshness check before a local search reads only each Maildir's `cur`/`new`
+directory times, so a flag change there also counts as a change to refresh. Maildir `cur` and `new` files are indexed; `tmp` files are ignored.
 Per-file checkpoints avoid reparsing unchanged MIME. Flag filename changes and
 new-to-cur moves retain existing message identities; normal refreshes preserve
 numeric IDs within the folder. Reads verify source identity again before
@@ -241,6 +254,7 @@ MCP clients see these tools only with the `calendar` toolset
 tbmail call list_calendars
 tbmail call list_events --args '{"start":"2026-03-16","end":"2026-03-22","timezone":"Europe/Berlin"}'
 tbmail call get_event --args '{"calendar_id":"ID","event_id":"UID","recurrence_id":"2026-03-16T08:00:00+00:00"}'
+tbmail call list_tasks --args '{"state":"open","due_end":"2026-03-31"}'
 tbmail call get_invitation --args '{"reference":"thunderbird://message/..."}'
 tbmail call draft_invitation_reply --args '{"reference":"thunderbird://message/...","response":"accept"}'
 ```
@@ -252,7 +266,8 @@ Thunderbird's last sync. Results report `store_modified`: when Thunderbird last
 wrote the whole store file, shared by every calendar in it. It is not a
 calendar's last successful sync; a calendar whose sync keeps failing can look
 fresh. A calendar whose offline cache is disabled has no local data and is
-reported as unavailable. Thunderbird may hold these stores open in WAL mode, so
+reported as unavailable; for one Thunderbird reads from a local `.ics` file
+(a `file:` URI) the reason says so. Thunderbird may hold these stores open in WAL mode, so
 each call copies the database and its WAL (at most 64 MiB together) into a
 private temporary directory, reads that copy and deletes it; nothing is written
 to the profile, including SQLite `-shm` files.
@@ -274,7 +289,16 @@ frequency produces no recurrences in Thunderbird and is reported under
 `incomplete`. Long series without COUNT are expanded from shortly before the
 range. Expansion stops at 10,000 occurrences or 2 seconds per rule and 10
 seconds per call; a series cut short or not expanded is listed under
-`incomplete`. `get_event` returns raw RRULE text. Tasks are not exposed.
+`incomplete`. `get_event` returns raw RRULE text.
+
+`list_tasks` lists to-dos from the same stores: title, start, due, completion
+time, `percent_complete`, priority and status. `state` is `open` (default),
+`completed` or `all`; a task counts as completed, as in Thunderbird, when it has
+a completion time, is 100 % complete or has status COMPLETED. `due_start` and
+`due_end` filter by due time (a date-only `due_end` includes that day) and then
+leave out tasks without a due date. A recurring task is listed once, by its
+first due date, not per occurrence. Results are capped at 500. Task changes
+still need the [native companion](native-integration.md).
 
 With `TB_MCP_ACCOUNTS`, a calendar is visible only when its explicit
 `calendar.registry.<id>.imip.identity.key` names an identity that belongs to
@@ -335,8 +359,8 @@ tbmail call create_event --args '{"calendar_id":"CALENDAR_ID","account":"account
 ```
 
 `create_event` (capability `calendar-write`, only in the `full` profile) creates
-one non-recurring event. Updates, deletions, recurrence, alarms and tasks are
-not supported. Without `confirm` it makes no network request and returns the
+one non-recurring event; it cannot add recurrence or alarms. Edits and
+deletions use `update_event` and `delete_event` (below). Without `confirm` it makes no network request and returns the
 exact iCalendar text, the target calendar (ID, name, host), organizer,
 attendees and a `uid`. The `uid` is the DTSTAMP plus a SHA-256 digest of the
 calendar and its URL, the times, resolved timezone, text, attendees, organizer
@@ -413,9 +437,126 @@ appears in Thunderbird, and in `list_events`, only after Thunderbird's next
 sync. Real-server use so far is one accepted write to a SOGo calendar; whether
 a real server emails invitations is unconfirmed.
 
+### Edit or delete an event on a CalDAV calendar
+
+```sh
+tbmail call update_event --args '{"calendar_id":"CALENDAR_ID","event_id":"UID","title":"Planning (moved)","start":"2026-12-02T10:00","end":"2026-12-02T11:00"}'
+tbmail call update_event --args '{...same arguments...,"digest":"DIGEST_FROM_PREVIEW","confirm":true}'
+tbmail call delete_event --args '{"calendar_id":"CALENDAR_ID","event_id":"UID"}'
+tbmail call delete_event --args '{"calendar_id":"CALENDAR_ID","event_id":"UID","digest":"DIGEST_FROM_PREVIEW","confirm":true}'
+```
+
+`update_event` changes the title, start and end (given together, as in
+`create_event`, with `timezone` for times without an offset), location or
+description of one non-recurring event; an empty location or description
+removes it. `delete_event` deletes an event, or a recurring series with all its
+modified occurrences. Both use the `create_event` calendar checks, credential,
+timeouts and capability, and the same two steps, with one difference: the
+preview reads the event from the server, so it needs the stored password and
+makes GET (and possibly REPORT) requests, but never writes. It returns the
+current values, the change (for an edit, the exact new iCalendar text) and a
+`digest`: the DTSTAMP plus a SHA-256 digest of the calendar, the resource path,
+its ETag and the new text. A confirm rereads the event and is refused unless
+the digest matches, so it fails if the arguments differ or the event changed
+on the server since the preview. These digests expire 15 minutes after the
+preview (a `create_event` uid lives 24 hours) and are not consumed, so the
+short life is what limits a replayed confirm. The event is matched by its
+unescaped UID, exactly as Thunderbird stores it and `list_events` returns it.
+
+The event is found by the path Thunderbird recorded in its offline cache
+(`cal_metadata` in `cache.sqlite`, written by Thunderbird's CalDAV provider at
+each sync), checked by a GET; if there is none, or it no longer holds the
+event, by a `calendar-query` REPORT for the UID. Only paths inside the
+calendar's collection on the registry's origin are ever requested. The cached
+ETag is not used for writing, since it is only as fresh as the last sync; the
+result's `thunderbird_copy_current` says whether it still matches the server.
+The write is a PUT or DELETE with `If-Match` set to the ETag just read, so a
+change made in between is answered with `412` and reported as `conflict`;
+nothing is overwritten. A server that sends no ETag is refused.
+
+An edit replaces only the changed properties and sets a new DTSTAMP and
+LAST-MODIFIED and SEQUENCE + 1. Everything else is kept as the server has it:
+unknown and `X-` properties, parameters, alarms, attendees and VTIMEZONEs.
+Changed times are written in UTC, as `create_event` writes them, so the edited
+event no longer names its original timezone. Editing a recurring series or an
+occurrence, deleting one occurrence (`recurrence_id`) and changing attendees
+are refused, as is editing an event whose ORGANIZER is someone else: only the
+organizer may revise an event and its SEQUENCE (RFC 5546). The description
+limit counts escaping, so it matches what the parser reads back: whatever
+`create_event` writes can be edited and deleted.
+
+The user is the address `create_event` would organize with: the calendar's
+own identity, or the selected account's identity for a calendar without one.
+Every other ORGANIZER or ATTENDEE address, including the user's other
+addresses, counts as another person. Editing or deleting an event with other
+people may make the server email them an update or cancellation, and deleting
+an invitation can send its organizer a decline, so both tools then also need
+`send_draft` to be permitted, as `create_event` does for attendees. Delivery
+is reported as unknown unless the server stores a `SCHEDULE-STATUS`.
+
+SOGo's source (checked, not exercised) answers a PUT whose `If-Match` does not
+match its current ETag with `412`, although its save does not re-check the
+version atomically; its DELETE does not evaluate `If-Match` at all, so on SOGo
+only the GET just before the delete guards against a concurrent change. The
+client cannot tell whether a server honoured `If-Match`, so `delete_event`'s
+results say that this protection depends on the server. The REPORT answer is
+parsed with `defusedxml`, which refuses entity declarations. No edit or
+deletion has been made against a real server.
+
+## Contacts and message filters
+
+MCP clients see the contacts tools only with the `contacts` toolset
+(`TB_MCP_TOOLSETS=core,contacts`) and `list_filters` with `organize`; `tbmail`
+always has them. All four only read files in the profile and never change them.
+
+```sh
+tbmail call list_address_books
+tbmail call search_contacts --args '{"query":"garcia","limit":10}'
+tbmail call get_contact --args '{"id":"pab:CARD-UID"}'
+tbmail call list_filters --args '{"account":"account1"}'
+```
+
+Address books are the profile's SQLite files registered under
+`ldap_2.servers.*`: `abook.sqlite` (Personal Address Book), `history.sqlite`
+(Collected Addresses), and `abook-N.sqlite` for added local and CardDAV books.
+CardDAV books are Thunderbird's local copy, only as current as its last sync.
+Each call copies the database and its WAL (at most 64 MiB) to a private
+temporary directory like the calendar tools, so nothing is written, locked or
+checkpointed in the profile. A missing, unreadable or damaged book is reported
+per book; LDAP directories are listed as unsupported.
+
+`search_contacts` matches name, nickname and every email address, ignoring
+case, and returns contacts and mailing lists (with member counts), at most 100.
+Contact IDs are `BOOK:CARD-UID`. A card with a stored vCard is read from that
+vCard, like Thunderbird does: all emails in preference order (the `PREF`
+parameter, then file order; `TYPE=PREF` is not a preference), names, organization, title and phones. Older cards without a
+vCard use their stored fields (two emails at most). A vCard that cannot be read
+is reported with Thunderbird's cached name and first two emails. Addresses,
+birthdays, notes and photos are not returned. `get_contact` on a list returns
+up to 200 members.
+
+Address books belong to the whole profile, not to an account, so with
+`TB_MCP_ACCOUNTS` set the contacts tools refuse every call. CardDAV usernames or
+URLs are not treated as proof of ownership.
+
+`list_filters` reads `msgFilterRules.dat` in each account's mail directory
+(`rules.dat` if Thunderbird has not yet migrated it; at most 4 MiB) and parses it
+as Thunderbird does: each rule's name, enabled state, when it runs (`incoming`,
+`manual`, `after_junk_classification`, `after_sending`, `archiving`,
+`periodic`), conditions (attribute or quoted header, operator, value, AND/OR)
+and actions with their values. A rule Thunderbird cannot parse (unknown action
+or attribute, a condition without an operator, more than 500 conditions or 100
+actions) is listed with
+`unparseable: true`, its raw text and `enabled: false`, since Thunderbird
+disables it. A rule without conditions matches every message, as in
+Thunderbird. Where Thunderbird would stop loading the file, the result says so
+under `problem`. Without `account` every permitted account is listed; with
+`TB_MCP_ACCOUNTS`, filters follow the same account rules as other per-account
+tools. Filter text is untrusted data.
+
 ## Native desktop integration
 
-Event edits and deletions, tasks, contacts, Thunderbird filters and settings use the
+Task changes, contact and filter changes, and settings use the
 separately pinned [native integration](native-integration.md), with its own
 environment and permissions. That companion's tool catalogue is distinct from
 our mail tools.

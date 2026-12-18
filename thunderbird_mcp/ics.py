@@ -145,10 +145,11 @@ def parse(text: str) -> list[Component]:
     return roots
 
 
-def serialize(component: Component) -> str:
-    """Reproduce a parsed component from its original (unfolded) lines."""
-    return "\r\n".join([f"BEGIN:{component.name}", *(prop.line for prop in component.properties),
-                        *(serialize(child).rstrip("\r\n") for child in component.components),
+def serialize(component: Component, folded: bool = False) -> str:
+    """Reproduce a parsed component from its original lines, unfolded unless folded."""
+    lines = [fold(prop.line)[:-2] if folded else prop.line for prop in component.properties]
+    return "\r\n".join([f"BEGIN:{component.name}", *lines,
+                        *(serialize(child, folded).rstrip("\r\n") for child in component.components),
                         f"END:{component.name}"]) + "\r\n"
 
 
@@ -170,8 +171,13 @@ def param_value(value: str) -> str:
 
 def content_line(name: str, value: str, params: dict[str, str] | None = None) -> str:
     """Build one folded line; callers escape TEXT values with escape_text."""
-    head = name + "".join(f";{key}={param_value(item)}" for key, item in (params or {}).items())
-    line, out, size = head + ":" + value, [""], 0
+    return fold(name + "".join(f";{key}={param_value(item)}" for key, item in (params or {}).items())
+                + ":" + value)
+
+
+def fold(line: str) -> str:
+    """Fold one unfolded content line at 75 octets without splitting a character."""
+    out, size = [""], 0
     for char in line:
         width = len(char.encode())
         if size + width > 75:

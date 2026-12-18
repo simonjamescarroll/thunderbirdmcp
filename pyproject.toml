@@ -1,7 +1,7 @@
 [project]
 name = "thunderbird-mcp"
 version = "0.6.0"
-description = "Thunderbird email MCP for search, attachments, drafts, sending and mailbox automation"
+description = "Thunderbird mail MCP server: search by meaning and inside PDF/Office attachment text, with no add-on and Thunderbird closed; draft, send and organize"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -68,7 +68,7 @@ packages = ["thunderbird_mcp"]
 
 [tool.hatch.build.targets.sdist]
 only-include = [
-    "thunderbird_mcp", "scripts", "tests", "systemd", "docs", ".github",
+    "thunderbird_mcp", "addon", "scripts", "tests", "systemd", "docs", ".github",
     "README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "ROADMAP.md",
     "pyproject.toml", "uv.lock",
 ]
