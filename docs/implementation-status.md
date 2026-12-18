@@ -69,7 +69,7 @@ reversing the original companion-only decision. Event edits and deletions,
 tasks, contacts, filters and settings remained with the companion. Usage and
 limits are in the [workflow guide](workflows.md#calendars-and-invitations).
 
-**R20 change after 0.6.0 (unreleased).** Task reads (`list_tasks`) and CalDAV
+**R20 change in 0.7.0.** Task reads (`list_tasks`) and CalDAV
 event edits and deletions (`update_event`, `delete_event`) are native; task
 changes, contacts, filters and settings remain with the companion. The task
 layout was checked against comm-central's storage provider: `cal_todos` columns

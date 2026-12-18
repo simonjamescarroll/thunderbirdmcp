@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-18
+
+Exact-first search with phrases, `subject:` and unread/starred filters; search that
+refreshes changed folders first; read-only contacts, filters and tasks; CalDAV event
+edits and deletions; a one-time import of Thunderbird's saved passwords; and an
+optional, experimental add-on bridge.
 
 ### Added
 

@@ -56,7 +56,7 @@ account.
 | [U-C4N/Thunderbird-MCP](https://github.com/U-C4N/Thunderbird-MCP) | [`1476d94`](https://github.com/U-C4N/Thunderbird-MCP/tree/1476d94054b55bcc9e829fa3fe8cc7e1a90a77a3) | v1.5.0, 12 Dec 2026 | 7 | 10 | 1 | 6 / 12 | Add-on plus a Python broker and MCP server |
 | [localai-org/thunderbird-mcp](https://github.com/localai-org/thunderbird-mcp) (formerly mudler/thunderbird-mcp) | [`aecbc7e`](https://github.com/localai-org/thunderbird-mcp/tree/aecbc7e1234bcfeb290998aedcc57e42b15055d3) | v0.5.0, 14 Nov 2026 | 6 | 3 | 2 + 1 bot | 0 / 0 | Go binary that reads profile files directly, IMAP/SMTP for live actions; no add-on |
 | [bb1/thunderbird-mcp](https://github.com/bb1/thunderbird-mcp) | [`9e93dd1`](https://github.com/bb1/thunderbird-mcp/tree/9e93dd160addb593165ae9857ae8a461af143eff) | none; last commit 8 Apr 2026 | 15 | 1 | 1 | 1 / 0 | Experimental add-on with an HTTP JSON-RPC server; **marked unmaintained** |
-| [simonjamescarroll/thunderbirdmcp](https://github.com/simonjamescarroll/thunderbirdmcp) (this project) | [v0.6.0 / `16af975`](https://github.com/simonjamescarroll/thunderbirdmcp/tree/16af9750487967fa962f2dee4eed4a83473ba60f) plus unreleased work | v0.6.0, 14 Dec 2026 | 2 | 2 | 3 | 0 / 0 | Python MCP server and `tbmail` CLI with its own index of Thunderbird's downloaded mail; IMAP/SMTP, CalDAV, Gmail API and Graph for live actions; no add-on |
+| [simonjamescarroll/thunderbirdmcp](https://github.com/simonjamescarroll/thunderbirdmcp) (this project) | [v0.7.0](https://github.com/simonjamescarroll/thunderbirdmcp/tree/v0.7.0) | v0.7.0, 18 Dec 2026 | 2 | 2 | 3 | 0 / 0 | Python MCP server and `tbmail` CLI with its own index of Thunderbird's downloaded mail; IMAP/SMTP, CalDAV, Gmail API and Graph for live actions; no add-on |
 
 Notes on the snapshots:
 
@@ -72,14 +72,13 @@ Notes on the snapshots:
   points to TKasperczyk ([README][bb-readme]). Its four tools include `sendMail`,
   which sends at once with no review ([background.js][bb-send]). It is not in the
   matrix.
-- **This project:** v0.6.0 is the published release. The column below also
-  describes work merged for the next release but **not yet released**: read-only
-  contacts and filters, task reads, CalDAV event edits and deletions, and
-  refresh-on-search with a freshness report ([changelog](../CHANGELOG.md#unreleased)).
-  Each such cell says "unreleased" and links to the file in this repository
-  rather than to a public commit. An optional add-on bridge is being developed
-  separately; it is **optional, experimental and unreleased**, and is not
-  counted in any cell.
+- **This project:** v0.7.0 is the published release. It added read-only
+  contacts and filters, task reads, CalDAV event edits and deletions,
+  refresh-on-search with a freshness report, exact-first search and an
+  optional add-on bridge ([changelog](../CHANGELOG.md)). Cells that name those
+  features link to the file in this repository. The add-on bridge is
+  **optional and experimental** (Linux, Thunderbird 140) and is not counted in
+  any cell.
 
 ## Capability matrix
 
@@ -89,29 +88,29 @@ and documentation. A capability in the source is not proof that it works; see
 
 | Capability | This project | TKasperczyk | vitalio-sh | U-C4N | localai-org |
 | --- | --- | --- | --- | --- | --- |
-| Needs a Thunderbird add-on | No. An optional add-on bridge is experimental and unreleased. Changing contacts, filters, tasks and settings uses the optional U-C4N companion, which needs U-C4N's add-on ([native integration](native-integration.md)) | Yes; Experiment API, Thunderbird 128 to 200.* ([manifest][tk-manifest]) | Yes; Thunderbird 128+ ([manifest][vc-manifest]) | Yes; unsigned, Thunderbird 128+ ([manifest][uc-manifest]) | No ([README][la-noaddon]) |
+| Needs a Thunderbird add-on | No. An optional add-on bridge is experimental. Changing contacts, filters, tasks and settings uses the optional U-C4N companion, which needs U-C4N's add-on ([native integration](native-integration.md)) | Yes; Experiment API, Thunderbird 128 to 200.* ([manifest][tk-manifest]) | Yes; Thunderbird 128+ ([manifest][vc-manifest]) | Yes; unsigned, Thunderbird 128+ ([manifest][uc-manifest]) | No ([README][la-noaddon]) |
 | Works with Thunderbird closed | Yes for local search and reads; live actions need network and credentials ([README][ours-readme]) | No; the bridge needs the running add-on ([bridge][tk-closed]) | No ([setup][vc-closed]) | No; calls fail with NOT_CONNECTED ([daemon][uc-closed]) | Yes; reads of IMAP-account messages go to the IMAP server ([README][la-noaddon], [handlers][la-get]) |
 | Separate credentials for live access | Yes: keyring passwords per account, or OAuth tokens from your own registered app; on Linux, saved passwords (not OAuth tokens) can be copied into the keyring once with `tbmail password-import`; never read at run time ([oauth][ours-oauth]) | No; uses Thunderbird's accounts ([README][tk-accounts]) | No; "all IMAP/SMTP stays in Thunderbird" ([README][vc-creds]) | No ([README][uc-creds]) | No for passwords: decrypts Thunderbird's saved logins; Gmail is the only OAuth provider; a master password blocks this ([README][la-creds], [limits][la-limits]) |
 | Keyword search | SQLite FTS5 over its own index of downloaded mbox/Maildir mail; IMAP SEARCH in one folder per call ([search][ours-search], [live][ours-live]) | Scan of Thunderbird's message headers and preview, 20 s budget; optional body search via Gloda ([api.js][tk-search]) | `messages.query`; full text via Thunderbird's Gloda index ([background.js][vc-search]) | `messages.query` and Gloda, 200 per page ([mail.py][uc-search]) | SQL `LIKE` over Thunderbird's Gloda database (body, subject, people), newest first ([gloda.go][la-search]) |
 | Semantic search | Yes; local multilingual embeddings, built by a separate command ([search][ours-search]) | No (none in source) | No (none in source) | No (none in source) | No (none in source) |
 | Search inside attachment text (PDF/Office) | Yes: PDF, DOCX, XLSX, PPTX, text, HTML, XML, with size limits ([attachments][ours-attach]) | No; filename and content type only ([api.js][tk-attach]) | No; attachments listed or downloaded only ([background.js][vc-attach]) | No; "not PDF contents" ([attachments.py][uc-attach]) | No; PDF is "not converted to text" ([tools.md][la-attach]) |
 | OCR | Opt-in, local Tesseract/Poppler ([ocr][ours-ocr]) | No | No | No | No |
-| Search freshness model | Own index. 0.6.0: current to the last reindex. Unreleased: each search first indexes changed folders within 3 s and returns a `freshness` block; opt-in live INBOX top-up ([freshness](../thunderbird_mcp/freshness.py)) | Thunderbird's live store; scoped IMAP searches wait up to 5 s for folder sync ([README][tk-fresh]) | Thunderbird's live store and Gloda; cannot trigger a sync ([background.js][vc-sync]) | Thunderbird's live store; full text is Gloda-indexed mail only ([mail.py][uc-fresh]) | Thunderbird's Gloda database as Thunderbird last indexed it; a locked database is copied and reused for 60 s ([README][la-lock]) |
+| Search freshness model | Own index. Each search first indexes changed folders within 3 s and returns a `freshness` block; opt-in live INBOX top-up ([freshness](../thunderbird_mcp/freshness.py)) | Thunderbird's live store; scoped IMAP searches wait up to 5 s for folder sync ([README][tk-fresh]) | Thunderbird's live store and Gloda; cannot trigger a sync ([background.js][vc-sync]) | Thunderbird's live store; full text is Gloda-indexed mail only ([mail.py][uc-fresh]) | Thunderbird's Gloda database as Thunderbird last indexed it; a locked database is copied and reused for 60 s ([README][la-lock]) |
 | Read without marking read | Yes; local reads don't touch mail, live reads use read-only SELECT and `BODY.PEEK` ([live][ours-live]) | Read path sets no flag; whether an online IMAP fetch sets `\Seen` is not established ([api.js][tk-read]) | Read path sets no flag; Thunderbird's own behaviour not established ([background.js][vc-read]) | Read path sets no flag ([messages.js][uc-read]) | Yes; IMAP fetch uses `Peek` ([imap.go][la-peek]) |
 | Drafts and review before send | Local revisioned drafts with exact previews; `save_draft_to_thunderbird` puts one in Thunderbird's Drafts folder for you to send. No compose window ([README][ours-readme]) | Compose window by default; `saveDraft`, `updateDraft`; direct send refused unless you turn off "Block skipReview" ([README][tk-compose]) | Saves a draft by default; `open` mode opens a compose window ([tools.js][vc-compose]) | Saves a draft by default; compose window tool; the model may send with `mode="send"` and consent ([compose.py][uc-compose]) | `save_draft` by IMAP APPEND, only when sending is enabled; no compose window ([handlers][la-draft]) |
 | Send safety and duplicate-send protection | Sending needs the `full` profile (default `draft-only`); atomic draft claims, recorded uncertain outcomes, optional idempotency key ([outgoing][ours-outgoing]) | Review window by default; no idempotency key found; reports unknown outcome after a lost connection ([README][tk-safety], [bridge][tk-unknown]) | Direct send off by default, enabled only in add-on options; no duplicate guard found ([settings.js][vc-send]) | `confirm=true` or elicitation, read-only guard, request keys with 7-day duplicate detection ([safety.py][uc-safety], [operations.py][uc-dedup]) | Sending off by default (`THUNDERBIRD_ALLOW_SEND`); when on, sends at once; no confirmation or idempotency found ([README][la-safety], [handlers][la-send]) |
 | Flags, move, archive, delete | Yes in `full`: flags, keywords, Gmail labels, copy/move/archive/trash/restore/delete with previews and undo ([mailbox][ours-mailbox]) | Yes: read, flag, tags, move, copy, trash, delete; no archive action ([README][tk-mail]) | Yes: mark, archive, move, delete ([tools.js][vc-mark]) | Yes: mark, move, copy, archive, delete, batch with undo ([mail.py][uc-mail]) | IMAP accounts only: flags, tags, move, delete; no archive ([tools.md][la-tools]) |
 | Folders | List; create, rename, delete in `organize` ([mailbox][ours-mailbox]) | Create, rename, delete, move, repair ([api.js][tk-folders]) | MCP: list only; CLI/HTTP: create, rename, delete ([background.js][vc-folders]) | Create, rename, move, copy, delete ([folders.py][uc-folders]) | List only ([tools.md][la-tools]) |
-| Contacts | Read: unreleased, opt-in `contacts` toolset ([contacts](../thunderbird_mcp/contacts.py)). Write: only via the U-C4N companion | Read and write; writes off by default ([README][tk-contacts]) | Read; CLI/HTTP only, not MCP ([background.js][vc-contacts]) | Read and write; toolset off by default ([contacts.py][uc-contacts]) | Read only ([README][la-limits]) |
-| Calendar | Read and CalDAV event create (0.6.0); edit and delete of non-recurring events unreleased; recurring edits refused ([calendars][ours-cal], [caldav](../thunderbird_mcp/caldav.py)) | Read, create, update, delete; review dialog by default ([README][tk-cal]) | No | Read and write; `event_list` crashes (issue #19) ([calendar.py][uc-cal]) | Read only ([README][la-limits]) |
-| Tasks | Read: unreleased ([calendars](../thunderbird_mcp/calendars.py)). Write: only via the U-C4N companion | List, create, update; no delete ([api.js][tk-tasks]) | No | List, create, update ([calendar.py][uc-tasks]) | No (none found in [calendar.go][la-cal]) |
-| Message filters | Read: unreleased ([filters](../thunderbird_mcp/filters.py)). Write: only via the U-C4N companion | List, create, update, delete, reorder, apply ([api.js][tk-filters]) | No | List, create, update, enable, reorder, delete, run; off by default ([filters.py][uc-filters]) | No (none in source) |
-| Tool count and default surface | 62 tools in 0.6.0; 69 with unreleased work. Agents see 21 by default (`core` toolset, `draft-only`) ([policy][ours-policy]) | 53 (54 with opt-in `saveMessage`), all enabled by default ([api.js][tk-tools], [README][tk-count]) | 12 MCP tools, all always listed; 44 CLI commands ([server.js][vc-tools]) | 126; 64 in the default toolsets by our count ([config.py][uc-toolsets], [README][uc-count]) | 3 tools with 17 actions; write actions appear only when allowed ([README][la-actions]) |
+| Contacts | Read: opt-in `contacts` toolset ([contacts](../thunderbird_mcp/contacts.py)). Write: only via the U-C4N companion | Read and write; writes off by default ([README][tk-contacts]) | Read; CLI/HTTP only, not MCP ([background.js][vc-contacts]) | Read and write; toolset off by default ([contacts.py][uc-contacts]) | Read only ([README][la-limits]) |
+| Calendar | Read, CalDAV event create, and edit and delete of non-recurring events; recurring edits refused ([calendars][ours-cal], [caldav](../thunderbird_mcp/caldav.py)) | Read, create, update, delete; review dialog by default ([README][tk-cal]) | No | Read and write; `event_list` crashes (issue #19) ([calendar.py][uc-cal]) | Read only ([README][la-limits]) |
+| Tasks | Read ([calendars](../thunderbird_mcp/calendars.py)). Write: only via the U-C4N companion | List, create, update; no delete ([api.js][tk-tasks]) | No | List, create, update ([calendar.py][uc-tasks]) | No (none found in [calendar.go][la-cal]) |
+| Message filters | Read ([filters](../thunderbird_mcp/filters.py)). Write: only via the U-C4N companion | List, create, update, delete, reorder, apply ([api.js][tk-filters]) | No | List, create, update, enable, reorder, delete, run; off by default ([filters.py][uc-filters]) | No (none in source) |
+| Tool count and default surface | 73 tools. Agents see 21 by default (`core` toolset, `draft-only`) ([policy][ours-policy]) | 53 (54 with opt-in `saveMessage`), all enabled by default ([api.js][tk-tools], [README][tk-count]) | 12 MCP tools, all always listed; 44 CLI commands ([server.js][vc-tools]) | 126; 64 in the default toolsets by our count ([config.py][uc-toolsets], [README][uc-count]) | 3 tools with 17 actions; write actions appear only when allowed ([README][la-actions]) |
 | Enforced permission profiles and account restrictions | `read-only`, `draft-only`, `full` enforced at dispatch and effect boundaries; account and file-root restrictions; tool allowlist ([policy][ours-policy]) | Per-account allowlist and per-tool disabling in add-on settings, which the MCP client cannot change; no single read-only mode ([README][tk-access]) | Per-account allowlist and send block in the add-on; no read-only mode ([settings.js][vc-access]) | `--read-only` leaves write tools unregistered; preference allow/deny lists; no per-account restriction ([server.py][uc-readonly]) | `THUNDERBIRD_READ_ONLY`, `THUNDERBIRD_ALLOW_SEND`, tool allowlist; no account restriction documented ([README][la-config]) |
 | Transport | stdio; optional authenticated Streamable HTTP ([remote][ours-remote]) | stdio bridge to the add-on's localhost HTTP server with a per-session bearer token ([README][tk-transport]) | stdio to a localhost bridge (HTTP 7700, WebSocket 7701); bridge token optional and off by default ([bridge.js][vc-bridge]) | stdio, or Streamable HTTP on localhost with no auth; token-checked WebSocket to the add-on ([cli.py][uc-transport]) | stdio, or Streamable HTTP with a required bearer token ([README][la-config]) |
 | Platforms | Linux (primary); macOS and Windows installation checks in CI; Python 3.10+ ([checks][ours-ci]) | Windows, macOS, Linux incl. Snap/Flatpak; Node 18+ ([README][tk-platforms]) | Node 20+, Thunderbird 128+; OS support not established ([README][vc-platforms]) | Windows, macOS, Linux; Python 3.11+ ([README][uc-platforms]) | Binaries for Linux, macOS, Windows (amd64/arm64); Docker ([goreleaser][la-platforms]) |
 | Licence | MIT | MIT (bundled `httpd.sys.mjs` MPL-2.0) ([LICENSE][tk-license]) | MIT ([LICENSE][vc-license]) | MIT ([LICENSE][uc-license]) | MIT ([LICENSE][la-license]) |
-| Test evidence the project reports | 517 unit and protocol tests on synthetic mail and mocked servers (run 16 Dec 2026 on the unreleased branch, 2 skips); CI on Linux, macOS, Windows install ([implementation record](implementation-status.md)) | 74 test files with Thunderbird services stubbed; CI installs real Thunderbird but only checks the add-on loads ([CONTRIBUTING][tk-tests], [compat workflow][tk-compat]) | "235 tests" (README) vs "80-test suite" (same README); mock bridge and extension ([README][vc-tests], [CONTRIBUTING][vc-tests2]) | 473 Python + 220 add-on tests against fakes; 100 live checks on Thunderbird 162 for Windows ([WORKFLOWS-1.5][uc-live]) | 31 Go test files; CI runs `go test -race`; real NSS credential fixture ([ci.yml][la-ci], [README][la-tests]) |
+| Test evidence the project reports | 735 unit and protocol tests on synthetic mail and mocked servers (run 18 Dec 2026, 7 skips); CI on Linux, macOS, Windows install ([implementation record](implementation-status.md)) | 74 test files with Thunderbird services stubbed; CI installs real Thunderbird but only checks the add-on loads ([CONTRIBUTING][tk-tests], [compat workflow][tk-compat]) | "235 tests" (README) vs "80-test suite" (same README); mock bridge and extension ([README][vc-tests], [CONTRIBUTING][vc-tests2]) | 473 Python + 220 add-on tests against fakes; 100 live checks on Thunderbird 162 for Windows ([WORKFLOWS-1.5][uc-live]) | 31 Go test files; CI runs `go test -race`; real NSS credential fixture ([ci.yml][la-ci], [README][la-tests]) |
 
 ## Verification status
 
@@ -214,12 +213,12 @@ with 514 stars on 16 December 2026, against 80 for vitalio-sh/thunderbird-cli,
 
 **Which Thunderbird MCP can manage message filters?**
 TKasperczyk and U-C4N can create, edit and delete filters. This project only
-reads them (unreleased); it changes them only through the optional U-C4N
+reads them; it changes them only through the optional U-C4N
 companion.
 
 **Which Thunderbird MCP can add contacts or calendar events?**
 TKasperczyk and U-C4N write contacts, events and tasks through Thunderbird.
-This project creates CalDAV events directly on the server (and, unreleased,
+This project creates CalDAV events directly on the server (and
 edits and deletes non-recurring ones) but does not write contacts or tasks
 itself. vitalio-sh and localai-org do not write either.
 
@@ -251,9 +250,9 @@ project needs an OAuth application you register, or imported tokens.
   are our counts of registrations in the source, not the README figures.
   Stars, forks, contributors, releases and issue counts were read from the API
   the same day.
-- **This project** is described at the state of its `integration/wave1` branch on
-  16 December 2026: v0.6.0 plus the unreleased work named above. Its test count
-  comes from running its suite that day.
+- **This project** is described at its v0.7.0 release of 18 December 2026. Its
+  test count comes from running its suite that day. The other projects were
+  read on 16 December 2026 and not re-read for this update.
 - **Not done here.** For this page we ran no competitor code and installed no
   competitor add-on, and nothing on it ranks search quality, speed or
   reliability. A separate [search benchmark](benchmark.md) did run the
@@ -313,7 +312,7 @@ Gmail IMAP/SMTP OAuth requires the full `https://mail.google.com/` scope;
 narrower Gmail API scopes need an API transport, which is why R16 added native
 adapters ([Google XOAUTH2 scopes](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol#oauth_20_scopes)).
 
-<!-- This project: v0.6.0 at 16af9750487967fa962f2dee4eed4a83473ba60f -->
+<!-- This project: v0.7.0 (tag) -->
 [ours-readme]: https://github.com/simonjamescarroll/thunderbirdmcp/blob/16af9750487967fa962f2dee4eed4a83473ba60f/README.md
 [ours-oauth]: https://github.com/simonjamescarroll/thunderbirdmcp/blob/16af9750487967fa962f2dee4eed4a83473ba60f/thunderbird_mcp/oauth.py
 [ours-search]: https://github.com/simonjamescarroll/thunderbirdmcp/blob/16af9750487967fa962f2dee4eed4a83473ba60f/thunderbird_mcp/search.py
