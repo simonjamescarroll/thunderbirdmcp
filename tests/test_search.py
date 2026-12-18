@@ -140,7 +140,7 @@ class SearchTests(MailFixture):
                 return iter([np.array([1, 0], dtype=np.float32)])
         with patch.object(search._cache, "get", return_value=([key], np.array([[1, 0]], dtype=np.float32))), \
              patch.object(search, "_embedder", return_value=FakeModel()):
-            result = search.search("meaning", use=("vec",), db_path=self.db)
+            result = search.search("distinct meaning", use=("vec",), db_path=self.db)
         self.assertEqual(len(result), 1)
         self.assertIn("sha256", result[0]["reference"])
 
@@ -473,12 +473,13 @@ class MatchTests(MailFixture):
 
     def test_semantic_neighbours_need_to_be_close(self):
         # Three embedded messages are too few to say what stands out, so only the absolute floor applies.
+        # "weekly" is in other messages: the query shares a word with the mailbox.
         self.vectors(glacier=.9, phrase=.3, zeppelin0=.2)
-        found = self.find("icy mountain walk", use=("fts", "vec"))
+        found = self.find("icy mountain walk weekly", use=("fts", "vec"))
         self.assertEqual(self.names(found), ["glacier"])
         self.assertEqual(found[0]["match_type"], "meaning")
         self.assertEqual((found.diagnostics["tier"], found.diagnostics["semantic"]), ("related", "used"))
-        self.assertEqual(self.find("icy mountain walk", use=("fts", "vec"), match="all"), [])
+        self.assertEqual(self.find("icy mountain walk weekly", use=("fts", "vec"), match="all"), [])
 
     def test_a_shared_word_ranks_a_semantic_neighbour_first(self):
         # "licence" alone is too little of the query to make the message related by
@@ -593,7 +594,7 @@ class StandoutTests(MailFixture):
         matrix = np.array([unit(value) for value in cosines.values()], dtype=np.float32)
         with patch.object(search._cache, "get", return_value=([keys[name] for name in cosines], matrix)), \
              patch.object(search, "_embedder", return_value=FakeModel()):
-            return search.search("icy mountain walk", use=("fts", "vec"), db_path=self.db, **kwargs)
+            return search.search("icy mountain walk routine", use=("fts", "vec"), db_path=self.db, **kwargs)
 
     def test_neighbour_far_above_the_rest_is_related(self):
         found = self.find(filler=0, other=0)
@@ -619,7 +620,7 @@ class StandoutTests(MailFixture):
             matrix = np.array([unit(.85), *map(unit, deleted)], dtype=np.float32)
             with patch.object(search._cache, "get", return_value=(keys, matrix)), \
                  patch.object(search, "_embedder", return_value=FakeModel()):
-                return search.search("icy mountain walk", use=("fts", "vec"), db_path=self.db)
+                return search.search("icy mountain walk routine", use=("fts", "vec"), db_path=self.db)
         # Embeddings outlive their messages until the next embedding run. 110 of
         # them just below the one message that exists would raise the bar above it.
         found = find([.80 + i / 2750 for i in range(110)])
@@ -628,3 +629,64 @@ class StandoutTests(MailFixture):
         found = find([.99 - i / 10000 for i in range(450)])
         self.assertEqual([row["message_id"] for row in found], ["<target@example.test>"])
         self.assertFalse(found.diagnostics["candidate_coverage_limited"])
+
+
+class MeaningOnlyTests(MailFixture):
+    """Results by meaning alone need a query the mail shares a word with, and are few at any mailbox size."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder("INBOX", [*[mail(f"near{i}", subject=f"Fjord {i}", body="Kayak trip along the coast.")
+                                for i in range(8)],
+                              *[mail(f"filler{i}", subject=f"Note {i}", body="Routine note.") for i in range(110)]])
+        self.refresh()
+
+    def find(self, query, **kwargs):
+        """Eight messages far above the rest by meaning, nearest first; the rest spread low."""
+        cosines = {**{f"near{i}": .9 - i / 100 for i in range(8)}, **{f"filler{i}": i / 550 for i in range(110)}}
+        keys = {row["message_id"][1:].split("@")[0]: row["stable_key"] for row in self.rows()}
+        matrix = np.array([unit(cosines[name]) for name in cosines if name in keys], dtype=np.float32)
+        with patch.object(search._cache, "get", return_value=([keys[name] for name in cosines if name in keys], matrix)), \
+             patch.object(search, "_embedder", return_value=FakeModel()):
+            return search.search(query, use=("fts", "vec"), db_path=self.db, deduplicate_threads=False, **kwargs)
+
+    def names(self, results):
+        return [row["message_id"][1:].split("@")[0] for row in results]
+
+    def test_a_query_no_searched_message_shares_a_word_with_finds_nothing_by_meaning(self):
+        for query in ("zxqv blorptak", "the and of", "qqq 9481"):
+            for match in ("auto", "any"):
+                with self.subTest(query=query, match=match):
+                    found = self.find(query, match=match)
+                    self.assertEqual(found, [])
+                    self.assertEqual((found.diagnostics["tier"], found.diagnostics["related_withheld"]), ("none", 0))
+                    self.assertFalse(found.diagnostics["candidate_coverage_limited"])
+                    self.assertIn("No search word occurs in the searched mail", " ".join(found.diagnostics["warnings"]))
+        # Inside an account it is that account's mail that has to share the word.
+        self.account = self.profile / "ImapMail" / "other.test"
+        self.folder("INBOX", [mail("elsewhere", subject="Elsewhere", body="Blorptak inventory.")])
+        self.refresh()
+        self.assertEqual(len(self.find("zxqv blorptak")), 5)
+        self.assertEqual(self.find("zxqv blorptak", account_prefix="example.test"), [])
+
+    def test_only_the_nearest_few_are_returned_by_meaning(self):
+        for match in ("auto", "any"):
+            with self.subTest(match=match):
+                found = self.find("zxqv routine", match=match)
+                self.assertEqual(self.names(found), [f"near{i}" for i in range(search.MEANING_RESULTS)])
+                self.assertEqual({row["match_type"] for row in found}, {"meaning"})
+                self.assertEqual((found.diagnostics["ranked_candidates"], found.diagnostics["related_withheld"]),
+                                 (search.MEANING_RESULTS, 0))
+                self.assertEqual(found.diagnostics["warnings"], [])
+        # Behind exact matches, the withheld count is of what match="any" would add.
+        self.folder("Other", [mail("exact", subject="Exact", body="zxqv routine")])
+        self.refresh()
+        auto = self.find("zxqv routine")
+        self.assertEqual((self.names(auto), auto.diagnostics["related_withheld"]), (["exact"], search.MEANING_RESULTS))
+        both = self.find("zxqv routine", match="any")
+        self.assertEqual(len(both), 1 + search.MEANING_RESULTS)
+
+    def test_results_related_by_keywords_are_not_capped(self):
+        found = self.find("kayak trip coast zxqv")
+        self.assertEqual(sorted(self.names(found)), sorted(f"near{i}" for i in range(8)))
+        self.assertEqual({row["match_type"] for row in found}, {"some_terms"})

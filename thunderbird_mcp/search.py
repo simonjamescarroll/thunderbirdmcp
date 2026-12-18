@@ -2,7 +2,9 @@
 
 Results come in two tiers. Exact: every quoted phrase, subject: term and other
 query term matches. Related: enough of the terms match, or the message is close
-in meaning. Nothing is added to fill the page.
+in meaning; at most MEANING_RESULTS messages are related by meaning alone, and
+only to a query that the searched mail shares a word with. Nothing is added to
+fill the page.
 
 Embeddings are keyed by Message-ID (or a content hash) rather than row id,
 because reindexing a folder deletes and re-inserts its rows with new ids, and
@@ -61,6 +63,11 @@ SEMANTIC_FLOOR = 0.5  # cosine similarity between the query and the message
 # close to everything. Counted in standard deviations above the mean cosine.
 SEMANTIC_STANDOUT = 3.2
 STANDOUT_POPULATION = 100  # fewer scores than this say little about what is ordinary
+# Results found by meaning alone are the query's nearest neighbours, with no
+# keyword to support them. The best of N cosines stands further above the mean
+# as N grows, even for nonsense, so on a large mailbox ever more of them pass
+# both thresholds. Only the closest few are returned, whatever the mailbox size.
+MEANING_RESULTS = 5
 
 RERANK_MODEL = "jinaai/jina-reranker-v2-base-multilingual"
 RERANK_TOP = 20
@@ -332,9 +339,10 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
             "This index was built before read/starred state was recorded; run reindex once to add it.")}
     info = {"searched_messages": 0, "unknown_messages": 0, "excluded_messages": 0}
     stores = set()
+    unvisited = unlisted = 0
     for row in conn.execute(
-            "SELECT g.folder, s.keeps_state AS kept, g.messages, g.unknown FROM (SELECT e.folder AS folder, "
-            "COUNT(*) AS messages, SUM(e.unread IS NULL OR e.starred IS NULL) AS unknown "
+            "SELECT g.folder, s.keeps_state AS kept, s.folder IS NULL AS unlisted, g.messages, g.unknown FROM "
+            "(SELECT e.folder AS folder, COUNT(*) AS messages, SUM(e.unread IS NULL OR e.starred IS NULL) AS unknown "
             f"FROM emails e WHERE 1=1{filt} GROUP BY e.folder) g LEFT JOIN folders s ON s.folder=g.folder", params):
         if row["kept"] == 0:
             info["excluded_messages"] += row["messages"]
@@ -344,6 +352,10 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
             unknown_here = row["unknown"] if row["kept"] else row["messages"]
             info["unknown_messages"] += unknown_here
             info["searched_messages"] += row["messages"] - unknown_here
+            if row["unlisted"]:
+                unlisted += unknown_here
+            elif row["kept"] is None:
+                unvisited += unknown_here
     if stores:
         info["excluded_accounts"] = sorted(_account_for(store) for store in stores)
         # Short: the server repeats it as the response's top-level notice.
@@ -352,8 +364,12 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
             "IMAP accounts on the server, not in local mail files; use "
             f"search_live_email({', '.join(f'{name}={value}' for name, value in state.items())}) for them.")
     if info["unknown_messages"]:
-        info["note"] = (f"{info['unknown_messages']} message(s) whose state could not be read from the mail files "
-                        "were left out; reindex reads it where a folder has not been visited yet.")
+        # Only some of these can get their state: say which, not "reindex fixes it".
+        info["note"] = " ".join([
+            f"{info['unknown_messages']} message(s) whose state could not be read from the mail files were left out.",
+            *([f"Reindex reads it for {unvisited} in folders it has not visited yet."] if unvisited else []),
+            *([f"{unlisted} are in folders the index has no record of, removed from disk or not refreshed "
+               "since an upgrade; a reindex without a folder removes or reads them."] if unlisted else [])])
     if (stores or info["unknown_messages"]) and not info["searched_messages"]:
         info["unavailable"] = True
     # Both columns come from one header, so known state means both are set:
@@ -749,6 +765,18 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                     ['"' + w + '"' + ("*" if len(w) >= 4 else ""), *params]).fetchone()]
         else:
             diagnostics["unmatchable_keyword_terms"] = [w for w in groups if not holders[w]]
+        # Every text has nearest neighbours, gibberish included: a message may be
+        # related by meaning alone only to a query that some of the searched mail
+        # shares a word with. A phrase or subject: requirement is already met by
+        # every candidate.
+        grounded = bool(required) or any(holders.values())
+        if meaning and not grounded and "vec" in use and match != "all":
+            diagnostics["warnings"].append(
+                "No search word occurs in the searched mail (common words such as \"the\" are not counted), "
+                "so nothing is returned by meaning alone.")
+
+        def cosine(k) -> float:
+            return max(similarity.get(rows[k]["stable_key"], -1.0), similarity.get(rows[k]["message_id"], -1.0))
 
         def match_type(k) -> str | None:
             """How a candidate matches, or None when it is not relevant enough to show."""
@@ -760,11 +788,26 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                 return None
             if groups and share.get(r["id"], 0.0) >= enough:
                 return "some_terms"
-            if max(similarity.get(r["stable_key"], -1.0), similarity.get(r["message_id"], -1.0)) >= close:
+            if grounded and cosine(k) >= close:
                 return "meaning"
             return None
 
         kinds = {k: match_type(k) for k in ranks}
+        # The cap counts results, so it counts conversations when threads are
+        # deduplicated, and a conversation a keyword result already stands for
+        # takes no place.
+        def place(k):
+            return _conversation(rows[k], k) if deduplicate_threads else k
+        taken = {place(k) for k in ranks if kinds[k] in ("all_terms", "some_terms")}
+        by_meaning = set()
+        for k in sorted((k for k in ranks if kinds[k] == "meaning"), key=cosine, reverse=True):
+            if place(k) in taken or place(k) not in by_meaning and len(by_meaning) >= MEANING_RESULTS:
+                kinds[k] = None
+            else:
+                by_meaning.add(place(k))
+        # Vectors past the candidate cut are farther than every listed one, so
+        # they matter only while the cap has places left.
+        vectors_cut = vectors_cut and grounded and len(by_meaning) < MEANING_RESULTS
         now = time.time()
         def score(k):
             age_days = max(0.0, (now - (rows[k]["date_ts"] or 0)) / 86400)

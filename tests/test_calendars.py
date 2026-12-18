@@ -408,6 +408,16 @@ class CalendarTests(unittest.TestCase):
                                                                      "get_invitation")}, {"read"})
         self.assertEqual(policy.TOOL_CAPABILITIES["draft_invitation_reply"], "draft")
 
+    def test_uncached_calendar_says_whether_it_is_a_local_file_or_a_network_one(self):
+        def reason(uri):
+            write_prefs(self.profile, {**calendar_prefs(), "calendar.registry.cal-nokey.uri": uri})
+            found = {item["id"]: item for item in server.list_calendars()["calendars"]}["cal-nokey"]
+            self.assertFalse(found["available"])
+            return found["reason"]
+        self.assertIn("from its .ics file", reason("file:///home/user/holidays.ics"))
+        self.assertNotIn("network", reason("file:///home/user/holidays.ics"))
+        self.assertIn("network calendar", reason("https://calendar.example.test/holidays.ics"))
+
 
 UTC = dt.timezone.utc
 WINDOW = (dt.datetime(2026, 4, 9, tzinfo=UTC), dt.datetime(2026, 4, 14, tzinfo=UTC))

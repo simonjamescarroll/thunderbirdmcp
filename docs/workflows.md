@@ -99,7 +99,9 @@ A new local search first indexes mail added to the searched folders within
 `TB_SEARCH_REFRESH_SECONDS` and reports it in `freshness`; continuation pages do not.
 Local snapshots follow the [query syntax and `match` modes](../README.md#search-and-indexing)
 of `search_email`: a snapshot holds the messages that match every word, or the
-related ones when there are none, and `match="any"` holds both.
+related ones when there are none, and `match="any"` holds both; results by
+meaning alone are capped at 5 there too. `account` may name a Local Folders or
+POP3 account for a local snapshot.
 `filters` accepts `unread` and `starred` for both sources. Locally they cover
 Local Folders and POP3 mail only: Thunderbird does not keep the read/starred
 state of IMAP accounts in its mail files, so those accounts are left out and
@@ -264,7 +266,8 @@ Thunderbird's last sync. Results report `store_modified`: when Thunderbird last
 wrote the whole store file, shared by every calendar in it. It is not a
 calendar's last successful sync; a calendar whose sync keeps failing can look
 fresh. A calendar whose offline cache is disabled has no local data and is
-reported as unavailable. Thunderbird may hold these stores open in WAL mode, so
+reported as unavailable; for one Thunderbird reads from a local `.ics` file
+(a `file:` URI) the reason says so. Thunderbird may hold these stores open in WAL mode, so
 each call copies the database and its WAL (at most 64 MiB together) into a
 private temporary directory, reads that copy and deletes it; nothing is written
 to the profile, including SQLite `-shm` files.

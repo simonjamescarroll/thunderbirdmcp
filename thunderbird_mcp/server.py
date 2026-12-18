@@ -130,12 +130,13 @@ def search_email(
     is:read, is:starred, is:unstarred. Extracted attachment text is searchable
     alongside message bodies.
     Results are messages with every query word; when there are none, related
-    ones (most of the words, or close in meaning). match="all" never falls
+    ones (most of the words, or close in meaning: at most 5 such, and only if
+    some query word occurs in the mail). match="all" never falls
     back; match="any" lists both, exact first. Nothing pads the list, so it
     may be short or empty. Each result's match_type is all_terms, some_terms
     or meaning; diagnostics.related_withheld counts the related results that
     match="any" would add at the same limit (absent for match="all").
-    account selects a local account folder.
+    account limits the search to one account's mail: IMAP, POP3 or Local Folders.
     Separate sender/recipient/folder filters are literal substring matches.
     since and until accept ISO dates; until includes that whole calendar day.
     unread/starred cover Local Folders and POP3 mail only: IMAP accounts are
@@ -163,7 +164,7 @@ def search_email(
         conn.close()
     if not searchable:
         _index.connect().close()
-    account_prefix = _outgoing.account_config(account)["account_prefix"] if account else None
+    account_prefix = _outgoing.local_account(account)["account_prefix"] if account else None
     fresh = _refresh_before_search(query, folder, account_prefix, semantic, unread, starred)
     results = _search.search(
         query, limit=limit, use=("fts", "vec") if semantic else ("fts",),
@@ -302,7 +303,7 @@ def list_folders(account: str | None = None) -> dict:
     try:
         where, params = "", []
         if account:
-            prefix = _outgoing.account_config(account)["account_prefix"]
+            prefix = _outgoing.local_account(account)["account_prefix"]
             prefix = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             where, params = "WHERE e.folder LIKE ? ESCAPE '\\' ", [prefix + "%"]
         rows = conn.execute(
@@ -428,6 +429,8 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
               "folders_deferred": getattr(stats, "folders_deferred", 0)}
     if getattr(stats, "state_refreshed", 0):
         result["folders_state_refreshed"] = stats.state_refreshed
+    if getattr(stats, "folders_removed", 0):
+        result.update(folders_removed=stats.folders_removed, messages_removed=stats.messages_removed)
     if last:
         result["last_background_build"] = last["outcome"]
     if embeddings:
@@ -704,7 +707,7 @@ def search_page(query: str = "", source: str = "local", limit: int = 20,
     from . import pagination
     fresh = None
     if source == "local" and cursor is None and _index.default_db_path().is_file():
-        prefix = _outgoing.account_config(account)["account_prefix"] if account else None
+        prefix = _outgoing.local_account(account)["account_prefix"] if account else None
         chosen = filters if isinstance(filters, dict) else {}
         fresh = _refresh_before_search(query, chosen.get("folder"), prefix, semantic,
                                        chosen.get("unread"), chosen.get("starred"))
@@ -1254,6 +1257,11 @@ def main(argv: list[str] | None = None) -> None:
     # empty database that would disguise a missing first-time index build.
     if _index.default_db_path().is_file():
         _index.connect().close()
+        # An index upgraded from a version without tail state gets it from one
+        # refresh without a deadline; until then, a search-time refresh cannot
+        # index new mail in a large mbox. That refresh is cheap when little changed.
+        if _policy.allowed("reindex", "index") and _index.tail_state_missing():
+            _start_background_build(full=False)
     mcp.run()
 
 

@@ -71,8 +71,8 @@ class PaginationExportTests(MailFixture):
         vectors = [key], np.array([unit(.9)], dtype=np.float32)
         with patch.object(search._cache, "get", return_value=vectors), \
                 patch.object(search, "_embedder", return_value=FakeModel()):
-            # Nothing has these words: the one result is there by meaning alone.
-            meaning = pagination.search_page("icy mountain walk", semantic=True)
+            # Only "notes" occurs, in other messages: the one result is there by meaning alone.
+            meaning = pagination.search_page("icy mountain walk notes", semantic=True)
             self.assertEqual([row["match_type"] for row in meaning["results"]], ["meaning"])
             self.assertEqual((meaning["known_matching_messages"], meaning["snapshot_results"],
                               meaning["omitted_before_snapshot"], meaning["coverage_complete"]), (1, 1, 0, True))

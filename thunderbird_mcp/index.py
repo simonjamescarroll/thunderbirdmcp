@@ -615,6 +615,9 @@ class IndexStats:
     state_unrefreshed: list[str] = field(default_factory=list)
     # Folders that needed nothing but their read/starred state re-read.
     state_refreshed: int = 0
+    # Folders no longer on disk, and their messages, dropped by a run without a deadline.
+    folders_removed: int = 0
+    messages_removed: int = 0
 
 
 class _DeadlineReached(Exception):
@@ -1248,11 +1251,15 @@ def reindex(
         try:
             # Drop rows for folders that no longer exist on disk. Not at search
             # time: an unmounted store would lose its rows and, later, its IDs.
+            # Rows can also outlive their folder record: an index upgraded from
+            # an older schema may hold messages of folders it no longer lists.
             live = {f.name for f in folders}
-            stale = [name for name in seen if name not in live] if deadline is None else []
+            stale = [] if deadline is not None else sorted(
+                {*seen, *(row[0] for row in conn.execute("SELECT DISTINCT folder FROM emails"))} - live)
             for name in stale:
-                conn.execute("DELETE FROM emails WHERE folder = ?", (name,))
+                stats.messages_removed += conn.execute("DELETE FROM emails WHERE folder = ?", (name,)).rowcount
                 conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
+            stats.folders_removed = len(stale)
             maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
             for row in conn.execute("SELECT folder FROM maildir_folders").fetchall() if deadline is None else ():
                 if row[0] not in maildir_names:
@@ -1286,6 +1293,27 @@ def reindex(
 
     stats.seconds = round(time.time() - started, 1)
     return stats
+
+
+def tail_state_missing(db_path: Path | None = None) -> bool:
+    """Whether an indexed mbox folder has no tail state, as after an upgrade.
+
+    Until a refresh without a deadline records it, a change to such a folder
+    needs a full parse, which a search-time refresh skips for a large file.
+    """
+    path = Path(db_path or default_db_path()).expanduser()
+    if not path.is_file():
+        return False
+    conn = connect(path, read_only=True)
+    try:
+        maildirs = ({row[0] for row in conn.execute("SELECT folder FROM maildir_folders")}
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='maildir_folders'").fetchone() else set())
+        return any(_tail_state(row) is None for row in conn.execute("SELECT * FROM folders WHERE count > 0")
+                   if row["folder"] not in maildirs)
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
 
 
 def build_incomplete(db_path: Path | None = None) -> bool:
