@@ -16,6 +16,23 @@
   were compared and that `tbmail reindex --embeddings` builds them. A keyword
   search (`--keyword`, `semantic=False`) or `match="all"` whose words occur
   nowhere says so as well. Results are unchanged.
+- Starting the MCP server after upgrading no longer empties the index when the
+  server sees another profile than the one that was indexed. 0.7.0 runs one
+  refresh at server start on an upgraded index; with `TB_PROFILE` set only in
+  the shell that built the index, and an empty profile found by the MCP
+  client's process, that refresh took every indexed folder for deleted and
+  removed all messages and embeddings without a word. `tbmail reindex` and
+  `thunderbird-mcp-setup --apply` did the same in that situation, as in 0.6.0.
+  A refresh now drops a folder that is not on disk only if the mail store that
+  held it is there: not when the profile in use has no mail folders and the
+  folder was indexed from elsewhere, and not when the folder was indexed from a
+  mail directory of the profile (ImapMail, Mail, or an account's own
+  directory in prefs.js) that is missing now, for example unmounted. The rows
+  stay, `reindex` reports `folders_kept`, `messages_kept` and a `notice` naming
+  `TB_PROFILE`, and a search reports a profile without mail folders in
+  `freshness.error` instead of "up to date". A folder deleted in Thunderbird,
+  an account removed with its mail, and a deliberate change to another profile
+  that has mail are handled as before.
 
 ## 0.7.0 — 2026-12-18
 

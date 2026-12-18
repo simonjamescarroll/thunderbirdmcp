@@ -174,8 +174,8 @@ def mail_stores(profile: Path, prefs: dict | None = None) -> list[tuple[Path, st
     return stores
 
 
-def _server_directory(profile: Path, prefs: dict, server: str) -> Path | None:
-    """The existing directory prefs.js records for an account's mail, resolved."""
+def _declared_directories(profile: Path, prefs: dict, server: str) -> list[Path]:
+    """Where prefs.js says an account's mail is, present or not; the profile-relative entry first."""
     candidates = []
     relative = prefs.get(f"mail.server.{server}.directory-rel")
     if isinstance(relative, str) and relative.startswith("[ProfD]"):
@@ -183,7 +183,34 @@ def _server_directory(profile: Path, prefs: dict, server: str) -> Path | None:
     absolute = prefs.get(f"mail.server.{server}.directory")
     if isinstance(absolute, str) and absolute and Path(absolute).expanduser().is_absolute():
         candidates.append(Path(absolute).expanduser())
-    for candidate in candidates:
+    return candidates
+
+
+def mail_directories(profile: Path) -> list[Path]:
+    """Every directory the profile keeps mail in, present or not: ImapMail, Mail and each account's own."""
+    prefs = _readable_prefs(profile)
+    servers = {parts[2] for parts in (key.split(".") for key in prefs)
+               if len(parts) == 4 and parts[:2] == ["mail", "server"] and parts[3] in ("directory", "directory-rel")}
+    directories = [profile / "ImapMail", profile / "Mail"]
+    for server in sorted(servers):
+        declared = _declared_directories(profile, prefs, server)
+        # After a profile is moved the absolute entry can still name the old place: where
+        # one entry is there, that is the account's directory, as _server_directory has it.
+        directories.extend(next(([candidate] for candidate in declared if is_directory(candidate)), declared))
+    return directories
+
+
+def is_directory(path: Path) -> bool:
+    """Whether a directory is there; one that cannot be looked at (no permission, a dead mount) is not."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _server_directory(profile: Path, prefs: dict, server: str) -> Path | None:
+    """The existing directory prefs.js records for an account's mail, resolved."""
+    for candidate in _declared_directories(profile, prefs, server):
         try:
             directory = candidate.resolve(strict=True)
         except (OSError, RuntimeError):

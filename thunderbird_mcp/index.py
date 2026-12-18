@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
-from .profile import Folder, discover_folders, find_profile
+from .profile import Folder, discover_folders, find_profile, is_directory, mail_directories
 
 # Cap stored body length so the index stays manageable on huge newsletters.
 MAX_BODY_CHARS = 50_000
@@ -618,6 +618,9 @@ class IndexStats:
     # Folders no longer on disk, and their messages, dropped by a run without a deadline.
     folders_removed: int = 0
     messages_removed: int = 0
+    # Folders not on disk whose rows stay because their mail store is not there to judge by.
+    folders_kept: int = 0
+    messages_kept: int = 0
 
 
 class _DeadlineReached(Exception):
@@ -1256,13 +1259,18 @@ def reindex(
             live = {f.name for f in folders}
             stale = [] if deadline is not None else sorted(
                 {*seen, *(row[0] for row in conn.execute("SELECT DISTINCT folder FROM emails"))} - live)
+            kept = _store_absent(profile, stale, seen, bool(folders))
             for name in stale:
+                if name in kept:
+                    stats.messages_kept += conn.execute("SELECT count(*) FROM emails WHERE folder = ?", (name,)).fetchone()[0]
+                    continue
                 stats.messages_removed += conn.execute("DELETE FROM emails WHERE folder = ?", (name,)).rowcount
                 conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
-            stats.folders_removed = len(stale)
+            stats.folders_kept = len(kept)
+            stats.folders_removed = len(stale) - len(kept)
             maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}
             for row in conn.execute("SELECT folder FROM maildir_folders").fetchall() if deadline is None else ():
-                if row[0] not in maildir_names:
+                if row[0] not in maildir_names and row[0] not in kept:
                     conn.execute("DELETE FROM maildir_entries WHERE folder=?", (row[0],))
                     conn.execute("DELETE FROM maildir_folders WHERE folder=?", (row[0],))
             conn.executemany("UPDATE folders SET dir_mtime=? WHERE folder=?", stamps)
@@ -1293,6 +1301,38 @@ def reindex(
 
     stats.seconds = round(time.time() - started, 1)
     return stats
+
+
+def _store_absent(profile: Path, missing: list[str], recorded: dict, profile_has_mail: bool) -> set[str]:
+    """The folders among ``missing`` whose mail store is not there to say that they are gone.
+
+    A folder's file can be missing because Thunderbird deleted the folder, or
+    because its mail is not where this run looks: the mail directory is
+    unmounted or moved away, or the profile is not the one that was indexed
+    (TB_PROFILE unset in this process, and another, empty profile found).
+    Dropping the rows then would empty a good index, embeddings included.
+    """
+    if not missing:
+        return set()
+
+    def resolved(path: Path) -> Path:
+        try:
+            return path.resolve()
+        except (OSError, RuntimeError):  # A symlink loop, or a path that cannot be read: compare it as written.
+            return path
+
+    homes = [resolved(directory) for directory in mail_directories(profile)]
+    absent = [directory for directory in homes if not is_directory(directory)]
+
+    def within(path: Path, directories: list[Path]) -> bool:
+        return any(directory in path.parents for directory in directories)
+
+    kept = set()
+    for name in missing:
+        path = resolved(Path(recorded[name]["path"])) if name in recorded and recorded[name]["path"] else None
+        if path is not None and within(path, absent) or not profile_has_mail and (path is None or not within(path, homes)):
+            kept.add(name)
+    return kept
 
 
 def tail_state_missing(db_path: Path | None = None) -> bool:

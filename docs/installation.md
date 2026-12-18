@@ -211,6 +211,7 @@ commands can use `--account`.
 | Symptom | Check |
 | --- | --- |
 | Profile not found | Set `TB_PROFILE` to the profile directory and run `tbmail accounts`. |
+| `reindex` reports `folders_kept`, or a search says the profile has no mail folders | The process is using another profile than the one that was indexed, or a mail directory is missing. Nothing was removed from the index. Set `TB_PROFILE` for that process too (for an AI client, in the `thunderbird` server's environment); `tbmail status` shows the profile in use. |
 | Local search has no recent messages | Let Thunderbird download the folders, then run `tbmail reindex`; use `--live` for current server mail. |
 | One mailbox must be searchable right away | Run `tbmail reindex --folder NAME` with a name from `tbmail folders`; only that folder is parsed. |
 | Maildir profile | Reindex to discover `cur` and `new` files. Temporary files are excluded. |

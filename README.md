@@ -510,7 +510,15 @@ disappeared are handled by the next full refresh (`tbmail reindex` or the
 timer), which keeps the IDs of mail indexed at search time. That refresh also
 drops messages of folders that are neither on disk nor recorded as indexed
 (an index upgraded from an earlier version can hold such rows), and its result
-reports `folders_removed` and `messages_removed`. A search-time refresh never deletes another folder's
+reports `folders_removed` and `messages_removed`. A folder counts as gone only
+if the mail store that held it is there to say so: nothing is dropped for a
+folder indexed from a mail directory of the profile that is missing now
+(unmounted or moved), nor when the profile in use has no mail folders at all
+and the index was built from another one, as happens when `TB_PROFILE` was set
+in the shell that built the index but not for the MCP client. Those rows stay,
+and the result reports `folders_kept`, `messages_kept` and a `notice`; a search
+then reports the profile without mail folders in `freshness.error`. A
+search-time refresh never deletes another folder's
 messages. Nothing is refreshed, and the index schema is not upgraded, while a
 background build runs, when refresh is off, or when the policy does not permit
 `reindex`. If another process holds the index, the search uses the index as it
