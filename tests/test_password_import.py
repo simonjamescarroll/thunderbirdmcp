@@ -366,6 +366,51 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.assertCleanedUp()
 
+    def test_nss_already_initialised_in_the_process_is_refused(self):
+        other = self.root / "other"
+        other.mkdir()
+        make_profile(other)
+        make_profile(self.profile)
+        lib = load_nss()
+        context = lib.NSS_InitContext(f"sql:{other}".encode(), b"", b"", b"", None, password_import._NSS_INIT_READONLY
+                                      | password_import._NSS_INIT_NOMODDB | password_import._NSS_INIT_NOROOTINIT)
+        self.assertTrue(context)
+        try:
+            code, result = self.run_json()
+        finally:
+            self.assertEqual(lib.NSS_ShutdownContext(context), 0)
+        self.assertEqual(code, 1)
+        self.assertIn("NSS is already initialised in this process", result["error"])
+        self.assertEqual((self.writes, self.copies, self.configdirs), ([], [], []))
+
+    def test_uninitialised_key_database_is_reported_as_such(self):
+        lib = load_nss()
+        context = lib.NSS_InitContext(f"sql:{self.profile}".encode(), b"", b"", b"", None,
+                                      password_import._NSS_INIT_NOMODDB | password_import._NSS_INIT_NOROOTINIT)
+        self.assertEqual(lib.NSS_ShutdownContext(context), 0)
+        (self.profile / "logins.json").write_text('{"logins": []}')
+        code, result = self.run_json()
+        self.assertEqual(code, 1)
+        self.assertIn("key database has never been initialised", result["error"])
+        self.assertNotIn("primary password", result["error"])
+        self.assertCleanedUp()
+
+    def test_failed_nss_shutdown_is_reported_and_the_copy_still_removed(self):
+        make_profile(self.profile)
+        real_load = password_import.load_nss
+
+        def load():
+            lib = real_load()
+            shutdown = lib.NSS_ShutdownContext
+            lib.NSS_ShutdownContext = lambda context: shutdown(context) or -1
+            return lib
+        with patch.object(password_import, "load_nss", side_effect=load):
+            code, result = self.run_json("--account", "account1")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["counts"], {"imported": 2})
+        self.assertIn("NSS did not shut down cleanly", result["warning"])
+        self.assertCleanedUp()
+
     def test_logins_from_another_key_database_report_errors_without_secrets(self):
         other = self.root / "other"
         other.mkdir()

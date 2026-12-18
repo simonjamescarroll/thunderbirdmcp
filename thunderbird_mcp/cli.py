@@ -489,8 +489,9 @@ def render(result: dict, args: argparse.Namespace) -> str:
             lines.append(line + (f": {_safe(entry['reason'])}" if entry.get("reason") else ""))
         if not lines:
             lines.append("No accounts or CalDAV calendars selected.")
-        if result.get("note"):
-            lines.append(_safe(result["note"]))
+        for key in ("note", "warning"):
+            if result.get(key):
+                lines.append(_safe(result[key]))
         if result.get("dry_run"):
             lines.append("Dry run: nothing was stored.")
         return "\n".join(lines)

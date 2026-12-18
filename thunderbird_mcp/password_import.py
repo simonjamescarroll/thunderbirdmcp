@@ -71,11 +71,13 @@ def load_nss() -> ctypes.CDLL:
         raise RuntimeError(f"The NSS library (libnss3) was not found; {_PACKAGE_HINT}") from None
     pointer, item = ctypes.c_void_p, ctypes.POINTER(_SECItem)
     for name, restype, argtypes in (
+            ("NSS_IsInitialized", ctypes.c_int, []),
             ("NSS_InitContext", pointer, [ctypes.c_char_p] * 4 + [pointer, ctypes.c_uint]),
             ("NSS_ShutdownContext", ctypes.c_int, [pointer]),
             ("PK11_GetInternalKeySlot", pointer, []),
             ("PK11_FreeSlot", None, [pointer]),
             ("PK11_NeedLogin", ctypes.c_int, [pointer]),
+            ("PK11_NeedUserInit", ctypes.c_int, [pointer]),
             ("PK11_CheckUserPassword", ctypes.c_int, [pointer, ctypes.c_char_p]),
             ("PK11SDR_Decrypt", ctypes.c_int, [item, item, pointer]),
             ("SECITEM_ZfreeItem", None, [item, ctypes.c_int])):
@@ -94,6 +96,7 @@ class _SavedLogins:
     def __init__(self, profile: Path):
         self.profile, self.directory, self.context, self.lib = profile, None, None, None
         self.handlers, self.closing, self.pending = {}, False, None
+        self.shutdown_failed = False
 
     def _terminate(self, number, frame):
         # Unwind through __exit__ so the copy of the key database is deleted.
@@ -114,6 +117,10 @@ class _SavedLogins:
 
     def _open(self):
         self.lib = load_nss()
+        # The internal key slot is process-wide: with NSS already open, the slot checked and
+        # used would be another database's, not this copy's.
+        if self.lib.NSS_IsInitialized():
+            raise RuntimeError("NSS is already initialised in this process; run tbmail password-import on its own")
         base = next((path for path in bridge.runtime_bases() if bridge._private_base(path)), None)
         if base is None:
             # TMPDIR may be shared, persistent or on a network mount; the copy can decrypt every saved password.
@@ -136,6 +143,9 @@ class _SavedLogins:
         if not slot:
             raise RuntimeError("NSS could not open the copy of Thunderbird's key database")
         try:
+            if self.lib.PK11_NeedUserInit(slot):
+                raise RuntimeError("Thunderbird's key database has never been initialised, so it holds no saved "
+                                   "passwords; nothing imported")
             # An empty password succeeds only when no primary password is set; NSS
             # has no prompt callback here, so nothing is ever asked for.
             locked = self.lib.PK11_NeedLogin(slot) and self.lib.PK11_CheckUserPassword(slot, b"") != 0
@@ -169,7 +179,7 @@ class _SavedLogins:
     def __exit__(self, *exc):
         self.closing = True
         if self.context:
-            self.lib.NSS_ShutdownContext(self.context)
+            self.shutdown_failed = self.lib.NSS_ShutdownContext(self.context) != 0
             self.context = None
         if self.directory:
             shutil.rmtree(self.directory, ignore_errors=True)
@@ -296,7 +306,7 @@ def import_passwords(account: str | None = None, protocol: str | None = None, ca
     targets = _mail_targets(account, mail) if mail else []
     if protocol in (None, "caldav") and account is None:
         targets += _caldav_targets(calendar)
-    entries, pending, oauth = [], [], 0
+    entries, pending, oauth, warning = [], [], 0, None
     # The keyring is asked first, so an unlock prompt never waits while the copy exists.
     for target in targets:
         entry = {key: target[key] for key in ("account_id", "calendar_id", "protocol") if key in target}
@@ -321,10 +331,14 @@ def import_passwords(account: str | None = None, protocol: str | None = None, ca
                     _import_one(saved, target, entry, present, dry_run)
                 except (RuntimeError, ValueError, LookupError) as error:
                     entry.update(status="error", reason=str(error))
+        if saved.shutdown_failed:
+            warning = "NSS did not shut down cleanly; the temporary copy was deleted. Run another import in a new process."
     counts = {}
     for entry in entries:
         counts[entry["status"]] = counts.get(entry["status"], 0) + 1
     result = {"dry_run": dry_run, "entries": entries, "counts": counts, "oauth_logins_skipped": oauth}
+    if warning:
+        result["warning"] = warning
     if oauth:
         result["note"] = (f"{oauth} OAuth token login(s) in Thunderbird were not imported; "
                           "OAuth accounts enroll with tbmail auth-login.")
