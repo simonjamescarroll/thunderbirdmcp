@@ -210,7 +210,7 @@ commands can use `--account`.
 
 | Symptom | Check |
 | --- | --- |
-| Profile not found | Set `TB_PROFILE` to the profile directory and run `tbmail accounts`. |
+| Profile not found | The error lists the directories searched for `profiles.ini`. Set `TB_PROFILE` to the profile directory (Thunderbird: Help > Troubleshooting Information > Profile Folder) and run `tbmail accounts`. |
 | Local search has no recent messages | Let Thunderbird download the folders, then run `tbmail reindex`; use `--live` for current server mail. |
 | One mailbox must be searchable right away | Run `tbmail reindex --folder NAME` with a name from `tbmail folders`; only that folder is parsed. |
 | Maildir profile | Reindex to discover `cur` and `new` files. Temporary files are excluded. |
