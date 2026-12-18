@@ -309,6 +309,23 @@ class ProvenanceTests(unittest.TestCase):
             finally:
                 rows.close()
 
+    def test_messages_without_folder_records_are_not_an_empty_index(self):
+        # An index from an old version can hold messages of folders it no longer lists.
+        self.build()
+        self.forget_origin()
+        conn = sqlite3.connect(self.db)
+        conn.execute("DELETE FROM folders")
+        conn.commit()
+        conn.close()
+        for profile in (self.b, self.a):  # nothing ties the messages to either
+            with self.subTest(profile=profile.name):
+                message = self.refused(profile)
+                self.assertIn("tbmail reindex --full", message)
+                self.refused(profile, deadline=time.monotonic() + 30)
+        self.assertEqual((self.subjects(), self.origin()), (["Work inbox", "Work note"], None))
+        stats = self.build(self.b, full=True)
+        self.assertEqual((stats.messages_removed, self.subjects(), self.origin()), (2, ["Home inbox"], str(self.b)))
+
     def test_index_without_a_record_is_not_adopted_where_its_files_are_not_this_profiles(self):
         # Two profiles whose mail is all in account directories of their own, with the same folder names.
         profiles = {}

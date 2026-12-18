@@ -765,7 +765,10 @@ def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path,
         # Also while it holds nothing yet: a rebuild for that profile may be under way.
         return None if _same_place(recorded, profile) else profile_changed(Path(recorded), profile)
     if not rows:
-        return None  # Nothing indexed and nobody's: nothing to protect.
+        # Messages whose folders the index no longer lists are somebody's mail all the
+        # same, and nothing ties them to this profile. Only a truly empty index is nobody's.
+        orphaned = conn.execute("SELECT 1 FROM emails LIMIT 1").fetchone()
+        return profile_changed(None, profile) if orphaned else None
     found = {folder.name: _identity(folder.path) for folder in folders}
     stores = mail_stores(profile)
     corresponding = 0
