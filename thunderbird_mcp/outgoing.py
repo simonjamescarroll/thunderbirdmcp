@@ -134,15 +134,19 @@ def account_config(account: str | None = None, identity: str | None = None) -> d
     environment_prefix = _environment_prefix(account)
     use_global = account == _default_account(prefs)
     explicit_identity = identity is not None
+    # Settings whose value is not Thunderbird's own: an environment override or a borrowed default.
+    not_from_profile = set()
     def setting(name: str, fallback=None):
         # Selecting a Thunderbird identity also selects its SMTP server. Global
         # default-account overrides must not silently substitute another sender's
         # endpoint or authentication mode for that explicit selection.
         if explicit_identity and name in {"SMTP_HOST", "SMTP_USER", "SMTP_PORT", "SMTP_TLS", "SMTP_AUTH", "SENT_FOLDER"}:
             return fallback
-        if environment_prefix + name in os.environ:
-            return os.environ[environment_prefix + name]
-        return os.environ.get("TB_" + name, fallback) if use_global else fallback
+        for variable in (environment_prefix + name, *(["TB_" + name] if use_global else [])):
+            if variable in os.environ:
+                not_from_profile.add(name)
+                return os.environ[variable]
+        return fallback
     server = prefs.get(f"mail.account.{account}.server", "")
     server_type = prefs.get(f"mail.server.{server}.type", "imap")
     if server_type != "imap":
@@ -166,6 +170,8 @@ def account_config(account: str | None = None, identity: str | None = None) -> d
     smtp_host = setting("SMTP_HOST", prefs.get(smtp_prefix + "hostname", host))
     smtp_user = setting("SMTP_USER", prefs.get(smtp_prefix + "username", user))
     smtp_port = int(setting("SMTP_PORT", prefs.get(smtp_prefix + "port", 465)))
+    not_from_profile.update(name for name, pref in (("SMTP_HOST", "hostname"), ("SMTP_USER", "username"))
+                            if not prefs.get(smtp_prefix + pref))
     configured_sender = formataddr((prefs.get(identity_prefix + "fullName", ""),
                                     prefs.get(identity_prefix + "useremail", "")))
     sender = configured_sender if explicit_identity else setting("FROM", configured_sender)
@@ -198,6 +204,7 @@ def account_config(account: str | None = None, identity: str | None = None) -> d
         if method not in ("password", "oauth2"):
             raise ValueError(f"{protocol.upper()} authentication must be password or oauth2")
         auth[f"{protocol}_auth"] = method
+        auth[f"{protocol}_auth_method"] = prefs.get(prefix + auth_key)
     return {
         "account_id": account, "identity_id": identity or None, "identity_selected": explicit_identity,
         "name": prefs.get(imap_prefix + "name", account),
@@ -212,6 +219,7 @@ def account_config(account: str | None = None, identity: str | None = None) -> d
         "environment_prefix": environment_prefix, "use_global_environment": use_global,
         "imap_keyring_service": setting("IMAP_KEYRING_SERVICE", "thunderbird-mcp"),
         "smtp_keyring_service": setting("SMTP_KEYRING_SERVICE", "thunderbird-mcp"),
+        "settings_not_from_profile": sorted(not_from_profile),
         **auth,
     }
 

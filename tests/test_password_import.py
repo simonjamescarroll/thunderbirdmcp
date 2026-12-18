@@ -268,6 +268,26 @@ class ImportTests(unittest.TestCase):
                          {("account1", "imap"): "not_found", ("account1", "smtp"): "imported"})
         self.assertEqual(list(self.secrets.values()), [SMTP_WORK])
 
+    def test_mail_targets_must_be_thunderbirds_own_password_servers(self):
+        make_profile(self.profile, LOGINS + [login("imap://imap.example.test", "personal", DECOY),
+                                             login("smtp://smtp.example.test", "personal", DECOY)])
+        cases = (({"TB_IMAP_PORT": "1993"}, {}, ("account1", "imap"), "password-set"),
+                 ({"TB_SMTP_HOST": "smtp.example.test"}, {}, ("account1", "smtp"), "password-set"),
+                 ({"TB_ACCOUNT_ACCOUNT2_IMAP_USER": "personal"}, {}, ("account2", "imap"), "password-set"),
+                 ({}, {"mail.smtpserver.smtp1.authMethod": 1}, ("account1", "smtp"), "not use a password"),
+                 ({}, {"mail.smtpserver.smtp2.username": None}, ("account2", "smtp"), "password-set"),
+                 ({}, {"mail.server.server2.authMethod": 10}, ("account2", "imap"), "OAuth"))
+        for environment, changes, key, reason in cases:
+            with self.subTest(environment=environment, changes=changes), patch.dict(os.environ, environment):
+                self.prefs = prefs()
+                for name, value in changes.items():
+                    self.prefs.pop(name) if value is None else self.prefs.__setitem__(name, value)
+                self.secrets.clear()
+                code, result = self.run_json("--dry-run")
+                entry = self.by_target(result)[key]
+                self.assertEqual(entry["status"], "skipped")
+                self.assertIn(reason, entry["reason"])
+
     def test_human_output_names_each_entry_without_secrets(self):
         make_profile(self.profile)
         output = io.StringIO()

@@ -43,6 +43,8 @@ _NSS_INIT_READONLY, _NSS_INIT_NOMODDB, _NSS_INIT_NOROOTINIT = 0x1, 0x4, 0x10
 _MIB = 1024 * 1024
 _LIMITS = {"logins.json": 16 * _MIB, "key4.db": 64 * _MIB, "cert9.db": 64 * _MIB}
 _PACKAGE_HINT = "install the NSS library (Debian/Ubuntu: libnss3; Fedora/Arch/openSUSE: nss)"
+# Thunderbird's nsMsgAuthMethod: 3 passwordCleartext, 4 passwordEncrypted; unset means its default, 3.
+_PASSWORD_METHODS = {"None", "3", "4"}
 _ALREADY = "already in the keyring; use --force to overwrite"
 
 
@@ -239,6 +241,16 @@ def _mail_targets(account: str | None, protocols: list[str]) -> list[dict]:
                 targets.append({**entry, "problem": config["error"]})
             elif config.get(f"{protocol}_auth") == "oauth2":
                 targets.append({**entry, "problem": "uses OAuth; tokens are not imported (use tbmail auth-login)"})
+            elif {f"{protocol.upper()}_{name}" for name in ("HOST", "USER", "PORT")} \
+                    & set(config["settings_not_from_profile"]):
+                # Thunderbird's login has no port and names its own server and user; keyed to a
+                # different endpoint it would send this password somewhere Thunderbird never did.
+                targets.append({**entry, "problem": "server, user or port is not Thunderbird's own setting "
+                                                    "(TB_* override or missing); use tbmail password-set"})
+            elif str(config.get(f"{protocol}_auth_method")) not in _PASSWORD_METHODS:
+                targets.append({**entry, "problem": "Thunderbird does not use a password for this server "
+                                                    f"(authMethod {config[f'{protocol}_auth_method']}); "
+                                                    "use tbmail password-set if it needs one"})
             elif not config[f"{protocol}_host"] or not config[f"{protocol}_user"]:
                 targets.append({**entry, "problem": "no server or username configured"})
             else:

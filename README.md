@@ -624,7 +624,10 @@ imported, skipped (already in the keyring; `--force` overwrites) or not found.
 A login matches only on scheme, host and the account's exact username. For
 CalDAV, Thunderbird keeps the server's authentication realm only in the saved
 login, so the one HTTP login for the calendar's origin and username is used and
-its realm is shown (also with `--dry-run`); several such logins are refused. It
+its realm is shown (also with `--dry-run`); several such logins are refused. A
+mail server is skipped when its host, user or port comes from a `TB_*` override
+rather than Thunderbird, or when Thunderbird does not authenticate to it with a
+password (e.g. an SMTP relay without authentication); use `password-set` there. It
 copies passwords only: OAuth tokens are never imported. It refuses a profile
 with a primary password (use `password-set`), needs the system NSS library
 (`libnss3`), and reads a temporary copy of `logins.json`, `key4.db` and
