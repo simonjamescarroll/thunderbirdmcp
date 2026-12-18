@@ -184,8 +184,11 @@ not told apart from its own, so build the index on the machine it is used on.
 An index built before the profile was recorded (0.7.1 and earlier) is taken
 over at its first refresh by the profile that reads the files it was built
 from, judged folder by folder. Each indexed folder must be, as a file, the
-folder the profile in use finds under that name; or be gone from disk; or be
-the empty file the profile would find under that name (a bin emptied since).
+folder the profile in use finds under that name; or be gone from one of that
+profile's own mail directories (deleted since, or on a volume that is not
+mounted); or be the empty file the profile would find under that name (a bin
+emptied since). An account that kept its mail outside the profile and was
+removed since therefore needs one `tbmail reindex --full`.
 At least one must be the first. A profile that has not changed since the
 upgrade is therefore taken over without a word. Otherwise the refresh stops,
 names an indexed folder that is not the profile's, and offers the same two

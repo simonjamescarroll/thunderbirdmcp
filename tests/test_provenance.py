@@ -302,6 +302,29 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual((self.subjects(), self.origin()), (["First note", "Shared archive"], None))
         self.assertEqual(self.build(first).messages_removed, 0)  # the first reads its own files: adopted
 
+    def test_offline_profile_that_shares_an_account_directory_is_not_adopted_by_the_other(self):
+        # The index has no record. Its profile is not mounted; the profile found instead shares one
+        # account directory with it, so one indexed folder is a folder of both.
+        self.shared_store()
+        self.build()
+        self.forget_origin(schema_3=True)
+        offline = self.a.parent.with_name("classic.offline")
+        self.a.parent.rename(offline)
+        try:
+            # The other folders are gone from disk, but they were never in a mail directory of this profile.
+            self.assertIn(f"{self.a}{os.sep}", self.refused(self.b))  # names one of them
+            self.refused(self.b, deadline=time.monotonic() + 30, only={"shared/Archive"})
+            # Naming the offline profile's directory in prefs.js does not make it this profile's: it has
+            # a Local Folders of its own, so discovery would not use it.
+            mbox(self.b / "Mail/Local Folders/Notes", "Home note")
+            write_prefs(self.b, {"mail.server.server9.directory": str(self.root / "data" / "shared"),
+                                 "mail.server.server8.directory": str(self.a / "Mail/Local Folders")})
+            self.refused(self.b)
+            self.assertEqual((self.subjects(), self.origin()), (["Shared archive", "Work inbox", "Work note"], None))
+        finally:
+            offline.rename(self.a.parent)
+        self.assertEqual(self.build().messages_removed, 0)
+
     def test_upgraded_index_is_adopted_where_the_file_system_ignores_case(self):
         mbox(self.a / "ImapMail/work.test/Trash", "Binned")
         mbox(self.a / "ImapMail/work.test/Archive", "Archived")

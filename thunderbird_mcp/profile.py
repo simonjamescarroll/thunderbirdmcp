@@ -371,6 +371,23 @@ def mail_directories(profile: Path) -> tuple[list[Path], list[Path]]:
     return [profile / "ImapMail", profile / "Mail"], accounts
 
 
+def claimed_directories(profile: Path) -> list[Path]:
+    """The directories discovery reads the profile's mail from, or would if they were there.
+
+    The mail stores in use, and each account directory prefs.js names that is
+    not there now (a volume that is not mounted) under a name no store in use
+    has. A directory discovery leaves out because its name is taken is not
+    the profile's, there or not.
+    """
+    stores = mail_stores(profile)
+    names = {prefix for _, prefix in stores[2:]}
+    for root, _ in stores[:2]:
+        names.update(entry.name for entry in _entries(root, _ENTRIES_SCANNED))
+    return [root for root, _ in stores] + [
+        directory for directory in mail_directories(profile)[1]
+        if not is_directory(directory) and urllib.parse.unquote(directory.name) not in names]
+
+
 def is_directory(path: Path, *, with_content: bool = False) -> bool:
     """Whether a directory is there, and on request holds anything at all.
 

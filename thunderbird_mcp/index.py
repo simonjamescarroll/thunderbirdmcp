@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
-from .profile import (Folder, _folder_name, discover_folders, find_profile, is_directory, locate_profile,
-                      mail_directories, mail_stores)
+from .profile import (Folder, _folder_name, claimed_directories, discover_folders, find_profile, is_directory,
+                      locate_profile, mail_directories, mail_stores)
 
 # Cap stored body length so the index stays manageable on huge newsletters.
 MAX_BODY_CHARS = 50_000
@@ -755,9 +755,10 @@ def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path,
     An index from before the record is taken over only by the profile that
     would read the very files it was built from, judged folder by folder: at
     least one indexed folder is, by file identity, the folder ``profile`` finds
-    under that name, and every other one is either that too, or gone from
-    disk, or the empty file ``profile`` would find under that name if it held
-    mail. A directory prefs.js names but discovery does not use says nothing.
+    under that name, and every other one is either that too, or gone from a
+    mail directory of ``profile``, or the empty file ``profile`` would find
+    under that name if it held mail. A directory prefs.js names but discovery
+    does not use says nothing.
     """
     rows = list(rows)
     recorded = built_from(conn)
@@ -771,17 +772,45 @@ def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path,
         return profile_changed(None, profile) if orphaned else None
     found = {folder.name: _identity(folder.path) for folder in folders}
     stores = mail_stores(profile)
+    claimed = claimed_directories(profile)
     corresponding = 0
     for row in rows:
         path = row["path"]
         identity = _identity(path) if path else None
-        if path and identity is None:
-            continue  # Deleted since, wherever it was.
+        if path and identity is None and _lies_in(Path(path), claimed):
+            # Deleted since, or its volume is not mounted. A folder that is gone from
+            # somewhere else was another profile's, which may only be away.
+            continue
         if identity is not None and found.get(row["folder"]) == identity:
             corresponding += 1
         elif identity is None or not _empty_folder_of(profile, stores, Path(path), row["folder"]):
             return profile_changed(None, profile, Path(path) if path else None)
     return None if corresponding else profile_changed(None, profile, Path(rows[0]["path"]))
+
+
+def _lies_in(path: Path, directories: Iterable[Path]) -> bool:
+    """Whether ``path`` is one of ``directories`` or below one, where neither need be on disk.
+
+    Decided at the nearest ancestor that exists, by its identity: an index may
+    have written another spelling of a directory than the profile gives. Only
+    what lies below that ancestor, which no file system can vouch for, is
+    compared as written.
+    """
+    def anchored(target: Path) -> tuple[Path, list[str]]:
+        current, below = Path(os.path.abspath(target)), []
+        while _identity(current) is None and current.parent != current:
+            below.insert(0, current.name)
+            current = current.parent
+        return current, below
+
+    nearest, below = anchored(path)
+    above = {_identity(ancestor) for ancestor in (nearest, *nearest.parents)}
+    for directory in directories:
+        there, missing = anchored(directory)
+        if (_identity(there) in above) if not missing else (
+                _identity(there) == _identity(nearest) and below[:len(missing)] == missing):
+            return True
+    return False
 
 
 def _empty_folder_of(profile: Path, stores: list[tuple[Path, str]], path: Path, name: str) -> bool:

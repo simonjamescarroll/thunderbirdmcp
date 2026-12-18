@@ -96,8 +96,9 @@
   - An index from 0.7.1 or earlier, which has no record, is taken over at its
     first refresh by the profile that reads the very files it was built from,
     judged folder by folder: each indexed folder is, by file identity, the
-    folder that profile finds under that name, or is gone from disk, or is the
-    empty file it would find under that name, and at least one is the first.
+    folder that profile finds under that name, or is gone from one of that
+    profile's own mail directories, or is the empty file it would find under
+    that name, and at least one is the first.
     An unchanged profile is taken over silently; anything else is refused,
     including an index with messages but no folder records.
   - A refresh settles the profile's directory once, when it starts, and reads
