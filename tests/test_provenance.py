@@ -485,14 +485,14 @@ class ProvenanceTests(unittest.TestCase):
                 self.assertEqual((stats.messages_added, self.subjects(), self.incomplete()), (1, ["Home inbox"], False))
                 self.build(self.a, full=True)
 
-    def test_rebuild_from_a_profile_without_mail_leaves_an_index_that_is_nobodys(self):
+    def test_full_rebuild_from_a_profile_without_mail_is_refused_and_keeps_the_index(self):
         self.build()
+        kept = self.subjects()
         empty = self.root / "empty.default"
         empty.mkdir()
-        stats = self.build(empty, full=True)
-        self.assertEqual((stats.messages_removed, self.subjects(), self.origin()), (2, [], None))
-        # The next profile with mail takes it, at a plain refresh.
-        self.assertEqual((self.build(self.a).messages_added, self.origin()), (2, str(self.a)))
+        with self.assertRaisesRegex(FileNotFoundError, "No mail folders were found"):
+            self.build(empty, full=True)
+        self.assertEqual((self.subjects(), self.origin()), (kept, str(self.a)))
 
     def test_full_rebuild_of_the_same_profile_keeps_message_ids(self):
         self.build()

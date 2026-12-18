@@ -1199,6 +1199,12 @@ def reindex(
             if not full:
                 # Said with the path as the user gave it.
                 raise profile_changed(refusal.origin, profile, refusal.example)
+            if not folders:
+                # Not even a full rebuild trades indexed mail for a profile that has
+                # none: that is the wrong profile, and the result would be an empty index.
+                conn.rollback()
+                raise no_mail or FileNotFoundError(
+                    f"No mail folders were found in the Thunderbird profile {profile}.")
             # The rebuild that was asked for: the other profile's mail goes in the
             # transaction that records the new owner, before anything is indexed.
             # Interrupted after it, the index is this profile's, incomplete, and a
@@ -1210,13 +1216,9 @@ def reindex(
                 conn.execute(f"DELETE FROM {table}")
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
             seen = {}
-        # A profile without any mail folder is never recorded as an owner: after a
-        # rebuild from one, the emptied index is nobody's and the next profile with mail takes it.
+        # A profile without any mail folder is never recorded as an owner.
         owner = built_from(conn)
-        if not folders and refusal is not None:
-            owner = None
-            conn.execute("DELETE FROM index_origin WHERE key='profile'")
-        elif folders and (owner is None or not _same_place(owner, source)):
+        if folders and (owner is None or not _same_place(owner, source)):
             owner = str(source)
             conn.execute("INSERT OR REPLACE INTO index_origin(key, value) VALUES ('profile', ?)", (owner,))
         conn.commit()

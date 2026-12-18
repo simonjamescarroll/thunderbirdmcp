@@ -565,8 +565,10 @@ class AbsentStoreTests(MailFixture):
         # The right profile again: nothing to re-parse, nothing lost.
         stats = self.refresh()
         self.assertEqual((stats.folders_indexed, stats.messages_added, *self.outcome(stats)), (0, 0, 0, 0, 0, 0))
-        # Only a full rebuild makes the index match the empty profile.
-        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=other, full=True)), (3, 4, 0, 0))
+        # Not even a full rebuild trades the index for a profile without mail.
+        with self.assertRaisesRegex(FileNotFoundError, "No mail folders were found"):
+            index.reindex(db_path=self.db, profile=other, full=True)
+        self.assertEqual(self.rows(), before)
 
     def test_another_profile_with_mail_replaces_the_index_only_in_a_full_rebuild(self):
         other = self.root / "other.default"

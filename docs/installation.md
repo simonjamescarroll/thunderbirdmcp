@@ -135,7 +135,8 @@ When no profile is found, `tbmail accounts`, `tbmail reindex` and
 `tbmail status` say so, list the places above and exit with an error; setup
 still installs the commands and client entries and prints the same warning
 after its report. `tbmail reindex` also refuses to build an index from a
-profile that has no mail folders. To choose the profile yourself:
+profile that has no mail folders, and `--full` never replaces an existing index
+with one. To choose the profile yourself:
 
 ```bash
 export TB_PROFILE="$HOME/snap/thunderbird/common/.thunderbird/xxxxxxxx.default"
