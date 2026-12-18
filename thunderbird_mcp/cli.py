@@ -484,6 +484,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
         for entry in result.get("entries", []):
             target = entry.get("calendar_id") or entry.get("account_id")
             line = f"{_safe(entry['status']):<13} {_safe(target)} {_safe(entry['protocol'])}"
+            if entry.get("realm"):
+                line += f' (realm "{_safe(entry["realm"])}")'
             lines.append(line + (f": {_safe(entry['reason'])}" if entry.get("reason") else ""))
         if not lines:
             lines.append("No accounts or CalDAV calendars selected.")

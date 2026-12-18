@@ -621,7 +621,10 @@ tbmail password-import --from-thunderbird --account account1 --protocol imap
 It stores each password under exactly the key `password-set` would use, so
 nothing else changes, and reports each account/protocol or calendar as
 imported, skipped (already in the keyring; `--force` overwrites) or not found.
-A login matches only on scheme, host and the account's exact username. It
+A login matches only on scheme, host and the account's exact username. For
+CalDAV, Thunderbird keeps the server's authentication realm only in the saved
+login, so the one HTTP login for the calendar's origin and username is used and
+its realm is shown (also with `--dry-run`); several such logins are refused. It
 copies passwords only: OAuth tokens are never imported. It refuses a profile
 with a primary password (use `password-set`), needs the system NSS library
 (`libnss3`), and reads a private temporary copy of `logins.json`, `key4.db` and

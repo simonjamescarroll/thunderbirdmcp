@@ -35,8 +35,8 @@ except RuntimeError as error:
     NSS = str(error)
 
 
-def login(origin: str, username: str, secret: str, realm: str | None = None) -> tuple:
-    return origin, origin if realm is None else realm, username, secret
+def login(origin: str, username: str, secret: str, realm: str | None = None, **fields) -> tuple:
+    return origin, origin if realm is None else realm, username, secret, fields
 
 
 LOGINS = [
@@ -78,8 +78,8 @@ def make_profile(directory: Path, logins=LOGINS, primary: bytes = b"") -> None:
         assert lib.PK11_CheckUserPassword(slot, primary) == 0
         entries = [{"id": number, "hostname": origin, "httpRealm": realm, "formSubmitURL": None,
                     "usernameField": "", "passwordField": "", "encryptedUsername": encrypt(username),
-                    "encryptedPassword": encrypt(secret), "guid": f"{{{number}}}", "encType": 1}
-                   for number, (origin, realm, username, secret) in enumerate(logins, 1)]
+                    "encryptedPassword": encrypt(secret), "guid": f"{{{number}}}", "encType": 1, **fields}
+                   for number, (origin, realm, username, secret, fields) in enumerate(logins, 1)]
     finally:
         lib.PK11_FreeSlot(slot)
         lib.NSS_ShutdownContext(context)
@@ -202,6 +202,11 @@ class ImportTests(unittest.TestCase):
         self.assertFalse([path for path in self.copies if path.exists()])
         self.assertTrue(all(path != self.profile and self.profile not in path.parents for path in self.configdirs))
 
+    def reset_profile(self, logins=LOGINS, **options):
+        for path in self.profile.iterdir():
+            path.unlink()
+        make_profile(self.profile, logins, **options)
+
     def by_target(self, result: dict) -> dict:
         return {(entry.get("calendar_id") or entry["account_id"], entry["protocol"]): entry for entry in result["entries"]}
 
@@ -227,6 +232,29 @@ class ImportTests(unittest.TestCase):
         self.assertNotIn(OAUTH_TOKEN, self.secrets.values())
         self.assertEqual(fingerprint(self.profile), before)
         self.assertCleanedUp()
+
+    def test_caldav_takes_only_one_http_auth_login_and_shows_its_realm(self):
+        for logins in ([login("https://dav.example.test", "work", DECOY, realm="SabreDAV", formSubmitURL="")],
+                       [login("https://dav.example.test", "work", DECOY, realm="SabreDAV",
+                              formSubmitURL="https://dav.example.test")],
+                       [login("https://dav.example.test", "work", DECOY, realm="")],
+                       [login("https://dav.example.test", "work", DECOY, realm="SabreDAV"),
+                        login("https://dav.example.test", "work", DECOY, realm="Admin")]):
+            with self.subTest(logins=[entry[1:3] + (entry[4],) for entry in logins]):
+                self.reset_profile(logins)
+                self.secrets.clear()
+                code, result = self.run_json("--calendar", "cal-dav")
+                self.assertEqual(result["entries"][0]["status"], "not_found")
+                self.assertEqual(self.secrets, {})
+        self.assertIn('"Admin"', result["entries"][0]["reason"])
+        self.reset_profile()
+        code, result = self.run_json("--calendar", "cal-dav", "--dry-run")
+        self.assertEqual(result["entries"][0], {"calendar_id": "cal-dav", "protocol": "caldav",
+                                                "status": "would_import", "realm": "SabreDAV"})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(cli.main(["password-import", "--from-thunderbird", "--calendar", "cal-dav"]), 0)
+        self.assertIn('imported      cal-dav caldav (realm "SabreDAV")', output.getvalue())
 
     def test_human_output_names_each_entry_without_secrets(self):
         make_profile(self.profile)

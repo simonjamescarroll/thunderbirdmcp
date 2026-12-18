@@ -150,13 +150,15 @@ class _SavedLogins:
             self.lib.SECITEM_ZfreeItem(ctypes.byref(result), 0)
 
     def matching(self, origin: str, username: str, realm: str | None) -> list[dict]:
-        """Logins for exactly this origin and username; realm None accepts any HTTP realm."""
+        """HTTP-auth logins for exactly this origin and username; realm None accepts any one realm."""
         found = []
         for login in self.logins:
-            if str(login.get("hostname", "")).casefold() != origin.casefold() or login.get("formSubmitURL"):
+            # A formSubmitURL, even an empty one, marks a web form login, not HTTP auth.
+            if str(login.get("hostname", "")).casefold() != origin.casefold() or login.get("formSubmitURL") is not None:
                 continue
             stored_realm = login.get("httpRealm")
-            if not isinstance(stored_realm, str) or (realm is not None and stored_realm.casefold() != realm.casefold()):
+            if not isinstance(stored_realm, str) or not stored_realm \
+                    or (realm is not None and stored_realm.casefold() != realm.casefold()):
                 continue
             if self.decrypt(login.get("encryptedUsername")) == username:
                 found.append(login)
@@ -247,10 +249,16 @@ def import_passwords(account: str | None = None, protocol: str | None = None, ca
                 found = saved.matching(target["origin"], target["username"], target["realm"])
                 if not found:
                     entry.update(status="not_found", reason=f"no saved password for {target['username']} at {target['origin']}")
-                elif len(found) > 1:
-                    entry.update(status="not_found", reason="several saved passwords match (different realms); "
+                    continue
+                if len(found) > 1:
+                    realms = ", ".join(f'"{login["httpRealm"]}"' for login in found)
+                    entry.update(status="not_found", reason=f"several saved passwords match (realms {realms}); "
                                                             "use tbmail password-set")
-                elif dry_run:
+                    continue
+                # The CalDAV realm is not in prefs, so show the user which saved login is used.
+                if target["realm"] is None:
+                    entry["realm"] = found[0]["httpRealm"]
+                if dry_run:
                     entry.update(status="would_import")
                 else:
                     # Decrypted straight into the keyring call so no name holds the password.
