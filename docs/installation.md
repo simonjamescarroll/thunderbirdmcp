@@ -174,13 +174,12 @@ index can tell, so the refresh stops with the same message; run
 `tbmail reindex --full` once at the new place.
 
 The guard is against a wrong, missing or decoy profile, a volume that is not
-mounted, and an upgrade; it does not follow files that are rearranged under
-it. A refresh settles which directory the profile is when it starts, so a link
-that is pointed at another profile while it runs is not followed, but nothing
-checks that directory again before each folder is read. And an index file
-copied to another computer carries the path of the profile it was built from:
-if a different profile has that very path there, nothing tells them apart, so
-build the index on the machine it is used on.
+mounted, and an upgrade; it does not follow files that are rearranged under it.
+A refresh settles which directory the profile is when it starts (a link pointed
+at another profile meanwhile is not followed) and does not check again, while
+it runs, that this directory is still the same profile; and an index file
+copied to another computer where a different profile has the recorded path is
+not told apart from its own, so build the index on the machine it is used on.
 
 An index built before the profile was recorded (0.7.1 and earlier) is taken
 over at its first refresh by the profile that reads the files it was built

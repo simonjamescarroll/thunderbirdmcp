@@ -102,9 +102,9 @@
     including an index with messages but no folder records.
   - A refresh settles the profile's directory once, when it starts, and reads
     every folder from there.
-  - Not covered, and said so in the installation guide: a profile link that is
-    pointed elsewhere between two folders of a running refresh is settled
-    only at the start, and an index file copied to another machine where a
+  - Not covered, and said so in the installation guide: a refresh does not
+    check again, while it runs, that the directory it started with is still
+    the same profile, and an index file copied to another machine where a
     different profile has the recorded path is not told apart.
 - **The chosen profile is shown.** `mail_status`/`tbmail status` add
   `profile.source` and, when another profile was passed over,
