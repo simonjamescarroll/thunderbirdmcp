@@ -181,19 +181,17 @@
 - **One rule for what a refresh may remove.** 0.7.1 keeps the mail of a folder
   whose mail store is absent, and this release refuses to refresh an index
   built from another profile (above). Together: a refresh at server start,
-  before a search or by `tbmail reindex` drops a folder that is not on disk
-  only if the mail store that held it is there to say so. It stops with the
-  message naming both profiles when the index was built from another profile.
-  It keeps the rows, and reports `folders_kept`, `messages_kept` and a
-  `notice`, when the folder was indexed from a mail directory of the profile
-  that is missing now, or from an account's own directory that is there but
-  holds nothing at all (the mount point of a volume that is not mounted), and
-  when the profile in use has no mail folders and the indexed one is no longer
-  on disk. Only `tbmail reindex --full` makes the index match the profile in
-  use whatever it held; in 0.7.1 it kept such folders too. A search under a
-  profile without mail folders, or under another profile than the indexed one,
-  reports that as its one freshness message instead of "up to date" or a list
-  of "changed folders".
+  before a search or by `tbmail reindex` stops when the index belongs to
+  another profile, and within its own profile drops a folder that is not on
+  disk only if the mail store that held it is there to say so. It keeps the
+  rows, and reports `folders_kept`, `messages_kept` and a `notice`, when the
+  folder was indexed from a mail directory of the profile that is missing now,
+  or from an account's own directory that is there but holds nothing at all
+  (the mount point of a volume that is not mounted). Only `tbmail reindex
+  --full` makes the index match the profile in use whatever it held; in 0.7.1
+  it kept such folders too. A search under a profile without mail folders, or
+  under another profile than the indexed one, reports that as its one
+  freshness message instead of "up to date" or a list of "changed folders".
 - `tbmail search --conversations` without search words did not say how many
   conversations the limit left out; `tbmail reindex` printed the last
   background build as a raw dictionary; and `tbmail search --live

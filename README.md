@@ -546,14 +546,14 @@ timer), which keeps the IDs of mail indexed at search time. That refresh also
 drops messages of folders that are neither on disk nor recorded as indexed
 (an index upgraded from an earlier version can hold such rows), and its result
 reports `folders_removed` and `messages_removed`. A folder counts as gone only
-if the mail store that held it is there to say so. A refresh stops with an
-error when the index was built from another profile that is still on disk (see
+if the mail store that held it is there to say so. The index records the
+profile it was built from, and a refresh stops with an error when another
+profile is in use (see
 [which profile is read](docs/installation.md#which-thunderbird-profile-is-read)),
 as happens when `TB_PROFILE` was set in the shell that built the index but not
-for the MCP client. It drops nothing for a folder indexed from a mail directory
-of the profile that is missing now (unmounted or moved) or from an account's
-own directory that is there but empty (a mount point), nor when the profile
-in use has no mail folders and the indexed one is no longer on disk: those rows
+for the MCP client. Within the right profile it drops nothing for a folder
+indexed from a mail directory that is missing now (unmounted or moved) or from
+an account's own directory that is there but empty (a mount point): those rows
 stay, and the result reports `folders_kept`, `messages_kept` and a `notice`.
 Only `tbmail reindex --full` (the `reindex` tool with `full=true`) makes the
 index match the profile in use whatever it held before. A search under a
