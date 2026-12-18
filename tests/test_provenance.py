@@ -245,6 +245,20 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(self.origin(), str(self.a))
         self.refused(self.b)
 
+    def test_upgraded_index_is_adopted_while_an_account_directory_that_is_itself_the_folder_is_away(self):
+        # A Maildir account directory outside the profile: the folder is the directory prefs.js names.
+        direct = self.root / "volume" / "direct"
+        for part in ("cur", "new", "tmp"):
+            (direct / part).mkdir(parents=True)
+        (direct / "cur" / "1.M1.host:2,S").write_bytes(b"Subject: On the volume\nMessage-ID: <v@example.test>\n\nBody\n")
+        write_prefs(self.a, {"mail.server.server7.directory": str(direct)})
+        self.build()
+        self.forget_origin(schema_3=True)
+        (self.root / "volume").rename(self.root / "volume.away")  # not mounted at the first refresh after the upgrade
+        stats = self.build()
+        self.assertEqual((stats.messages_removed, stats.folders_kept, self.origin()), (0, 1, str(self.a)))
+        self.assertIn("On the volume", self.subjects())
+
     def test_index_without_a_record_is_not_adopted_where_its_files_are_not_this_profiles(self):
         # Two profiles whose mail is all in account directories of their own, with the same folder names.
         profiles = {}

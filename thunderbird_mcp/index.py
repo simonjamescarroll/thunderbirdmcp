@@ -767,12 +767,18 @@ def other_profile(conn: sqlite3.Connection, rows: Iterable, profile: Path,
     found = {_identity(folder.path) for folder in folders} - {None}
     stores, accounts = mail_directories(profile)
     directories = [os.path.realpath(directory) for directory in (*stores, *accounts)]
+
+    def in_mail_directory(path: str) -> bool:
+        # A Maildir account directory can be the folder itself.
+        real = os.path.realpath(path)
+        return any(real == directory or real.startswith(directory + os.sep) for directory in directories)
+
     corresponding = 0
     for row in rows:
         path = row["path"]
         if path and _identity(path) in found:
             corresponding += 1
-        elif not path or not any(os.path.realpath(path).startswith(directory + os.sep) for directory in directories):
+        elif not path or not in_mail_directory(path):
             return profile_changed(None, profile, Path(path) if path else None)
     return None if corresponding else profile_changed(None, profile, Path(rows[0]["path"]))
 
