@@ -1674,6 +1674,27 @@ class SetupTests(unittest.TestCase):
             with patch.object(sys, "stderr"), self.assertRaises(SystemExit):
                 setup.main([*arguments, "--bridge", "--remove-bridge"])
 
+    @unittest.skipUnless(sys.platform == "linux", "Bridge setup is implemented for Linux")
+    def test_notes_do_not_lead_a_wheel_or_snap_user_into_a_dead_end(self):
+        notes = " ".join(self.plan("install")["report"]["notes"])
+        self.assertIn(str(PROJECT / "addon"), notes)
+        self.assertIn("https://github.com/simonjamescarroll/thunderbirdmcp/blob/main/docs/bridge.md", notes)
+        self.assertNotIn("confined", notes)
+        # An installed wheel has neither addon/ nor docs/ next to the package.
+        wheel = self.home / "site-packages"
+        (wheel / "thunderbird_mcp").mkdir(parents=True)
+        (wheel / "thunderbird_mcp/server.py").touch()
+        for build, directory in (("Snap", "snap/thunderbird/common/.thunderbird"),
+                                 ("Flatpak", ".var/app/org.mozilla.Thunderbird/.thunderbird")):
+            (self.home / directory).mkdir(parents=True)
+            notes = " ".join(setup.build_plan(project=wheel, home=self.home, clients=[], python=Path(sys.executable),
+                                              bridge="install", ordinary=False)["report"]["notes"])
+            self.assertNotIn(str(wheel / "addon"), notes)
+            self.assertIn("addon/ directory of a source checkout", notes)
+            self.assertRegex(notes, rf"belongs to a {build} build of Thunderbird\. Snap and Flatpak builds are confined")
+            shutil.rmtree(self.home / directory.split("/")[0])
+        self.assertIn("Snap or Flatpak", " ".join(bridge.NOT_CONNECTED_STEPS))
+
     def test_other_systems_are_refused_instead_of_guessed(self):
         for platform in ("darwin", "win32"):
             with self.subTest(platform=platform), patch.object(setup.sys, "platform", platform):

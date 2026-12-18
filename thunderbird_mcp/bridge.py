@@ -490,6 +490,8 @@ NOT_CONNECTED_STEPS = [
     "(or Debug Add-ons > Load Temporary Add-on) and select the project's addon/ directory or its packed .xpi.",
     "Register the native-messaging host once: thunderbird-mcp-setup --bridge --apply",
     "Keep Thunderbird running; the add-on reconnects within a minute.",
+    "A Snap or Flatpak build of Thunderbird is confined and is not expected to reach the host: "
+    "the bridge has not been made to work with those builds.",
     "Every other tool works without the bridge.",
 ]
 

@@ -33,6 +33,16 @@
   `freshness.error` instead of "up to date". A folder deleted in Thunderbird,
   an account removed with its mail, and a deliberate change to another profile
   that has mail are handled as before.
+- `thunderbird-mcp-setup --bridge` no longer points an installed package's
+  user to an `addon` directory that does not exist (the add-on is only in a
+  source checkout) or to a `docs/bridge.md` they do not have: it says where the
+  add-on is and links the guide. Where it finds a Snap or Flatpak Thunderbird
+  directory (`~/snap/thunderbird`, the default on Ubuntu, or
+  `~/.var/app/org.mozilla.Thunderbird`) it adds that those builds are confined,
+  are not expected to reach the native-messaging host, and that the bridge has
+  not been made to work with them. The bridge guide says so before its install
+  steps instead of after them, and so do the README and the steps
+  `bridge_status` returns when the add-on is not connected.
 
 ## 0.7.0 — 2026-12-18
 

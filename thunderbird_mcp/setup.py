@@ -345,9 +345,20 @@ def build_plan(
                 "path": str(host), "type": "stdio",
                 "allowed_extensions": [_bridge.ADDON_ID],
             }, indent=2) + "\n", 0o600, "native-messaging-manifest")
+            guide = "https://github.com/simonjamescarroll/thunderbirdmcp/blob/main/docs/bridge.md"
+            # The add-on is in a source checkout only, never in an installed wheel.
+            addon = project / "addon" if (project / "addon").is_dir() else (
+                "the addon/ directory of a source checkout (it is not part of the installed package)")
             report["notes"].append(
-                f"Bridge: install the add-on from {project / 'addon'} in Thunderbird and add the bridge "
-                "toolset (TB_MCP_TOOLSETS=core,bridge). See docs/bridge.md.")
+                f"Bridge: install the add-on from {addon} in Thunderbird and add the bridge "
+                f"toolset (TB_MCP_TOOLSETS=core,bridge). See {guide}.")
+            for build, directory in (("Snap", home / "snap/thunderbird"),
+                                     ("Flatpak", home / ".var/app/org.mozilla.Thunderbird")):
+                if directory.is_dir():
+                    report["notes"].append(
+                        f"Bridge: {directory} belongs to a {build} build of Thunderbird. Snap and Flatpak builds "
+                        "are confined and are not expected to find or start this native-messaging host; the "
+                        "bridge has not been made to work with them. Everything else works without the bridge.")
         else:
             for path, kind in ((manifest, "native-messaging-manifest"), (host, "bridge-host")):
                 before = _read(path)

@@ -42,6 +42,14 @@ lists the directories that were looked in, as paths only.
 
 ## Install (Linux)
 
+**Not for Snap or Flatpak builds of Thunderbird.** Ubuntu installs Thunderbird
+as a Snap by default; its profile is then under `~/snap/thunderbird/`. Those
+builds are confined: they are not expected to find a native-messaging manifest
+under `~/.mozilla` or to start a program outside their sandbox, and the bridge
+has not been made to work with them. `thunderbird-mcp-setup --bridge` says so
+when it finds such a directory. Everything else in this project reads the
+profile files directly and works with those builds without the bridge.
+
 1. Register the native-messaging host. Preview first; `--apply` writes it:
 
    ```sh
@@ -76,9 +84,8 @@ lists the directories that were looked in, as paths only.
    whether the add-on is connected. After starting Thunderbird or installing
    the host, the add-on connects within a minute.
 
-Snap and Flatpak builds of Thunderbird confine native programs and have not
-been tried. The bridge is implemented for Linux only: on macOS and Windows the
-setup refuses and the tools report that the bridge is not connected.
+The bridge is implemented for Linux only: on macOS and Windows the setup
+refuses and the tools report that the bridge is not connected.
 
 ## How it is connected
 
