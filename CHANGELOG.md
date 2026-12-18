@@ -8,11 +8,16 @@
   the IMAP, SMTP and CalDAV passwords Thunderbird saved into the system keyring,
   under the keys `password-set` uses. Narrow with `--account`, `--protocol`
   and `--calendar`; `--dry-run` stores nothing and `--force` overwrites an
-  existing keyring entry. Logins match on scheme, host and exact username only.
-  Passwords only: OAuth tokens are never imported. It refuses a profile with a
-  primary password, decrypts with the system NSS library (`libnss3`) from a
-  private temporary copy of the key database, and never prints a password.
-  Terminal only, not an MCP tool; Linux only for now.
+  existing keyring entry. Logins match on scheme, host (ASCII case only) and
+  exact username; a CalDAV login must be the only HTTP-auth login for the
+  calendar's origin and user, and its realm is shown. Mail servers whose host,
+  user or port come from a `TB_*` override, or that Thunderbird does not reach
+  with a password, are skipped. Passwords only: OAuth tokens are never
+  imported. It refuses a profile with a primary password, decrypts with the
+  system NSS library (`libnss3`) from a copy of the key database kept in the
+  private runtime directory and deleted afterwards (also on SIGTERM/SIGHUP),
+  and never prints a password. Terminal only, not an MCP tool; Linux only for
+  now.
 
 - **Exact phrases, subject terms and match modes in local search.**
   `"a quoted phrase"` must occur word for word and `subject:word` /
