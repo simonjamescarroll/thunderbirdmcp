@@ -1469,6 +1469,18 @@ def store_absent(profile: Path, missing: Iterable[str], recorded: dict, profile_
     return kept
 
 
+def kept_report(stats) -> dict:
+    """What a refresh left in the index because the mail it came from was not there to compare."""
+    if not getattr(stats, "folders_kept", 0):
+        return {}
+    return {"folders_kept": stats.folders_kept, "messages_kept": stats.messages_kept, "notice": (
+        f"{stats.folders_kept} indexed folder(s) with {stats.messages_kept} message(s) were not found in the "
+        "Thunderbird profile in use, and neither was the mail directory they were indexed from, so they stay in "
+        "the index. If that is not your profile, set TB_PROFILE to the right one, also for the MCP client; "
+        "`tbmail status` shows the profile in use. To drop them instead, run `tbmail reindex --full` "
+        "(the reindex tool with full=true).")}
+
+
 def tail_state_missing(db_path: Path | None = None) -> bool:
     """Whether an indexed mbox folder has no tail state, as after an upgrade.
 

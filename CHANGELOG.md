@@ -188,6 +188,9 @@
   account pointed to the MCP tool call `search_live_email(unread=True)` only;
   the notice now also gives the terminal command, `tbmail search --live
   --unread`.
+- `thunderbird-mcp-setup --apply` reports what its index build kept
+  (`folders_kept`, `messages_kept` and the notice) and repeats the notice
+  after the JSON report, as it does for a profile problem.
 - A search no longer reports "up to date" for indexed folders whose mail
   directory is missing while another store of the profile has folders: the
   `freshness` block lists them under `absent`, is not `current`, and `tbmail

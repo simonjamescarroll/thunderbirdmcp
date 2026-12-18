@@ -461,7 +461,8 @@ except (OSError, RuntimeError, ValueError) as error:
 else:
     print(json.dumps({"status": "built", "folders_indexed": stats.folders_indexed,
                       "folders_unchanged": stats.folders_skipped,
-                      "messages_added": stats.messages_added, "seconds": stats.seconds}))
+                      "messages_added": stats.messages_added, "seconds": stats.seconds,
+                      **index.kept_report(stats)}))
 """
 
 
@@ -517,6 +518,9 @@ def main(argv: list[str] | None = None) -> int:
                   "profile; no mail can be read until it is found.", file=sys.stderr)
         elif problem.get("note"):
             print("Note: " + problem["note"], file=sys.stderr)
+        # Likewise what the index build kept because its mail was not there.
+        if report.get("index", {}).get("notice"):
+            print("Note: " + report["index"]["notice"], file=sys.stderr)
         return 0
     except (ValueError, RuntimeError, OSError) as error:
         print(f"Setup failed: {error}", file=sys.stderr)

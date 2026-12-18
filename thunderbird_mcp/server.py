@@ -398,18 +398,6 @@ def _unbuilt_index_message() -> str:
             "or run `tbmail reindex` in a terminal.")
 
 
-def _kept(stats) -> dict:
-    """What a refresh left in the index because the mail it came from was not there to compare."""
-    if not getattr(stats, "folders_kept", 0):
-        return {}
-    return {"folders_kept": stats.folders_kept, "messages_kept": stats.messages_kept, "notice": (
-        f"{stats.folders_kept} indexed folder(s) with {stats.messages_kept} message(s) were not found in the "
-        "Thunderbird profile in use, and neither was the mail directory they were indexed from, so they stay in "
-        "the index. If that is not your profile, set TB_PROFILE to the right one, also for the MCP client; "
-        "`tbmail status` shows the profile in use. To drop them instead, run `tbmail reindex --full` "
-        "(the reindex tool with full=true).")}
-
-
 def _start_background_build(full: bool) -> dict:
     """Build without blocking the tool call; a first build of a large profile
     can outlast client tool timeouts. Policy context carries into the worker."""
@@ -433,7 +421,7 @@ def _start_background_build(full: bool) -> dict:
             except Exception:
                 pass  # reindex below reports a missing profile properly.
             stats = _index.reindex(full=full, progress=progress)
-            outcome = {"messages_added": stats.messages_added, "seconds": stats.seconds, **_kept(stats)}
+            outcome = {"messages_added": stats.messages_added, "seconds": stats.seconds, **_index.kept_report(stats)}
         except Exception as error:  # Reported through reindex/mail_status, not lost.
             outcome = {"error": str(error)}
         with _build_lock:
@@ -496,7 +484,7 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
         result["folders_state_refreshed"] = stats.state_refreshed
     if getattr(stats, "folders_removed", 0):
         result.update(folders_removed=stats.folders_removed, messages_removed=stats.messages_removed)
-    result.update(_kept(stats))
+    result.update(_index.kept_report(stats))
     if getattr(stats, "deferred", None):
         result["deferred_folders"] = stats.deferred
     if getattr(stats, "audits", None):

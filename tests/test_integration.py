@@ -168,6 +168,27 @@ command = "keep"
         self.assertIn("tbmail reindex", result["next"])
         self.assertFalse((self.root / "index.sqlite").exists())
 
+    def test_initial_index_reports_folders_kept_for_a_missing_mail_directory(self):
+        profile = self.root / "profile"
+        for store, name in (("ImapMail/imap.example.test", "INBOX"), ("Mail/Local Folders", "Notes")):
+            (profile / store).mkdir(parents=True)
+            (profile / store / name).write_bytes(b"From - Mon Nov 02 10:00:00 2026\nSubject: kept\nMessage-ID: <"
+                                                 + name.encode() + b"@example.test>\n\nBody\n\n")
+            (profile / store / (name + ".msf")).touch()
+        project = Path(__file__).resolve().parents[1]
+        with patch.dict(os.environ, {"TB_PROFILE": str(profile), "TB_MAIL_INDEX_DB": str(self.root / "index.sqlite")}):
+            self.assertEqual(setup.build_initial_index(Path(sys.executable), project)["messages_added"], 2)
+            (profile / "ImapMail").rename(profile / "ImapMail.away")  # unmounted when setup runs again
+            result = setup.build_initial_index(Path(sys.executable), project)
+            self.assertEqual((result["status"], result["folders_kept"], result["messages_kept"]), ("built", 1, 1))
+            self.assertIn("set TB_PROFILE", result["notice"])
+            errors = io.StringIO()
+            with patch.object(setup, "build_initial_index", return_value=result), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(errors):
+                setup.main(["--home", str(self.home), "--project", str(self.project), "--python", sys.executable,
+                            "--clients", "none", "--apply"])
+            self.assertIn("Note: 1 indexed folder(s) with 1 message(s) were not found", errors.getvalue())
+
     def snap_profile(self):
         root = self.home / "snap/thunderbird/common/.thunderbird"
         (root / "abcd1234.default/ImapMail").mkdir(parents=True)
