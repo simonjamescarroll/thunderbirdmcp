@@ -203,13 +203,21 @@ def _check(query, folder, account_prefix, semantic, blocked, unread, starred) ->
             reason = "time_budget"
     conn = index.connect(read_only=True)
     try:
-        indexed_at = dict(conn.execute("SELECT folder, indexed_at FROM folders").fetchall())
+        recorded = {row["folder"]: row for row in conn.execute("SELECT folder, path, indexed_at FROM folders")}
     finally:
         conn.close()
-    indexed = max((indexed_at.get(f.name) or 0 for f in on_disk), default=0)
     newest_store = max((f.mtime for f in on_disk), default=0)
-    result = {"current": not stale and not state_stale, "last_indexed": _iso(indexed),
+    # Searched folders that are indexed and not on disk because their mail directory is
+    # not there (unmounted, say): their results cannot be called current.
+    found = {f.name for f in on_disk}
+    absent = sorted(index.store_absent(profile, (
+        name for name in recorded if name not in found and name.startswith(prefix)
+        and (not folder or folder.casefold() in name.casefold())), recorded, True))
+    indexed = max((recorded[name]["indexed_at"] or 0 for name in (*found, *absent) if name in recorded), default=0)
+    result = {"current": not stale and not state_stale and not absent, "last_indexed": _iso(indexed),
               "store_modified": _iso(newest_store), **result}
+    if absent:
+        result["absent"] = {"count": len(absent), "folders": absent[:EXAMPLES]}
     refreshed = len(stale_before - {f.name for f in stale})
     if refreshed:
         result["refreshed"] = refreshed

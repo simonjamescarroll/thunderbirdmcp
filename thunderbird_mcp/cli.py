@@ -417,12 +417,17 @@ def _unrefreshed(reason: str) -> str:
 def _freshness(fresh: dict) -> str:
     if fresh.get("error") and "current" not in fresh:
         return "Index freshness unknown: " + _safe(fresh["error"])
-    stale = fresh.get("stale")
-    if stale:
-        line = (f"Index: {stale['count']} changed folder(s) not refreshed ({_unrefreshed(stale['reason'])}): "
-                + ", ".join(_safe(name) for name in stale["folders"]) + ("…" if stale["count"] > len(stale["folders"]) else ""))
-    else:
-        line = "Index: up to date with Thunderbird's local mail"
+    def named(entry: dict) -> str:
+        return ", ".join(_safe(name) for name in entry["folders"]) + ("…" if entry["count"] > len(entry["folders"]) else "")
+
+    problems = []
+    if stale := fresh.get("stale"):
+        problems.append(f"{stale['count']} changed folder(s) not refreshed ({_unrefreshed(stale['reason'])}): "
+                        + named(stale))
+    if absent := fresh.get("absent"):
+        problems.append(f"the mail directory of {absent['count']} indexed folder(s) is missing, so they are "
+                        "searched as last indexed: " + named(absent))
+    line = "Index: " + (" · ".join(problems) or "up to date with Thunderbird's local mail")
     if fresh.get("refreshed"):
         line += f" · refreshed {fresh['refreshed']} folder(s) now"
     if fresh.get("state_stale"):

@@ -566,7 +566,9 @@ background build runs, when refresh is off, or when the policy does not permit
 is and reports `index_busy`. Each response carries a compact `freshness` block:
 whether the searched folders are current, when they were last indexed, the
 newest change to Thunderbird's local files, which folders still lack mail and
-why, and how many await a full refresh. A refresh error is reported there; the
+why, how many await a full refresh, and under `absent` the searched folders
+that are indexed but whose mail directory is not there now (they are searched
+as last indexed, and the block is then not `current`). A refresh error is reported there; the
 search still runs on the existing index. A changed Maildir folder counts as
 possibly holding new mail, even when only a flag (a file rename) changed.
 After upgrading, a large changed mbox gets the tail shortcut only once a full

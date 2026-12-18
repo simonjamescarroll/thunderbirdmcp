@@ -188,6 +188,10 @@
   account pointed to the MCP tool call `search_live_email(unread=True)` only;
   the notice now also gives the terminal command, `tbmail search --live
   --unread`.
+- A search no longer reports "up to date" for indexed folders whose mail
+  directory is missing while another store of the profile has folders: the
+  `freshness` block lists them under `absent`, is not `current`, and `tbmail
+  search` says that they are searched as last indexed.
 - The refresh the MCP server runs at its first start after an upgrade was
   announced to a search as "The search index is still being built … results
   may be incomplete". For an index that is already complete the notice now

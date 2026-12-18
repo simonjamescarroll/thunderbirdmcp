@@ -182,6 +182,34 @@ class FreshnessTests(MailFixture):
         with patch.object(freshness, "check", side_effect=AssertionError("must not check")):
             self.assertEqual(server.search_page(cursor=first["next_cursor"], limit=1)["freshness"], first["freshness"])
 
+    def test_indexed_folders_of_a_missing_mail_directory_are_not_called_current(self):
+        def wombat(**scope):
+            return server.search_email("wombat", semantic=False, deduplicate_threads=False, **scope)
+        self.search()  # indexes the mail that arrived
+        self.account = self.profile / "Mail" / "Local Folders"
+        self.account.mkdir(parents=True)
+        self.folder("Notes", [mail("note", subject="Note", body="Wombat note")])
+        self.refresh()
+        away = self.profile / "ImapMail.away"
+        (self.profile / "ImapMail").rename(away)  # unmounted for a moment; Local Folders is still there
+        for scope, count, absent in (({}, 3, 2), ({"folder": "INBOX"}, 1, 1)):
+            with self.subTest(scope=scope):
+                found = wombat(**scope)
+                self.assertEqual(found["count"], count)  # still searched, from the index as it is
+                fresh = found["freshness"]
+                self.assertFalse(fresh["current"])
+                self.assertEqual(fresh["absent"]["count"], absent)
+                self.assertIn("imap.example.test-1/INBOX", fresh["absent"]["folders"])
+                self.assertIsNotNone(fresh["last_indexed"])
+        args = cli.parser().parse_args(["search", "wombat", "--keyword", "--folder", "INBOX"])
+        self.assertIn("\nIndex: the mail directory of 1 indexed folder(s) is missing, so they are searched as last "
+                      "indexed: imap.example.test-1/INBOX · last indexed 2", cli.render(cli.dispatch(args), args))
+        # A search of the folders that are there says nothing of it, and all is well once it is back.
+        self.assertEqual((wombat(folder="Notes")["freshness"]["current"], "absent" in wombat(folder="Notes")["freshness"]),
+                         (True, False))
+        away.rename(self.profile / "ImapMail")
+        self.assertEqual((wombat()["freshness"]["current"], "absent" in wombat()["freshness"]), (True, False))
+
     def test_cli_mirrors_freshness_in_one_line_and_json(self):
         args = cli.parser().parse_args(["search", "platypus", "--keyword"])
         result = cli.dispatch(args)
