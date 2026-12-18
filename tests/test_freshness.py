@@ -823,6 +823,30 @@ class FreshnessTests(MailFixture):
         self.assertEqual(result["freshness"]["stale"]["reason"], "needs_background_refresh")
         self.assertEqual(self.search()["count"], 1)  # Small enough at the real rate.
 
+    def test_full_parse_needed_after_another_process_changed_the_folder_gets_the_budget_left_after_the_lock(self):
+        real, calls = index._tail_anchor, []
+
+        def an_old_version_reparses_while_this_pass_waits(*args):
+            calls.append(True)
+            if len(calls) == 2:
+                time.sleep(0.8)  # The lock wait, then reading the new anchor, took most of the budget.
+            anchor = real(*args)
+            if len(calls) == 1:
+                conn = sqlite3.connect(self.db)
+                conn.execute("UPDATE folders SET mtime=mtime-1 WHERE path=?", (str(self.inbox),))
+                conn.commit()
+                conn.close()
+            return anchor
+        # A full parse fits the budget planned for, not what is left of it.
+        with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "1"}), \
+                patch.object(index, "_tail_anchor", side_effect=an_old_version_reparses_while_this_pass_waits), \
+                patch.object(index, "SEARCH_PARSE_BYTES_PER_SECOND", 2 * self.inbox.stat().st_size), \
+                patch.object(index, "_iter_messages") as parsed:
+            result = self.search()
+        self.assertEqual(len(calls), 2)
+        parsed.assert_not_called()
+        self.assertEqual(result["freshness"]["stale"]["reason"], "needs_background_refresh")
+
     def test_tail_state_repair_is_retried_when_the_anchor_cannot_be_read(self):
         self.search()
         self.simulate_old_writer(self.inbox)

@@ -1038,6 +1038,8 @@ def reindex(
                     continue
                 if deadline is not None and not is_maildir and not full:
                     anchor = _tail_anchor(conn, folder, prior)
+                    # The lock wait and the anchor read came out of the budget.
+                    remaining = deadline - time.monotonic()
                     if (anchor is None and not only_state
                             and folder.size > remaining * SEARCH_PARSE_BYTES_PER_SECOND):
                         # Planned as a tail pass; the full parse it now needs
