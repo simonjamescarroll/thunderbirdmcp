@@ -182,6 +182,12 @@
   profile without mail folders, or under another profile than the indexed one,
   reports that as its one freshness message instead of "up to date" or a list
   of "changed folders".
+- A remote principal (HTTP transport) could read directories of the server in
+  the error of a failed background build, through `search_email` on an index
+  that was never built and through `reindex` (`previous_error`,
+  `last_background_build`), and in a refresh that failed on a file. Those
+  callers now get a message without paths; a local caller reads the error in
+  full.
 - `thunderbird-mcp-setup --apply` reports what its index build kept
   (`folders_kept`, `messages_kept` and the notice) and repeats the notice
   after the JSON report, as it does for a profile problem.

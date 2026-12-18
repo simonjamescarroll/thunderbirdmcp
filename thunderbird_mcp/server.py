@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 import datetime as dt
 import json
+import sqlite3
 import threading
 import time
 from email.utils import getaddresses
@@ -380,9 +381,23 @@ def _refresh_before_search(query: str, folder: str | None, account_prefix: str |
                             semantic=semantic, blocked=blocked, unread=unread, starred=starred)
 
 
+# A build or refresh error names profile folders, mail files or the index: an
+# operator at the terminal needs that, a remote principal never receives it.
+_REMOTE_BUILD_ERROR = ("the server could not read its Thunderbird profile or its index; its operator can run "
+                       "`tbmail status`")
+
+
+def _outcome_for_caller(outcome: dict) -> dict:
+    """A background build's outcome, with its error text only for a local caller."""
+    if "error" in outcome and _policy.current().principal is not None:
+        return {**outcome, "error": _REMOTE_BUILD_ERROR}
+    return outcome
+
+
 def _last_build_error() -> str | None:
     with _build_lock:
-        return (_build.get("outcome") or {}).get("error") if _build.get("finished") else None
+        outcome = (_build.get("outcome") or {}) if _build.get("finished") else {}
+    return _outcome_for_caller(outcome).get("error")
 
 
 def _unbuilt_index_message() -> str:
@@ -454,19 +469,18 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
             raise ValueError("Build the index first, then call reindex(embeddings=True)")
         result = _start_background_build(full)
         if last and "error" in last["outcome"]:
-            result["previous_error"] = last["outcome"]["error"]
+            result["previous_error"] = _outcome_for_caller(last["outcome"])["error"]
         if folder is not None:
             result["notice"] = (f"{folder} was not refreshed because a background build is running; "
                                 "call reindex with this folder again when it has finished.")
         return result
     try:
         stats = _index.reindex(full=full, folder=folder)
-    except (FileNotFoundError, _index.ProfileChanged):
+    except (OSError, _index.ProfileChanged, sqlite3.Error):
         if _policy.current().principal is None:
             raise
-        # These messages name profile folders, which remote principals never receive.
-        raise RuntimeError("The server's Thunderbird profile is missing, has no mail, or is not the one its "
-                           "index was built from. Its operator can run `tbmail status`.") from None
+        # These messages name profile folders and files, which remote principals never receive.
+        raise RuntimeError("Reindex failed: " + _REMOTE_BUILD_ERROR + ".") from None
     result = {"folders_indexed": stats.folders_indexed,
               "folders_unchanged": stats.folders_skipped,
               "messages_added": stats.messages_added, "seconds": stats.seconds,
@@ -495,7 +509,7 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
              **{key: value for key, value in compared.get(name, {}).items() if key != "indexed"}}
             for name, audit in sorted(stats.audits.items())]
     if last:
-        result["last_background_build"] = last["outcome"]
+        result["last_background_build"] = _outcome_for_caller(last["outcome"])
     if embeddings:
         import sys
         result["embeddings_added"] = _search.embed_missing(progress=lambda s: print(s, file=sys.stderr))

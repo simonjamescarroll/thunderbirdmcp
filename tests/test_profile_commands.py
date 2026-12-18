@@ -224,6 +224,39 @@ class ProfileCommandTests(unittest.TestCase):
                 status, text = self.run_cli("reindex", "--json")
             self.assertEqual((status, json.loads(text)["messages_added"]), (0, 1))
 
+    def test_remote_principals_receive_no_path_from_a_failed_build_either(self):
+        # What a background build left behind: both of its messages name directories of the server.
+        remote = policy.Policy(policy.current().profile, policy.current().tools, None, None, "remote-user")
+        for error in (f"No Thunderbird profile was found. Looked for profiles.ini in: {self.home}/.thunderbird.",
+                      f"This index was built from the Thunderbird profile {self.home}/a, but the profile in use is now "
+                      f"{self.home}/b."):
+            with self.subTest(error=error[:30]):
+                build = {"started": 1.0, "finished": 2.0, "folders_started": 0, "outcome": {"error": error}}
+                with patch.dict(server._build, build, clear=True):
+                    # The operator at the terminal still reads it in full.
+                    self.assertIn(str(self.home), server.search_email("anything", semantic=False)["error"])
+                    with patch.object(policy, "current", return_value=remote):
+                        unbuilt = server.search_email("anything", semantic=False)
+                        self.assertIn("Building the search index failed", unbuilt["error"])
+                        with patch.object(server, "_background_builds", True), \
+                                patch.object(server, "_start_background_build", return_value={"status": "started"}):
+                            started = server.reindex()
+                        self.snap_profile()
+                        with patch.object(server, "_background_builds", False):
+                            done = server.reindex()
+                        self.assertIn("previous_error", started)
+                        self.assertIn("error", done["last_background_build"])
+                        self.assertNotIn(str(self.home), json.dumps([unbuilt, started, done]))
+                    __import__("shutil").rmtree(self.home / SNAP)
+                    self.index.unlink()
+        # A refresh that fails on the server's own files says so without the file's name.
+        self.snap_profile()
+        with patch.object(policy, "current", return_value=remote), \
+                patch.object(index, "reindex", side_effect=PermissionError(13, "Permission denied", str(self.home / "x"))), \
+                self.assertRaises(RuntimeError) as refused:
+            server.reindex()
+        self.assertNotIn(str(self.home), str(refused.exception))
+
     def test_remote_principals_receive_no_profile_path(self):
         folder = self.snap_profile()
         remote = policy.Policy(policy.current().profile, policy.current().tools, None, None, "remote-user")
