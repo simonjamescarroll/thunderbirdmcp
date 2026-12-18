@@ -123,6 +123,31 @@ def _environment_prefix(account: str) -> str:
     return f"TB_ACCOUNT_{account.upper()}_"
 
 
+def _store_name(prefs: dict, server: str, host: str) -> str:
+    """The name the index gives the account's mail directory: the start of its folder names."""
+    prefix = f"mail.server.{server}."
+    directory = prefs.get(prefix + "directory-rel") or prefs.get(prefix + "directory", "")
+    return unquote(str(directory).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]) if directory else host
+
+
+def local_account(account: str | None = None) -> dict:
+    """The id and folder-name prefix of an account's local mail, whatever its type.
+
+    Local search needs nothing else, so Local Folders, POP3 and feed accounts
+    qualify as well as IMAP ones; account_config also requires IMAP and SMTP
+    settings, which live search, drafts and sending need.
+    """
+    prefs = _prefs()
+    account_id = _account_id(account, prefs)
+    server = prefs.get(f"mail.account.{account_id}.server", "")
+    if prefs.get(f"mail.server.{server}.type", "imap") == "imap":
+        return {key: account_config(account_id)[key] for key in ("account_id", "account_prefix")}
+    name = _store_name(prefs, server, prefs.get(f"mail.server.{server}.hostname", ""))
+    if not isinstance(name, str) or not name.strip("/"):
+        raise ValueError("Selected account has no local mail folder")
+    return {"account_id": account_id, "account_prefix": name.rstrip("/") + "/"}
+
+
 def account_config(account: str | None = None, identity: str | None = None) -> dict:
     """Return public settings for one account, never passwords or OAuth tokens.
 
@@ -195,9 +220,7 @@ def account_config(account: str | None = None, identity: str | None = None) -> d
     timeout = float(setting("NETWORK_TIMEOUT", "15"))
     if not 0 < timeout <= 60:
         raise ValueError("TB_NETWORK_TIMEOUT must be greater than 0 and at most 60 seconds")
-    directory = prefs.get(imap_prefix + "directory-rel") or prefs.get(imap_prefix + "directory", "")
-    local_dir = unquote(str(directory).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]) if directory else host
-    account_prefix = setting("IMAP_ACCOUNT_DIR", local_dir).rstrip("/") + "/"
+    account_prefix = setting("IMAP_ACCOUNT_DIR", _store_name(prefs, server, host)).rstrip("/") + "/"
     auth = {}
     for protocol, prefix, auth_key in (("imap", imap_prefix, "authMethod"), ("smtp", smtp_prefix, "authMethod")):
         method = str(setting(f"{protocol.upper()}_AUTH", "oauth2" if str(prefs.get(prefix + auth_key, "")) == "10" else "password")).lower()

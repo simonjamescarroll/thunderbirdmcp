@@ -83,7 +83,7 @@ def search_page(query: str = "", *, source: str = "local", limit: int = 20,
         diagnostics = {}
         state_complete = True
         if source == "local":
-            config = outgoing.account_config(account) if account else None
+            config = outgoing.local_account(account) if account else None
             selected = config["account_id"] if config else None
             policy.require("read", tool="search_page", account=selected)
             if selected:

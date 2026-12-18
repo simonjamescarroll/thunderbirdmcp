@@ -134,6 +134,7 @@ def _registry(prefs: dict) -> list[dict]:
                           "read_only": pref("readOnly") is True, "disabled": pref("disabled") is True,
                           "store": "local" if kind == "storage" else "cache",
                           "cache_enabled": pref("cache.enabled") is True,
+                          "file": str(pref("uri", "")).lower().startswith("file:"),
                           "identity_key": pref("imip.identity.key")})
     return calendars
 
@@ -451,8 +452,10 @@ def list_calendars(account: str | None = None) -> dict:
         if "error" in store:
             entry.update(available=False, reason=store["error"], event_count=None, store_modified=None)
         elif calendar["store"] == "cache" and not calendar["cache_enabled"] and calendar["id"] not in store["counts"]:
-            entry.update(available=False, event_count=None, store_modified=None,
-                         reason="Thunderbird keeps no offline copy of this network calendar")
+            entry.update(available=False, event_count=None, store_modified=None, reason=(
+                "Thunderbird reads this calendar from its .ics file and keeps no copy in its calendar store, "
+                "which is all these tools read" if calendar["file"]
+                else "Thunderbird keeps no offline copy of this network calendar"))
         else:
             entry.update(available=True, event_count=store["counts"].get(calendar["id"], 0),
                          store_modified=store["modified"])

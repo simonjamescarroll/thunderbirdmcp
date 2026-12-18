@@ -171,12 +171,45 @@
   messages: when a search word finds nothing, not even as the start of a word,
   it also matches such a word one edit away. Corrections towards words in three
   or more messages are unchanged.
+- Local search returns at most 5 results by meaning alone (`match_type:
+  meaning`), the closest by cosine, in `auto` and `any`, and only for a query
+  at least one of whose words (other than common words, or its spelling
+  correction, a quoted phrase or a `subject:` term) occurs in the searched
+  mail; otherwise `diagnostics.warnings` says that no search word occurs there.
+  On a real mailbox of tens of thousands of messages most nonsense strings
+  returned 1–20 results by meaning: the closest of that many messages stands
+  several standard deviations above the mean even for noise, so the two
+  thresholds alone let more through as a mailbox grows. Related results by
+  keywords are not capped.
+- `search_email`, `search_page` and `list_folders` accept a Local Folders, POP3
+  or feed account as `account`; they raised "Selected account is not an IMAP
+  account". Live search, drafts and sending still require IMAP and SMTP.
+- Upgrading: the MCP server records the tail state an upgraded index lacks by
+  running one refresh without a deadline in the background at startup, when an
+  indexed mbox has none. Until then (and with `tbmail` alone, which never
+  starts it) a change to an mbox over about 6 MB is reported as
+  `needs_background_refresh`; `tbmail reindex` records it at once.
 - Event edits and deletions and task reads no longer need the native companion;
   task changes still do.
 - `create_event` limits the description to what fits one iCalendar line after
   escaping (16,372 characters, counting newlines, commas, semicolons and
   backslashes twice) instead of 20,000, so every event it writes can be read
   back, edited and deleted.
+
+### Fixed
+
+- A full refresh also removes messages of folders that are neither on disk nor
+  recorded as indexed, which an index upgraded from schema 3 could keep: they
+  were still found by search and counted as `unknown_messages` by state
+  filters. It removes them under the same conditions as missing folders (never
+  at search time; a run limited to some folders still judges every discovered
+  folder), and `reindex` reports `folders_removed` and `messages_removed`. The
+  state note no longer says a reindex reads their state: it says which unknown
+  messages are in folders not visited yet and which in folders the index has no
+  record of.
+- `list_calendars` gives a calendar read from a local `.ics` file, with no
+  copy in Thunderbird's calendar store, its own reason instead of "no offline
+  copy of this network calendar".
 
 ## 0.6.0 — 2026-12-14
 

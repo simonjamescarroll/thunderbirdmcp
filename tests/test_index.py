@@ -5,12 +5,13 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import index
+from thunderbird_mcp import index, search
 
 
 def mail(mid="one", subject="Project update", body="A synthetic project message.", **headers):
@@ -28,6 +29,24 @@ def mail(mid="one", subject="Project update", body="A synthetic project message.
             msg[name] = value
     msg.set_content(body)
     return msg
+
+
+class FakeClock:
+    """Stands in for time.monotonic; only a test's simulated slow step moves it.
+
+    Patch it over ``time.monotonic`` itself, so every module reads the same
+    clock: a time budget is then spent exactly where the test says, however
+    slow the machine. SQLite's lock waits still take real time.
+    """
+
+    def __init__(self):
+        self.now = time.monotonic()
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
 
 
 class MailFixture(unittest.TestCase):
@@ -315,6 +334,63 @@ class FolderScopedReindexTests(MailFixture):
         self.assertTrue(index.build_incomplete(self.db))
         self.refresh()
         self.assertFalse(index.build_incomplete(self.db))
+
+
+class OrphanedRowsTests(MailFixture):
+    """Rows whose folder has neither a folder record nor a file, as an upgraded index can hold."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder("INBOX", [mail("in1", "Inbox one")])
+        self.archive = self.folder("Archive", [mail("ar1", "Archive one", **{"In-Reply-To": "<in1@example.test>"})])
+        self.refresh()
+        self.forget("example.test/Archive")
+
+    def forget(self, name):
+        conn = index.connect(self.db)
+        conn.execute("DELETE FROM folders WHERE folder=?", (name,))
+        conn.commit()
+        conn.close()
+
+    def links(self):
+        conn = index.connect(self.db, read_only=True)
+        try:
+            return conn.execute("SELECT count(*) FROM message_links").fetchone()[0]
+        finally:
+            conn.close()
+
+    def folders(self):
+        return sorted({row["folder"] for row in self.rows()})
+
+    def test_full_refresh_removes_rows_of_a_folder_with_no_record_and_no_file(self):
+        self.archive.unlink()
+        Path(str(self.archive) + ".msf").unlink()
+        self.assertEqual(self.links(), 1)
+        # Not at search time.
+        self.refresh(deadline=time.monotonic() + 30)
+        self.assertEqual(self.folders(), ["example.test/Archive", "example.test/INBOX"])
+        # Its state cannot be read: the note says what a reindex does about it.
+        found = search.search("", use=("fts",), db_path=self.db, unread=True)
+        self.assertIn("1 are in folders the index has no record of", found.diagnostics["state"]["note"])
+        self.assertNotIn("has not visited yet", found.diagnostics["state"]["note"])
+        # A missing profile is an error, not a profile without folders.
+        with patch.dict(os.environ, {"TB_PROFILE": str(self.root / "missing")}), self.assertRaises(FileNotFoundError):
+            index.reindex(db_path=self.db)
+        self.assertEqual(self.folders(), ["example.test/Archive", "example.test/INBOX"])
+        stats = self.refresh(folder="example.test/INBOX")
+        self.assertEqual((stats.folders_removed, stats.messages_removed), (1, 1))
+        self.assertEqual(self.folders(), ["example.test/INBOX"])
+        self.assertEqual(self.links(), 0)
+        self.assertEqual(self.refresh().folders_removed, 0)
+
+    def test_rows_of_a_folder_still_on_disk_are_kept_and_reindexed(self):
+        # A run limited to other folders must not take an unlisted folder for a gone one.
+        stats = self.refresh(only={"example.test/INBOX"})
+        self.assertEqual((stats.folders_removed, stats.messages_removed), (0, 0))
+        self.assertEqual(self.folders(), ["example.test/Archive", "example.test/INBOX"])
+        archive_id = next(row["id"] for row in self.rows() if row["folder"] == "example.test/Archive")
+        self.assertEqual(self.refresh().folders_indexed, 1)
+        self.assertEqual(next(row["id"] for row in self.rows() if row["folder"] == "example.test/Archive"), archive_id)
 
 
 if __name__ == "__main__":

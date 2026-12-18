@@ -397,6 +397,14 @@ list, so it can return fewer results than the limit, or none.
   query's average over the mailbox (or the searched account; this second
   condition applies from 100 embedded messages). Phrases, `subject:` terms and
   filters still apply to them.
+- Results by meaning alone (`match_type: meaning`) are capped at the 5 closest,
+  in every mode and at any mailbox size: every query has nearest neighbours,
+  and on a large mailbox ever more of them pass both thresholds. They are
+  returned only when at least one query word other than common words like
+  "the" (or its spelling correction, a quoted phrase or a `subject:` term)
+  occurs somewhere in the searched mail, so a made-up word or a stray string
+  finds nothing; `diagnostics.warnings` then says so. Results related by their
+  words (`some_terms`) are not capped.
 - `match` (`--match`) selects the tiers: `auto` (default) as above; `all` only
   messages with every word, never related ones; `any` both, exact first.
 - Each result has `match_type`: `all_terms`, `some_terms` or `meaning`.
@@ -494,7 +502,10 @@ row of the folders it covers.
 Deletions that Thunderbird writes in place and status flags outside such a
 search do not make results stale; they, attachment text and folders that
 disappeared are handled by the next full refresh (`tbmail reindex` or the
-timer), which keeps the IDs of mail indexed at search time. A search-time refresh never deletes another folder's
+timer), which keeps the IDs of mail indexed at search time. That refresh also
+drops messages of folders that are neither on disk nor recorded as indexed
+(an index upgraded from an earlier version can hold such rows), and its result
+reports `folders_removed` and `messages_removed`. A search-time refresh never deletes another folder's
 messages. Nothing is refreshed, and the index schema is not upgraded, while a
 background build runs, when refresh is off, or when the policy does not permit
 `reindex`. If another process holds the index, the search uses the index as it
@@ -505,7 +516,11 @@ why, and how many await a full refresh. A refresh error is reported there; the
 search still runs on the existing index. A changed Maildir folder counts as
 possibly holding new mail, even when only a flag (a file rename) changed.
 After upgrading, a large changed mbox gets the tail shortcut only once a full
-refresh has indexed it with this version. Just-indexed mail is found by
+refresh has indexed it with this version: the MCP server runs that refresh in
+the background when it starts and finds an indexed mbox without it (a plain
+`tbmail reindex` does the same; it takes about a second when little changed).
+Until it has run, a change to an mbox over about 6 MB (2 MiB/s for the default
+3-second budget) is reported as `needs_background_refresh`. Just-indexed mail is found by
 keywords; semantic matching includes it after `thunderbird-mcp-embed` runs.
 
 `search_email(live_inbox=true)` / `tbmail search --live-inbox` also asks each
@@ -671,7 +686,9 @@ Sending supports international display names and ASCII mailbox addresses.
 Outgoing attachments are capped at 25 MiB total; local MIME export at 100 MiB.
 Account selectors accept a Thunderbird account ID or a unique primary identity
 email configured in Thunderbird. Use the account ID when overriding the sending
-address. Local account filtering uses its Thunderbird storage directory. Never
+address. Local account filtering uses its Thunderbird storage directory, so
+`search_email`, `search_page` and `list_folders` also accept a Local Folders,
+POP3 or feed account; live search, drafts and sending still need IMAP and SMTP. Never
 put credentials, exported mail, or index/outbox databases in source control.
 
 ## OAuth accounts
