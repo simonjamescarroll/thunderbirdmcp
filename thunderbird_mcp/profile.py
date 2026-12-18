@@ -90,7 +90,8 @@ def _listed_profiles(root: Path) -> tuple[list[Path], Path | None]:
     """
     # Profile names and paths can contain literal percent signs. Thunderbird
     # skips a UTF-8 byte order mark, which Windows editors add.
-    cfg = configparser.ConfigParser(interpolation=None)
+    # Thunderbird's own parser takes a repeated key or section and lets the last value stand.
+    cfg = configparser.ConfigParser(interpolation=None, strict=False)
     with (root / "profiles.ini").open(encoding="utf-8-sig") as stream:
         cfg.read_file(stream)
 
@@ -116,7 +117,7 @@ def _listed_profiles(root: Path) -> tuple[list[Path], Path | None]:
                 profiles.append(path)
                 if values.get("Default") == "1":
                     marked = path
-    installs.discard(None)
+    # An installation without a default disagrees with one that names a profile.
     installed = installs.pop() if len(installs) == 1 else None
     return profiles, installed if installed in profiles else marked
 

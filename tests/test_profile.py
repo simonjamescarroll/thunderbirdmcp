@@ -131,7 +131,11 @@ class ProfileTests(unittest.TestCase):
             (listed + "[InstallABCDEF0123456789]\nDefault=large.default-release\n", None),
             # Two installations disagree, so neither is known to be the one in use.
             (listed + "[Install01]\nDefault=small.default\n[Install02]\nDefault=large.default-release\n", None),
-            (listed + "[Install01]\nDefault=missing.default\n[Install02]\nDefault=\n", None),
+            # An installation without a default disagrees with one that names a profile.
+            (listed + "[Install01]\nDefault=small.default\n[Install02]\nDefault=\n", None),
+            (listed + "[Install01]\nDefault=small.default\n[Install02]\nLocked=1\n", None),
+            # Thunderbird's own parser takes a repeated key or section; the last value counts.
+            (listed + "[Profile1]\nName=b\nName=again\nIsRelative=1\nPath=large.default-release\n", None),
             (marked, small),
             # An installation's own default is what Thunderbird opens, before Default=1.
             (marked + "[Install01]\nDefault=large.default-release\n", None),

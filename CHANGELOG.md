@@ -190,6 +190,10 @@
   profile without mail folders, or under another profile than the indexed one,
   reports that as its one freshness message instead of "up to date" or a list
   of "changed folders".
+- A `profiles.ini` with a repeated key or section, which Thunderbird accepts,
+  was rejected as unreadable, and an `[Install…]` section without a default
+  was ignored when another named one, so that profile was reported as
+  Thunderbird's default although the installations disagree.
 - A `folderCache.json` nested deeper than the JSON parser takes (a few
   hundred kilobytes of brackets are enough) raised through `search_email`,
   `mail_status` and `list_folders`. The file is optional: it is now ignored on
