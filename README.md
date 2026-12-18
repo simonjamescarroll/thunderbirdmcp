@@ -493,7 +493,7 @@ the limit is rolled back. One message's MIME parsing cannot be interrupted, so
 a single very large message can overrun the budget by that parse. Search-time
 refreshes of mbox mail do not extract attachment text or names: `freshness` says
 so, and the next full refresh adds them. A search-time full parse that changed no
-indexed message counts as a full refresh, so a moved profile is parsed once. Maildir folders refreshed at search
+indexed message counts as a full refresh, so a profile reached by another path (a link) is parsed once. Maildir folders refreshed at search
 time are parsed as usual, including attachment extraction, which can overrun the
 budget by up to ten seconds per PDF (see the limits below).
 

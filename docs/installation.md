@@ -143,33 +143,47 @@ tbmail status
 ```
 
 An index belongs to the profile it was built from, and records that profile's
-folder (its resolved path, so a link to it is the same profile). If another
-profile is in use later (a different `TB_PROFILE`, or another location that
-Thunderbird has used more recently), `tbmail reindex`, the `reindex` tool, the
-refresh the server runs at start and the refresh before a search stop instead
-of replacing the indexed mail, and searches go on reading the index as it is.
-Where the mail is kept does not decide this: two profiles may share an account
-directory, and a profile may move its own. The message names both profiles, and
-`tbmail status` shows the first as `index.built_from`. Then either keep the
-index or rebuild it:
+folder. If another profile is in use later (a different `TB_PROFILE`, or
+another location that Thunderbird has used more recently), `tbmail reindex`, the
+`reindex` tool, the refresh the server runs at start and the refresh before a
+search stop instead of replacing the indexed mail, and searches go on reading
+the index as it is. Only that record decides. Where the mail is kept does not:
+two profiles may share an account directory, and a profile may move its own.
+Folder names do not either: every profile has an Inbox. The recorded and the
+current folder are compared as directories, so a link to the profile, or
+another spelling of its path on a file system that ignores case, is the same
+profile. The message names both profiles, and `tbmail status` shows the first
+as `index.built_from`. Then either keep the index or rebuild it:
 
 ```bash
 export TB_PROFILE=/path/to/the/profile/the/index/was/built/from   # keep it
 tbmail reindex --full                                             # or rebuild from the profile now in use
 ```
 
-A profile that was moved or renamed carries on without a rebuild when nothing
-is left at the recorded place and every indexed folder is found in the profile
-now in use: its folders are parsed once at the new place and the record is
-updated. If folders were also added to or removed from the index's set in
-between, or the old place is only unavailable (a volume that is not mounted),
-the refresh stops as above; `tbmail reindex --full` rebuilds.
+`tbmail reindex --full` for another profile discards the old profile's index
+first, in the step that records the new one, and then indexes; if it is
+interrupted, the index is the new profile's, incomplete, and a plain
+`tbmail reindex` completes it. Embeddings of the discarded mail are ignored by
+search and removed the next time embeddings are built (`tbmail reindex
+--embeddings`). A refresh that is running for the old profile at that moment
+stops. A full rebuild from a profile without any mail folder leaves an empty
+index that belongs to no profile.
 
-An index built before the profile was recorded is taken over once: by the
-profile whose own `ImapMail` or `Mail` holds one of its folders, or, when its
-folders are all in account directories outside any profile, by the profile in
-use. If its folders lie in another profile (one that has a `prefs.js`, or one
-that is not on disk), the refresh stops as above.
+A profile folder that was moved or renamed is another directory as far as the
+index can tell, so the refresh stops with the same message; run
+`tbmail reindex --full` once at the new place. The same goes for an index file
+copied to another computer: it carries the path of the profile it was built
+from, and if a different profile happens to have that very path there, nothing
+tells them apart. Build the index on the machine it is used on.
+
+An index built before the profile was recorded (0.7.1 and earlier) is taken
+over at its first refresh by the profile that reads the files it was built
+from: at least one indexed folder must be, as a file, one of the folders found
+for the profile in use, and every other indexed folder must lie in one of that
+profile's mail directories (a folder deleted or emptied since does). A profile
+that has not changed since the upgrade is therefore taken over without a word.
+Otherwise the refresh stops, names an indexed folder that is not the
+profile's, and offers the same two ways out.
 
 Notes for confined installations:
 

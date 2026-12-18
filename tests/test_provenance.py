@@ -290,6 +290,15 @@ class ProvenanceTests(unittest.TestCase):
                 stats = self.build()
                 self.assertEqual(self.subjects(), ["External inbox", "Later note", "Work inbox", "Work note"])
                 self.assertEqual((stats.folders_kept, self.origin()), (0, str(self.a)))
+        # With the profile's ImapMail not mounted at that first refresh: taken over all the same, and its mail kept.
+        self.db.unlink()
+        self.build()
+        self.forget_origin(schema_3=True)
+        away = self.a / "ImapMail.away"
+        (self.a / "ImapMail").rename(away)
+        stats = self.build()
+        self.assertEqual((stats.messages_removed, stats.folders_kept, self.origin()), (0, 1, str(self.a)))
+        away.rename(self.a / "ImapMail")
         # At search time too, on a fresh copy of that upgraded index.
         self.db.unlink()
         (self.a / "Mail/Local Folders/Later").unlink()
