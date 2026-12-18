@@ -467,6 +467,16 @@ plus versions, hashes, the machine, setup timings and the Gloda checks.
   hand-written messages are easier than real questions about real mail.
 - **Small.** 3,193 messages and 10 to 12 queries per category. Nothing here
   shows how either tool behaves at 100,000 messages.
+- **The negative-query result did not carry over to real mail.** After the
+  second run, this project's code at that commit was tried on one real mailbox
+  of about 59,000 messages (43,600 embedded). In default mode 34 of 40 random
+  nonsense strings returned 1 to 20 results by meaning; keyword mode returned
+  none. The semantic thresholds had been set on this page's 3,193-message
+  mailbox, and the best score among N messages rises with N. The project now
+  returns results by meaning alone only when a query word occurs in the mail,
+  and at most five of them; on the same real mailbox 2 of 40 nonsense strings
+  then returned results, five each. That check is one mailbox, run by this
+  project's side, with no raw data published.
 - **One machine, one Thunderbird version, one release of each tool**, on
   Linux, with one date. This project ranks newer mail slightly higher, so its
   ranking can shift as the fixed message dates age.
@@ -552,3 +562,11 @@ harness makes to it:
   the calibration queries.
 - **Add-on side.** It was run again on 18 December with the same release, files
   and settings. Every returned result was identical to the first run.
+- **After the published second run.** The change described under
+  [Limits](#limits) (results by meaning alone need a query word that occurs in
+  the mail, and are capped at five) was made after the published run and after
+  its failure on a real mailbox was seen. This project's side was run against
+  the 99 queries once more with it: two paraphrase queries return 5 results
+  where they returned 8 and 6, and no score in the tables changes at two
+  decimals. The published tables and raw results are from before that change
+  (commit `f8d14dd`).
