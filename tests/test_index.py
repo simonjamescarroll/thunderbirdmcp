@@ -393,5 +393,101 @@ class OrphanedRowsTests(MailFixture):
         self.assertEqual(next(row["id"] for row in self.rows() if row["folder"] == "example.test/Archive"), archive_id)
 
 
+class AbsentStoreTests(MailFixture):
+    """A folder that is not on disk is gone only if the mail store that held it is there to say so."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder("INBOX", [mail("in1", "Inbox one"), mail("in2", "Inbox two")])
+        self.folder("Archive", [mail("ar1", "Archive one")])
+        self.imap, self.account = self.account, self.profile / "Mail" / "Local Folders"
+        self.account.mkdir(parents=True)
+        self.folder("Notes", [mail("note", "A note")])
+        self.account = self.imap
+        self.refresh()
+
+    def folders(self):
+        return sorted({row["folder"] for row in self.rows()})
+
+    def outcome(self, stats):
+        return stats.folders_removed, stats.messages_removed, stats.folders_kept, stats.messages_kept
+
+    def test_another_profile_without_mail_removes_nothing(self):
+        # TB_PROFILE set in the shell that built the index but not for this process,
+        # and auto-detection finds an empty profile.
+        other = self.root / "stub.default"
+        other.mkdir()
+        before = self.rows()
+        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=other, full=True)), (0, 0, 3, 4))
+        self.assertEqual(self.rows(), before)
+        # The right profile again: nothing to re-parse, nothing lost.
+        stats = self.refresh()
+        self.assertEqual((stats.folders_indexed, stats.messages_added, *self.outcome(stats)), (0, 0, 0, 0, 0, 0))
+
+    def test_another_profile_with_mail_replaces_the_index(self):
+        other = self.root / "other.default"
+        self.account = other / "ImapMail" / "elsewhere.test"
+        self.account.mkdir(parents=True)
+        self.folder("INBOX", [mail("new", "Other profile")])
+        self.assertEqual(self.outcome(index.reindex(db_path=self.db, profile=other)), (3, 4, 0, 0))
+        self.assertEqual(self.folders(), ["elsewhere.test/INBOX"])
+
+    def test_missing_mail_directory_keeps_its_folders_and_a_deleted_folder_still_goes(self):
+        away = self.profile / "ImapMail.away"
+        (self.profile / "ImapMail").rename(away)  # unmounted, or moved for a moment
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 2, 3))
+        self.assertEqual(len(self.rows()), 4)
+        away.rename(self.profile / "ImapMail")
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 0, 0))
+        # Thunderbird deleted the folder: its file is gone, its mail directory is not.
+        (self.imap / "Archive").unlink()
+        self.assertEqual(self.outcome(self.refresh()), (1, 1, 0, 0))
+        self.assertEqual(self.folders(), ["Local Folders/Notes", "example.test/INBOX"])
+
+    def test_account_directory_named_by_the_profile_but_absent_keeps_its_folders(self):
+        prefs = self.profile / "prefs.js"
+        prefs.write_text('user_pref("mail.server.server1.directory-rel", "[ProfD]ImapMail/example.test");\n')
+        away = self.profile / "example.test.away"
+        self.imap.rename(away)
+        self.assertEqual(self.outcome(self.refresh()), (0, 0, 2, 3))
+        # The account was removed from Thunderbird, mail included: nothing names its directory any more.
+        prefs.write_text("")
+        self.assertEqual(self.outcome(self.refresh()), (2, 3, 0, 0))
+        self.assertEqual(self.folders(), ["Local Folders/Notes"])
+
+    def test_moved_profile_with_a_stale_absolute_directory_still_drops_a_deleted_folder(self):
+        # prefs.js names the account's directory twice; after a move only the relative entry is right.
+        (self.profile / "prefs.js").write_text(
+            'user_pref("mail.server.server1.directory-rel", "[ProfD]ImapMail/example.test");\n'
+            f'user_pref("mail.server.server1.directory", "{self.profile}/ImapMail/example.test");\n')
+        moved = self.root / "moved"
+        self.profile.rename(moved)
+        (moved / "ImapMail" / "example.test" / "Archive").unlink()
+        stats = index.reindex(db_path=self.db, profile=moved)
+        self.assertEqual(self.outcome(stats), (1, 1, 0, 0))
+        self.assertEqual(self.folders(), ["Local Folders/Notes", "example.test/INBOX"])
+
+    def test_mail_directory_that_cannot_be_looked_at_counts_as_absent_and_raises_nothing(self):
+        (self.profile / "prefs.js").write_text(
+            f'user_pref("mail.server.server9.directory", "{self.root}/unreadable/acct");\n')
+        (self.imap / "Archive").unlink()
+
+        def is_dir(path):
+            if "unreadable" in str(path):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+        real = Path.is_dir
+        with patch.object(Path, "is_dir", is_dir):
+            self.assertEqual(self.outcome(self.refresh()), (1, 1, 0, 0))
+        self.assertFalse(index.build_incomplete(self.db))
+
+    def test_emptied_profile_drops_its_own_folders(self):
+        # Every folder of this very profile is gone while its mail directories remain.
+        for path in (self.imap / "INBOX", self.imap / "Archive", self.profile / "Mail" / "Local Folders" / "Notes"):
+            path.unlink()
+        self.assertEqual(self.outcome(self.refresh()), (3, 4, 0, 0))
+        self.assertEqual(self.rows(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

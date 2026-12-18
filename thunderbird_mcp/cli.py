@@ -395,12 +395,26 @@ def _json(result: dict) -> str:
     return "".join(f"\\u{ord(c):04x}" if 127 <= ord(c) <= 159 else c for c in raw)
 
 
+# Why a search did not refresh a changed folder, and what to do about it, in a terminal's words.
+_UNREFRESHED = {
+    "needs_background_refresh": "too large to refresh during a search; run `tbmail reindex`",
+    "time_budget": "not done within the search's time limit; run `tbmail reindex`",
+    "disabled": "refreshing before a search is off; run `tbmail reindex`",
+    "index_busy": "another process is using the index; search again shortly",
+    "changed_during_read": "changed while it was read; search again",
+}
+
+
+def _unrefreshed(reason: str) -> str:
+    return _UNREFRESHED.get(reason, _safe(reason))
+
+
 def _freshness(fresh: dict) -> str:
     if fresh.get("error") and "current" not in fresh:
         return "Index freshness unknown: " + _safe(fresh["error"])
     stale = fresh.get("stale")
     if stale:
-        line = (f"Index: {stale['count']} changed folder(s) not refreshed ({_safe(stale['reason'])}): "
+        line = (f"Index: {stale['count']} changed folder(s) not refreshed ({_unrefreshed(stale['reason'])}): "
                 + ", ".join(_safe(name) for name in stale["folders"]) + ("…" if stale["count"] > len(stale["folders"]) else ""))
     else:
         line = "Index: up to date with Thunderbird's local mail"
@@ -408,10 +422,11 @@ def _freshness(fresh: dict) -> str:
         line += f" · refreshed {fresh['refreshed']} folder(s) now"
     if fresh.get("state_stale"):
         state = fresh["state_stale"]
-        line += (f" · read/starred state not current in {state['count']} folder(s) ({_safe(state['reason'])}): "
+        line += (f" · read/starred state not current in {state['count']} folder(s) ({_unrefreshed(state['reason'])}): "
                  + ", ".join(_safe(name) for name in state["folders"]))
     if fresh.get("pending_full_refresh"):
-        line += f" · {fresh['pending_full_refresh']} folder(s) await a full refresh for in-place changes"
+        line += (f" · {fresh['pending_full_refresh']} folder(s) await a full refresh (`tbmail reindex`) "
+                 "for in-place changes")
     line += f" · last indexed {_safe(fresh.get('last_indexed') or 'never')}"
     for key in ("error", "note", "attachments_pending", "hint"):
         if fresh.get(key):
@@ -445,6 +460,9 @@ def render(result: dict, args: argparse.Namespace) -> str:
             lines.append("Folder: " + _safe(result.get("folder", "INBOX")))
         if result.get("notice"):
             lines.append(_safe(result["notice"]))
+        # Said before the results: a hit for another word than the one typed looks wrong otherwise.
+        for typed, used in result.get("diagnostics", {}).get("spelling_corrections", {}).items():
+            lines.append(f'Also searched for "{_safe(used)}", the closest word in the mail to "{_safe(typed)}".')
         for row in result.get("results", []):
             lines.append(f"\n{_safe(row.get('id') or '')}  {_safe(row.get('date', ''))}  {_safe(row.get('subject', ''))}")
             lines.append(f"  From: {_safe(row.get('from', row.get('sender', '')))} · {_safe(row.get('folder', ''))}")

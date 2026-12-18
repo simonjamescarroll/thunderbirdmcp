@@ -465,8 +465,8 @@ class StateRefreshTests(StateFixture):
         self.assertNotIn("state_refreshed", result["freshness"])
         args = cli.parser().parse_args(["search", "--unread", "--keyword"])
         with patch.dict(os.environ, {"TB_SEARCH_REFRESH_SECONDS": "0"}):
-            self.assertIn("read/starred state not current in 1 folder(s) (disabled): Local Folders/Saved",
-                          cli.render(cli.dispatch(args), args))
+            self.assertIn("read/starred state not current in 1 folder(s) (refreshing before a search is off; "
+                          "run `tbmail reindex`): Local Folders/Saved", cli.render(cli.dispatch(args), args))
         self.assertEqual(self.find(unread=True, deduplicate_threads=False)["count"], 1)  # With time, it catches up.
         self.assertEqual(self.state()["<unread@example.test>"], (0, 0))
 
@@ -821,6 +821,7 @@ class StateSearchTests(StateFixture):
         self.assertEqual(state["excluded_accounts"], ["account1"])
         self.assertEqual((state["excluded_messages"], state["searched_messages"], state["unknown_messages"]), (2, 4, 0))
         self.assertIn("search_live_email(unread=True)", state["notice"])
+        self.assertIn("`tbmail search --live --unread`", state["notice"])  # the terminal's own words
         self.assertNotIn("note", state)
         # The same sentence at the top of the response, where a few local hits cannot hide it.
         self.assertEqual(result["notice"], state["notice"])
@@ -862,6 +863,7 @@ class StateSearchTests(StateFixture):
                 self.assertEqual((result["count"], result["results"]), (0, []))
                 self.assertIn("Not searched: account1", result["error"])
                 self.assertIn("search_live_email(unread=False, starred=True)", result["error"])
+                self.assertIn("`tbmail search --live --read --starred`", result["error"])
         args = cli.parser().parse_args(["search", "--starred", "--keyword", "--folder", "INBOX"])
         self.assertTrue(cli.render(cli.dispatch(args), args).startswith("Error: Not searched: account1"))
         # A scope that holds nothing is simply empty.

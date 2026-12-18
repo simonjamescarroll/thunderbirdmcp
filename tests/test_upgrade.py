@@ -52,6 +52,26 @@ class UpgradedIndexStartupTests(MailFixture):
             server.main([])
         started.assert_not_called()
 
+    def test_server_start_under_another_profile_keeps_the_index_and_says_so(self):
+        # The index was built with TB_PROFILE set in a shell; the MCP client starts
+        # the server without it and an empty profile is found instead.
+        self.downgrade_to_version_3()
+        other = self.root / "stub.default"
+        other.mkdir()
+        with patch.dict(os.environ, {"TB_PROFILE": str(other)}):
+            self.start()
+            outcome = server._build["outcome"]
+            self.assertEqual((outcome["folders_kept"], outcome["messages_kept"]), (2, 2))
+            self.assertIn("set TB_PROFILE", outcome["notice"])
+            found = server.search_email("wombat", semantic=False, deduplicate_threads=False)
+            self.assertEqual(found["count"], 2)
+            self.assertIn("has no mail folders", found["freshness"]["error"])
+            self.assertNotIn("current", found["freshness"])
+            again = server.reindex()
+            self.assertEqual((again["folders_kept"], again["messages_kept"]), (2, 2))
+            self.assertIn("set TB_PROFILE", again["notice"])
+        self.assertEqual(server.search_email("wombat", semantic=False, deduplicate_threads=False)["freshness"]["current"], True)
+
     def test_no_refresh_at_start_where_indexing_is_not_permitted(self):
         self.downgrade_to_version_3()
         with patch.dict(os.environ, {"TB_MCP_TOOLS": "search_email"}), \

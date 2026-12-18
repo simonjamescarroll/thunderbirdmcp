@@ -57,7 +57,7 @@ tools, set `TB_MCP_TOOLSETS` (see [profiles and toolsets](#profiles-and-toolsets
 | Accounts and access | Multiple accounts, BYO OAuth enrollment, enforced tool profiles/allowlists and optional authenticated Streamable HTTP. |
 | Calendars and invitations | Read-only calendar listing, recurrence-expanded events, event details and tasks from Thunderbird's local stores; parse mailed invitations and draft accept/decline/tentative replies to the organizer; create single events with attendees, edit non-recurring events and delete events or whole series on Thunderbird's CalDAV calendars after a preview. |
 | Contacts and filters | Read-only address book search and contact details (all emails in preference order, phones, organization, mailing lists) and each account's message filters, straight from the profile files. |
-| Optional add-on bridge (experimental, Linux) | With our small add-on installed and Thunderbird running: search, read and open compose windows for review through Thunderbird's own signed-in accounts, with no stored credentials. It searches what Thunderbird holds locally, not the server, and it cannot send. See [the bridge guide](docs/bridge.md). |
+| Optional add-on bridge (experimental, Linux) | With our small add-on installed and Thunderbird running: search, read and open compose windows for review through Thunderbird's own signed-in accounts, with no stored credentials. It searches what Thunderbird holds locally, not the server, and it cannot send. Not for Snap or Flatpak builds of Thunderbird, which are confined. See [the bridge guide](docs/bridge.md). |
 | Thunderbird desktop | Task changes, contact and filter changes, and settings only through a separate third-party [native companion](docs/native-integration.md), pinned one release behind upstream and not exercised by this project against a real Thunderbird. |
 
 Local indexing and document extraction run on your machine; content returned to a
@@ -375,7 +375,12 @@ include `from:`, `to:`, `folder:`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`,
 `is:starred`, `is:unstarred`; `before:` is exclusive.
 
 A search returns the messages that match the whole query and does not pad the
-list, so it can return fewer results than the limit, or none.
+list, so it can return fewer results than the limit, or none. An empty answer
+says why in `diagnostics.warnings`, which `tbmail search` prints: the words that
+occur in no searched mail (search again without them), that no message has
+enough of the words, that a quoted phrase is exact, and, when no embeddings are
+stored, that only words were compared and `tbmail reindex --embeddings` adds
+search by meaning.
 
 - `"a quoted phrase"` must occur word for word, in one field. No word endings
   or spelling corrections are tried inside quotes, and an operator inside them
@@ -505,7 +510,15 @@ disappeared are handled by the next full refresh (`tbmail reindex` or the
 timer), which keeps the IDs of mail indexed at search time. That refresh also
 drops messages of folders that are neither on disk nor recorded as indexed
 (an index upgraded from an earlier version can hold such rows), and its result
-reports `folders_removed` and `messages_removed`. A search-time refresh never deletes another folder's
+reports `folders_removed` and `messages_removed`. A folder counts as gone only
+if the mail store that held it is there to say so: nothing is dropped for a
+folder indexed from a mail directory of the profile that is missing now
+(unmounted or moved), nor when the profile in use has no mail folders at all
+and the index was built from another one, as happens when `TB_PROFILE` was set
+in the shell that built the index but not for the MCP client. Those rows stay,
+and the result reports `folders_kept`, `messages_kept` and a `notice`; a search
+then reports the profile without mail folders in `freshness.error`. A
+search-time refresh never deletes another folder's
 messages. Nothing is refreshed, and the index schema is not upgraded, while a
 background build runs, when refresh is off, or when the policy does not permit
 `reindex`. If another process holds the index, the search uses the index as it

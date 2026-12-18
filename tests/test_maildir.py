@@ -62,6 +62,22 @@ class MaildirTests(unittest.TestCase):
         self.assertTrue((self.folder / "new" / "second").exists())
         self.assertTrue((self.folder / "tmp" / "temporary-secret").exists())
 
+    def test_absent_mail_directory_keeps_a_maildir_folder_and_its_bookkeeping(self):
+        self.message("first")
+        self.message("second")
+        self.refresh()
+        before = self.rows()
+        away = self.profile / "ImapMail.away"
+        (self.profile / "ImapMail").rename(away)  # unmounted for a moment
+        stats = self.refresh()
+        self.assertEqual((stats.folders_removed, stats.folders_kept, stats.messages_kept), (0, 1, 2))
+        away.rename(self.profile / "ImapMail")
+        # Back again: the same rows, and no message file is read a second time.
+        with patch.object(index, "parse_message", wraps=index.parse_message) as parse:
+            self.assertEqual(self.refresh().folders_skipped, 1)
+        parse.assert_not_called()
+        self.assertEqual(self.rows(), before)
+
     def test_incremental_refresh_only_parses_changed_message_files(self):
         first = self.message("first")
         self.message("second")

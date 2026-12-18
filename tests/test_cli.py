@@ -78,6 +78,33 @@ class CliTests(unittest.TestCase):
         result = {"results": [], "diagnostics": {"warnings": ["Semantic search unavailable"]}}
         self.assertIn("Semantic search unavailable", cli.render(result, cli.parser().parse_args(["search", "test"])))
 
+    def test_search_shows_the_spelling_it_also_searched_for(self):
+        args = cli.parser().parse_args(["search", "cooking"])
+        row = {"id": 17, "date": "2026-11-05", "subject": "Booking confirmation", "from": "a@example.test", "folder": "INBOX"}
+        rendered = cli.render({"count": 1, "results": [row],
+                               "diagnostics": {"spelling_corrections": {"cooking": "booking"}}}, args).splitlines()
+        self.assertEqual(rendered[:2], ["1 matches", 'Also searched for "booking", the closest word in the mail to "cooking".'])
+        plain = cli.render({"count": 1, "results": [row], "diagnostics": {"spelling_corrections": {}}}, args)
+        self.assertNotIn("Also searched", plain)
+
+    def test_search_says_what_to_do_about_a_folder_it_could_not_refresh(self):
+        args = cli.parser().parse_args(["search", "test"])
+
+        def line(**freshness):
+            return cli.render({"results": [], "freshness": {"current": False, **freshness}}, args).splitlines()[-1]
+        stale = {"count": 1, "folders": ["mail.example.test/INBOX"]}
+        # A reason code alone tells a newcomer nothing: an upgraded index with a large INBOX reports this one.
+        self.assertEqual(line(stale={**stale, "reason": "needs_background_refresh"}, last_indexed="2026-12-18T10:00:00+00:00"),
+                         "Index: 1 changed folder(s) not refreshed (too large to refresh during a search; run "
+                         "`tbmail reindex`): mail.example.test/INBOX · last indexed 2026-12-18T10:00:00+00:00")
+        self.assertIn("(not done within the search's time limit; run `tbmail reindex`)",
+                      line(stale={**stale, "reason": "time_budget"}))
+        self.assertIn("(another process is using the index; search again shortly)",
+                      line(state_stale={**stale, "reason": "index_busy"}))
+        self.assertIn("(background_build)", line(stale={**stale, "reason": "background_build"}))  # the notice explains it
+        self.assertIn("1 folder(s) await a full refresh (`tbmail reindex`) for in-place changes",
+                      line(pending_full_refresh=1))
+
     def test_search_joins_words_and_preserves_filters(self):
         with patch("thunderbird_mcp.server.search_email", return_value={"results": []}) as search:
             cli.dispatch(cli.parser().parse_args(["search", "project", "meeting", "from:example", "--limit", "4"]))
