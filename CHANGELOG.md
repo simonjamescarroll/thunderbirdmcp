@@ -54,6 +54,12 @@
   6 MB until `tbmail reindex` has run once or the MCP server has started, and
   any index does after such a folder is compacted. The codes in `freshness`
   (JSON and MCP) are unchanged.
+- `tbmail search` shows a spelling correction it used ("Also searched for
+  "booking", the closest word in the mail to "cooking"."). It was only in
+  `diagnostics.spelling_corrections`. Since 0.7.0 a word that finds nothing is
+  also matched to a word one edit away that occurs in just one or two messages,
+  and in a small mailbox most words do, so a correctly spelt word could return
+  mail about something else with nothing to say why.
 
 ### Changed
 

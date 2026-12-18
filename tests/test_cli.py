@@ -78,6 +78,15 @@ class CliTests(unittest.TestCase):
         result = {"results": [], "diagnostics": {"warnings": ["Semantic search unavailable"]}}
         self.assertIn("Semantic search unavailable", cli.render(result, cli.parser().parse_args(["search", "test"])))
 
+    def test_search_shows_the_spelling_it_also_searched_for(self):
+        args = cli.parser().parse_args(["search", "cooking"])
+        row = {"id": 17, "date": "2026-11-05", "subject": "Booking confirmation", "from": "a@example.test", "folder": "INBOX"}
+        rendered = cli.render({"count": 1, "results": [row],
+                               "diagnostics": {"spelling_corrections": {"cooking": "booking"}}}, args).splitlines()
+        self.assertEqual(rendered[:2], ["1 matches", 'Also searched for "booking", the closest word in the mail to "cooking".'])
+        plain = cli.render({"count": 1, "results": [row], "diagnostics": {"spelling_corrections": {}}}, args)
+        self.assertNotIn("Also searched", plain)
+
     def test_search_says_what_to_do_about_a_folder_it_could_not_refresh(self):
         args = cli.parser().parse_args(["search", "test"])
 
