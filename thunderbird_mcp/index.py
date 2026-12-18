@@ -153,6 +153,8 @@ END;
 -- The revision tells search when what it derived from the indexed text is out
 -- of date. A change of read/starred state alone leaves that text as it was.
 -- Replaced, not kept: an index from before state was recorded counts every update.
+-- Only unreleased development builds had schema version 6 with the older
+-- trigger, so no version-6 index in use needs it replaced: no migration step.
 DROP TRIGGER IF EXISTS emails_revision_au;
 CREATE TRIGGER emails_revision_au
 AFTER UPDATE OF subject, sender, recipients, body, attachment_text, attachment_names ON emails BEGIN
