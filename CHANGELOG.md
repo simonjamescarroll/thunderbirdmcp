@@ -53,8 +53,10 @@
   `scripts/h2h_benchmark.py` runs them through MCP against this project and
   against the TKasperczyk/thunderbird-mcp add-on in a throwaway, network-less
   Thunderbird. Results, including the categories this project loses, are in
-  [docs/benchmark.md](docs/benchmark.md) with raw data in
-  `docs/benchmark-results.json`. The 78-message regression benchmark is unchanged.
+  [docs/benchmark.md](docs/benchmark.md). It was run twice: before the search
+  changes listed here (`docs/benchmark-results-before.json`) and after them
+  (`docs/benchmark-results.json`); the page reports both and what was changed
+  after results were seen. The 78-message regression benchmark is unchanged.
 - **Folder-scoped reindex.** `tbmail reindex --folder NAME` and the `reindex` tool's
   `folder` argument refresh one folder; no other folder is parsed. Proposed and
   implemented by D Povesma (@povesma, #6).

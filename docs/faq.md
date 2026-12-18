@@ -158,8 +158,12 @@ releases of 16 December 2026, with pinned source links, and says where each one
 is the better choice. The [implementation record](implementation-status.md)
 tracks what this project has verified. One
 [head-to-head search benchmark](benchmark.md) against the TKasperczyk add-on has
-been run on synthetic mail: each tool was ahead on different kinds of query. It
-does not establish either as the most accurate, fastest or “best” MCP. The
+been run twice on synthetic mail, before and after this project changed its
+search in response to the first run. On the query types both tools support the
+second run is a tie; this project is ahead where the add-on has no feature
+(attachment text, typos, paraphrases) and the add-on is faster than this
+project's default mode. The second run is not a blind test, and it does not
+establish either as the most accurate, fastest or “best” MCP. The
 smaller synthetic benchmark in the README is a regression test.
 
 ## Is this the same project as U-C4N/Thunderbird-MCP?

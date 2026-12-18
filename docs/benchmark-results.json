@@ -19,8 +19,9 @@
   "ours": {
    "system": "thunderbird-mcp (this project)",
    "version": "0.6.0",
-   "commit": "b7dc0b76629179e70bc171835880a3d5337a6e5f",
-   "run_at": "2026-12-16T11:06:48+00:00",
+   "commit": "f8d14dd5a0826865940d0c72bb8b68eac9d604a0",
+   "run_at": "2026-12-18T08:23:00+00:00",
+   "queries": "published",
    "machine": {
     "cpu": "13th Gen Intel(R) Core(TM) i7-1365U",
     "logical_cpus": 12,
@@ -36,9 +37,9 @@
    "setup": {
     "messages_indexed": 3193,
     "messages_with_attachment_text": 202,
-    "index_build_seconds": 22.45,
-    "indexer_reported_seconds": 22.1,
-    "embedding_seconds": 127.76,
+    "index_build_seconds": 9.68,
+    "indexer_reported_seconds": 9.4,
+    "embedding_seconds": 116.61,
     "messages_embedded": 3193,
     "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
     "embedding_model_note": "model files were already in the local cache; a first run also downloads them"
@@ -51,7 +52,7 @@
    "commit": "7aa257345dfdfe8f62064630d428bb859b0ce40e",
    "xpi_sha256": "5a0d3798bd811096dbba959beaae18f738d916c5a4a5c73e36fa754c9a13629a",
    "bridge_sha256": "19d099d0cb99c85e4f0579e1c01cfceb9a193f6cb7fbf2ebdad9de9cbd1b7256",
-   "run_at": "2026-12-16T11:16:29+00:00",
+   "run_at": "2026-12-18T08:24:36+00:00",
    "machine": {
     "cpu": "13th Gen Intel(R) Core(TM) i7-1365U",
     "logical_cpus": 12,
@@ -107,15 +108,15 @@
      {
       "seconds": 33,
       "corpus_messages": 3193,
-      "indexed": 2053,
-      "with_body_text": 2053,
+      "indexed": 2067,
+      "with_body_text": 2067,
       "dirty_folders": 4
      },
      {
       "seconds": 43,
       "corpus_messages": 3193,
-      "indexed": 2784,
-      "with_body_text": 2784,
+      "indexed": 2758,
+      "with_body_text": 2758,
       "dirty_folders": 2
      },
      {
@@ -215,41 +216,41 @@
     "cases": 12,
     "positive_cases": 12,
     "recall_at_k": 1.0,
-    "precision": 0.7125,
+    "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 8.2,
-    "latency_p95_ms": 21.1
+    "latency_median_ms": 5.8,
+    "latency_p95_ms": 9.2
    },
    "phrase": {
     "cases": 10,
     "positive_cases": 10,
     "recall_at_k": 1.0,
-    "precision": 0.1542857142857143,
-    "mrr": 0.75,
-    "top1": 0.5,
-    "latency_median_ms": 18.5,
-    "latency_p95_ms": 33.8
+    "precision": 1.0,
+    "mrr": 1.0,
+    "top1": 1,
+    "latency_median_ms": 5.4,
+    "latency_p95_ms": 7.1
    },
    "keywords": {
     "cases": 11,
     "positive_cases": 11,
     "recall_at_k": 1.0,
-    "precision": 0.19090909090909092,
+    "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 12.3,
-    "latency_p95_ms": 34.6
+    "latency_median_ms": 7.6,
+    "latency_p95_ms": 11.7
    },
    "state": {
     "cases": 12,
     "positive_cases": 12,
-    "recall_at_k": 0.9305555555555556,
-    "precision": 0.42162698412698413,
-    "mrr": 0.8083333333333333,
-    "top1": 0.6666666666666666,
-    "latency_median_ms": 9.4,
-    "latency_p95_ms": 16.2
+    "recall_at_k": 1.0,
+    "precision": 1.0,
+    "mrr": 1.0,
+    "top1": 1,
+    "latency_median_ms": 6.8,
+    "latency_p95_ms": 9.1
    },
    "attachment_name": {
     "cases": 10,
@@ -258,70 +259,70 @@
     "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 7.4,
-    "latency_p95_ms": 10.2
+    "latency_median_ms": 7.7,
+    "latency_p95_ms": 9.2
    },
    "attachment_text": {
     "cases": 12,
     "positive_cases": 12,
     "recall_at_k": 1.0,
-    "precision": 0.8083333333333333,
+    "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 11.3,
-    "latency_p95_ms": 16.4
+    "latency_median_ms": 6.6,
+    "latency_p95_ms": 9.9
    },
    "paraphrase": {
     "cases": 12,
     "positive_cases": 12,
-    "recall_at_k": 0.4166666666666667,
-    "precision": 0.09444444444444444,
-    "mrr": 0.30833333333333335,
-    "top1": 0.25,
-    "latency_median_ms": 16.3,
-    "latency_p95_ms": 31.5
+    "recall_at_k": 0.08333333333333333,
+    "precision": 0.08333333333333333,
+    "mrr": 0.08333333333333333,
+    "top1": 0.08333333333333333,
+    "latency_median_ms": 9.2,
+    "latency_p95_ms": 13.2
    },
    "typo": {
     "cases": 10,
     "positive_cases": 10,
-    "recall_at_k": 0.9,
-    "precision": 0.5216666666666666,
-    "mrr": 0.7833333333333333,
-    "top1": 0.7,
-    "latency_median_ms": 9.3,
-    "latency_p95_ms": 12.1
+    "recall_at_k": 1.0,
+    "precision": 1.0,
+    "mrr": 1.0,
+    "top1": 1,
+    "latency_median_ms": 7.5,
+    "latency_p95_ms": 10.3
    },
    "negative": {
     "cases": 10,
     "positive_cases": 0,
     "negative_cases": 10,
-    "negative_cases_with_false_positives": 2,
-    "false_positive_results": 20,
-    "latency_median_ms": 8.3,
-    "latency_p95_ms": 20.0
+    "negative_cases_with_false_positives": 0,
+    "false_positive_results": 0,
+    "latency_median_ms": 6.3,
+    "latency_p95_ms": 13.2
    },
    "shared": {
     "cases": 55,
     "positive_cases": 55,
-    "recall_at_k": 0.9848484848484849,
-    "precision": 0.4954978354978355,
-    "mrr": 0.9127272727272727,
-    "top1": 0.8363636363636363,
-    "latency_median_ms": 10.3,
-    "latency_p95_ms": 26.0
+    "recall_at_k": 1.0,
+    "precision": 1.0,
+    "mrr": 1.0,
+    "top1": 1,
+    "latency_median_ms": 6.7,
+    "latency_p95_ms": 9.4
    },
    "all": {
     "cases": 99,
     "positive_cases": 89,
-    "recall_at_k": 0.900749063670412,
-    "precision": 0.48654360620652753,
-    "mrr": 0.8284644194756554,
-    "top1": 0.7640449438202247,
+    "recall_at_k": 0.8764044943820225,
+    "precision": 0.8764044943820225,
+    "mrr": 0.8764044943820225,
+    "top1": 0.8764044943820225,
     "negative_cases": 10,
-    "negative_cases_with_false_positives": 2,
-    "false_positive_results": 20,
-    "latency_median_ms": 10.6,
-    "latency_p95_ms": 24.5
+    "negative_cases_with_false_positives": 0,
+    "false_positive_results": 0,
+    "latency_median_ms": 7.0,
+    "latency_p95_ms": 11.3
    }
   },
   "ours_default": {
@@ -329,41 +330,41 @@
     "cases": 12,
     "positive_cases": 12,
     "recall_at_k": 1.0,
-    "precision": 0.6583333333333333,
-    "mrr": 0.9583333333333334,
-    "top1": 0.9166666666666666,
-    "latency_median_ms": 25.1,
-    "latency_p95_ms": 116.1
+    "precision": 1.0,
+    "mrr": 1.0,
+    "top1": 1,
+    "latency_median_ms": 6.9,
+    "latency_p95_ms": 19.0
    },
    "phrase": {
     "cases": 10,
     "positive_cases": 10,
     "recall_at_k": 1.0,
-    "precision": 0.11,
-    "mrr": 0.75,
-    "top1": 0.5,
-    "latency_median_ms": 96.9,
-    "latency_p95_ms": 152.7
+    "precision": 1.0,
+    "mrr": 1.0,
+    "top1": 1,
+    "latency_median_ms": 20.3,
+    "latency_p95_ms": 38.5
    },
    "keywords": {
     "cases": 11,
     "positive_cases": 11,
     "recall_at_k": 1.0,
-    "precision": 0.1272727272727273,
+    "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 68.3,
-    "latency_p95_ms": 124.1
+    "latency_median_ms": 29.2,
+    "latency_p95_ms": 48.0
    },
    "state": {
     "cases": 12,
     "positive_cases": 12,
-    "recall_at_k": 0.9305555555555556,
-    "precision": 0.26746031746031745,
-    "mrr": 0.7944444444444444,
-    "top1": 0.6666666666666666,
-    "latency_median_ms": 37.0,
-    "latency_p95_ms": 100.0
+    "recall_at_k": 1.0,
+    "precision": 1.0,
+    "mrr": 1.0,
+    "top1": 1,
+    "latency_median_ms": 13.2,
+    "latency_p95_ms": 35.6
    },
    "attachment_name": {
     "cases": 10,
@@ -372,70 +373,70 @@
     "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 15.2,
-    "latency_p95_ms": 17.1
+    "latency_median_ms": 9.1,
+    "latency_p95_ms": 18.9
    },
    "attachment_text": {
     "cases": 12,
     "positive_cases": 12,
     "recall_at_k": 1.0,
-    "precision": 0.1,
+    "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 78.5,
-    "latency_p95_ms": 116.7
+    "latency_median_ms": 28.4,
+    "latency_p95_ms": 49.2
    },
    "paraphrase": {
     "cases": 12,
     "positive_cases": 12,
     "recall_at_k": 0.5,
-    "precision": 0.05,
-    "mrr": 0.4375,
-    "top1": 0.4166666666666667,
-    "latency_median_ms": 87.1,
-    "latency_p95_ms": 154.5
+    "precision": 0.4270833333333333,
+    "mrr": 0.5,
+    "top1": 0.5,
+    "latency_median_ms": 32.4,
+    "latency_p95_ms": 49.6
    },
    "typo": {
     "cases": 10,
     "positive_cases": 10,
     "recall_at_k": 1.0,
-    "precision": 0.21,
-    "mrr": 0.925,
-    "top1": 0.9,
-    "latency_median_ms": 61.9,
-    "latency_p95_ms": 105.6
+    "precision": 1.0,
+    "mrr": 1.0,
+    "top1": 1,
+    "latency_median_ms": 28.7,
+    "latency_p95_ms": 39.1
    },
    "negative": {
     "cases": 10,
     "positive_cases": 0,
     "negative_cases": 10,
-    "negative_cases_with_false_positives": 6,
-    "false_positive_results": 60,
-    "latency_median_ms": 52.7,
-    "latency_p95_ms": 130.7
+    "negative_cases_with_false_positives": 1,
+    "false_positive_results": 1,
+    "latency_median_ms": 23.2,
+    "latency_p95_ms": 43.6
    },
    "shared": {
     "cases": 55,
     "positive_cases": 55,
-    "recall_at_k": 0.9848484848484849,
-    "precision": 0.4292640692640693,
-    "mrr": 0.9006060606060606,
-    "top1": 0.8181818181818182,
-    "latency_median_ms": 51.1,
-    "latency_p95_ms": 128.5
+    "recall_at_k": 1.0,
+    "precision": 1.0,
+    "mrr": 1.0,
+    "top1": 1,
+    "latency_median_ms": 16.1,
+    "latency_p95_ms": 39.0
    },
    "all": {
     "cases": 99,
     "positive_cases": 89,
-    "recall_at_k": 0.9232209737827716,
-    "precision": 0.30909577314071696,
-    "mrr": 0.8543071161048689,
-    "top1": 0.797752808988764,
+    "recall_at_k": 0.9325842696629213,
+    "precision": 0.922752808988764,
+    "mrr": 0.9325842696629213,
+    "top1": 0.9325842696629213,
     "negative_cases": 10,
-    "negative_cases_with_false_positives": 6,
-    "false_positive_results": 60,
-    "latency_median_ms": 60.6,
-    "latency_p95_ms": 128.5
+    "negative_cases_with_false_positives": 1,
+    "false_positive_results": 1,
+    "latency_median_ms": 23.8,
+    "latency_p95_ms": 46.5
    }
   },
   "addon": {
@@ -446,8 +447,8 @@
     "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 28.7,
-    "latency_p95_ms": 41.0
+    "latency_median_ms": 30.1,
+    "latency_p95_ms": 43.3
    },
    "phrase": {
     "cases": 10,
@@ -456,8 +457,8 @@
     "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 4.2,
-    "latency_p95_ms": 10.0
+    "latency_median_ms": 5.1,
+    "latency_p95_ms": 9.5
    },
    "keywords": {
     "cases": 11,
@@ -467,7 +468,7 @@
     "mrr": 1.0,
     "top1": 1,
     "latency_median_ms": 3.9,
-    "latency_p95_ms": 7.6
+    "latency_p95_ms": 6.8
    },
    "state": {
     "cases": 12,
@@ -476,8 +477,8 @@
     "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 7.5,
-    "latency_p95_ms": 14.8
+    "latency_median_ms": 8.4,
+    "latency_p95_ms": 15.4
    },
    "attachment_name": {
     "cases": 10,
@@ -486,8 +487,8 @@
     "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 135.0,
-    "latency_p95_ms": 194.7
+    "latency_median_ms": 145.4,
+    "latency_p95_ms": 171.5
    },
    "attachment_text": {
     "cases": 12,
@@ -506,8 +507,8 @@
     "precision": 0.0,
     "mrr": 0.0,
     "top1": 0,
-    "latency_median_ms": 2.1,
-    "latency_p95_ms": 2.5
+    "latency_median_ms": 2.3,
+    "latency_p95_ms": 3.0
    },
    "typo": {
     "cases": 10,
@@ -516,8 +517,8 @@
     "precision": 0.0,
     "mrr": 0.0,
     "top1": 0,
-    "latency_median_ms": 2.0,
-    "latency_p95_ms": 2.5
+    "latency_median_ms": 2.2,
+    "latency_p95_ms": 2.6
    },
    "negative": {
     "cases": 10,
@@ -525,8 +526,8 @@
     "negative_cases": 10,
     "negative_cases_with_false_positives": 0,
     "false_positive_results": 0,
-    "latency_median_ms": 2.5,
-    "latency_p95_ms": 139.0
+    "latency_median_ms": 2.7,
+    "latency_p95_ms": 156.7
    },
    "shared": {
     "cases": 55,
@@ -535,8 +536,8 @@
     "precision": 1.0,
     "mrr": 1.0,
     "top1": 1,
-    "latency_median_ms": 6.9,
-    "latency_p95_ms": 142.9
+    "latency_median_ms": 7.8,
+    "latency_p95_ms": 155.0
    },
    "all": {
     "cases": 99,
@@ -549,7 +550,7 @@
     "negative_cases_with_false_positives": 0,
     "false_positive_results": 0,
     "latency_median_ms": 3.6,
-    "latency_p95_ms": 137.6
+    "latency_p95_ms": 149.1
    }
   }
  },
@@ -582,11 +583,11 @@
     },
     "state": {
      "cases": 12,
-     "difference": -0.0694,
-     "low": -0.2083,
+     "difference": 0.0,
+     "low": 0.0,
      "high": 0.0,
      "first_better": 0,
-     "second_better": 1
+     "second_better": 0
     },
     "attachment_name": {
      "cases": 10,
@@ -606,35 +607,35 @@
     },
     "paraphrase": {
      "cases": 12,
-     "difference": 0.4167,
-     "low": 0.1667,
-     "high": 0.6667,
-     "first_better": 5,
+     "difference": 0.0833,
+     "low": 0.0,
+     "high": 0.25,
+     "first_better": 1,
      "second_better": 0
     },
     "typo": {
      "cases": 10,
-     "difference": 0.9,
-     "low": 0.7,
+     "difference": 1.0,
+     "low": 1.0,
      "high": 1.0,
-     "first_better": 9,
+     "first_better": 10,
      "second_better": 0
     },
     "shared": {
      "cases": 55,
-     "difference": -0.0152,
-     "low": -0.0455,
+     "difference": 0.0,
+     "low": 0.0,
      "high": 0.0,
      "first_better": 0,
-     "second_better": 1
+     "second_better": 0
     },
     "all": {
      "cases": 89,
-     "difference": 0.2828,
-     "low": 0.1854,
-     "high": 0.382,
-     "first_better": 26,
-     "second_better": 1
+     "difference": 0.2584,
+     "low": 0.1685,
+     "high": 0.3483,
+     "first_better": 23,
+     "second_better": 0
     }
    },
    "top1": {
@@ -648,11 +649,11 @@
     },
     "phrase": {
      "cases": 10,
-     "difference": -0.5,
-     "low": -0.8,
-     "high": -0.2,
+     "difference": 0.0,
+     "low": 0.0,
+     "high": 0.0,
      "first_better": 0,
-     "second_better": 5
+     "second_better": 0
     },
     "keywords": {
      "cases": 11,
@@ -664,11 +665,11 @@
     },
     "state": {
      "cases": 12,
-     "difference": -0.3333,
-     "low": -0.5833,
-     "high": -0.0833,
+     "difference": 0.0,
+     "low": 0.0,
+     "high": 0.0,
      "first_better": 0,
-     "second_better": 4
+     "second_better": 0
     },
     "attachment_name": {
      "cases": 10,
@@ -688,35 +689,35 @@
     },
     "paraphrase": {
      "cases": 12,
-     "difference": 0.25,
+     "difference": 0.0833,
      "low": 0.0,
-     "high": 0.5,
-     "first_better": 3,
+     "high": 0.25,
+     "first_better": 1,
      "second_better": 0
     },
     "typo": {
      "cases": 10,
-     "difference": 0.7,
-     "low": 0.4,
+     "difference": 1.0,
+     "low": 1.0,
      "high": 1.0,
-     "first_better": 7,
+     "first_better": 10,
      "second_better": 0
     },
     "shared": {
      "cases": 55,
-     "difference": -0.1636,
-     "low": -0.2727,
-     "high": -0.0727,
+     "difference": 0.0,
+     "low": 0.0,
+     "high": 0.0,
      "first_better": 0,
-     "second_better": 9
+     "second_better": 0
     },
     "all": {
      "cases": 89,
-     "difference": 0.1461,
-     "low": 0.0225,
-     "high": 0.2697,
-     "first_better": 22,
-     "second_better": 9
+     "difference": 0.2584,
+     "low": 0.1685,
+     "high": 0.3483,
+     "first_better": 23,
+     "second_better": 0
     }
    }
   },
@@ -748,11 +749,11 @@
     },
     "state": {
      "cases": 12,
-     "difference": -0.0694,
-     "low": -0.2083,
+     "difference": 0.0,
+     "low": 0.0,
      "high": 0.0,
      "first_better": 0,
-     "second_better": 1
+     "second_better": 0
     },
     "attachment_name": {
      "cases": 10,
@@ -788,37 +789,37 @@
     },
     "shared": {
      "cases": 55,
-     "difference": -0.0152,
-     "low": -0.0455,
+     "difference": 0.0,
+     "low": 0.0,
      "high": 0.0,
      "first_better": 0,
-     "second_better": 1
+     "second_better": 0
     },
     "all": {
      "cases": 89,
-     "difference": 0.3052,
-     "low": 0.206,
-     "high": 0.4064,
+     "difference": 0.3146,
+     "low": 0.2135,
+     "high": 0.4157,
      "first_better": 28,
-     "second_better": 1
+     "second_better": 0
     }
    },
    "top1": {
     "header": {
      "cases": 12,
-     "difference": -0.0833,
-     "low": -0.25,
+     "difference": 0.0,
+     "low": 0.0,
      "high": 0.0,
      "first_better": 0,
-     "second_better": 1
+     "second_better": 0
     },
     "phrase": {
      "cases": 10,
-     "difference": -0.5,
-     "low": -0.8,
-     "high": -0.2,
+     "difference": 0.0,
+     "low": 0.0,
+     "high": 0.0,
      "first_better": 0,
-     "second_better": 5
+     "second_better": 0
     },
     "keywords": {
      "cases": 11,
@@ -830,11 +831,11 @@
     },
     "state": {
      "cases": 12,
-     "difference": -0.3333,
-     "low": -0.5833,
-     "high": -0.0833,
+     "difference": 0.0,
+     "low": 0.0,
+     "high": 0.0,
      "first_better": 0,
-     "second_better": 4
+     "second_better": 0
     },
     "attachment_name": {
      "cases": 10,
@@ -854,35 +855,35 @@
     },
     "paraphrase": {
      "cases": 12,
-     "difference": 0.4167,
-     "low": 0.1667,
-     "high": 0.6667,
-     "first_better": 5,
+     "difference": 0.5,
+     "low": 0.25,
+     "high": 0.75,
+     "first_better": 6,
      "second_better": 0
     },
     "typo": {
      "cases": 10,
-     "difference": 0.9,
-     "low": 0.7,
+     "difference": 1.0,
+     "low": 1.0,
      "high": 1.0,
-     "first_better": 9,
+     "first_better": 10,
      "second_better": 0
     },
     "shared": {
      "cases": 55,
-     "difference": -0.1818,
-     "low": -0.2909,
-     "high": -0.0909,
+     "difference": 0.0,
+     "low": 0.0,
+     "high": 0.0,
      "first_better": 0,
-     "second_better": 10
+     "second_better": 0
     },
     "all": {
      "cases": 89,
-     "difference": 0.1798,
-     "low": 0.0562,
-     "high": 0.3034,
-     "first_better": 26,
-     "second_better": 10
+     "difference": 0.3146,
+     "low": 0.2135,
+     "high": 0.4157,
+     "first_better": 28,
+     "second_better": 0
     }
    }
   }
@@ -923,9 +924,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      6.08,
-      11.0,
-      9.76
+      7.22,
+      5.89,
+      6.35
      ],
      "stable": true
     },
@@ -952,9 +953,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      22.12,
-      23.1,
-      32.98
+      21.89,
+      9.21,
+      10.51
      ],
      "stable": true
     },
@@ -976,9 +977,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      41.05,
-      39.91,
-      32.71
+      44.81,
+      35.91,
+      35.14
      ],
      "stable": true
     }
@@ -1039,9 +1040,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      6.12,
-      11.92,
-      7.66
+      8.61,
+      6.01,
+      8.39
      ],
      "stable": true
     },
@@ -1068,9 +1069,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      19.93,
-      26.26,
-      25.58
+      19.04,
+      8.48,
+      11.62
      ],
      "stable": true
     },
@@ -1092,9 +1093,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      39.86,
-      36.99,
-      27.88
+      34.69,
+      36.3,
+      34.79
      ],
      "stable": true
     }
@@ -1151,9 +1152,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      5.79,
-      11.43,
-      8.64
+      9.21,
+      5.32,
+      9.54
      ],
      "stable": true
     },
@@ -1178,9 +1179,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      11.74,
-      15.28,
-      10.3
+      18.88,
+      8.88,
+      10.35
      ],
      "stable": true
     },
@@ -1200,9 +1201,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      32.92,
-      44.19,
-      31.34
+      38.14,
+      36.85,
+      43.31
      ],
      "stable": true
     }
@@ -1261,9 +1262,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      5.65,
-      11.8,
-      10.48
+      5.84,
+      5.83,
+      6.17
      ],
      "stable": true
     },
@@ -1289,9 +1290,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      7.6,
-      10.83,
-      16.83
+      14.28,
+      7.56,
+      10.74
      ],
      "stable": true
     },
@@ -1312,9 +1313,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      38.68,
-      40.99,
-      40.2
+      31.5,
+      39.92,
+      29.92
      ],
      "stable": true
     }
@@ -1355,34 +1356,24 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "quarterly safety walkthrough",
+        "query": "subject:quarterly subject:safety subject:walkthrough",
         "limit": 10,
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "subject field"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-walkthrough-1@h2h.example.test",
       "n-walkthrough-2@h2h.example.test",
-      "n-walkthrough-foil@h2h.example.test",
-      "n-att-checklist-2@h2h.example.test",
-      "bg-work-sent-0291@h2h.example.test",
-      "n-att-checklist-1@h2h.example.test",
-      "n-in-evacuation@h2h.example.test",
-      "bg-work-inbox-0849@h2h.example.test",
-      "bg-work-finance-0126@h2h.example.test",
-      "bg-work-inbox-0501@h2h.example.test"
+      "n-walkthrough-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      16.59,
-      32.08,
-      20.19
+      7.25,
+      4.42,
+      7.01
      ],
      "stable": true
     },
@@ -1391,34 +1382,24 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "quarterly safety walkthrough",
+        "query": "subject:quarterly subject:safety subject:walkthrough",
         "limit": 10,
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "subject field"
-       ],
-       "semantic_state": "used"
+       "unsupported": [],
+       "semantic_state": "not_indexed"
       }
      ],
      "ids": [
-      "n-walkthrough-1@h2h.example.test",
       "n-walkthrough-2@h2h.example.test",
-      "n-walkthrough-foil@h2h.example.test",
-      "n-att-checklist-1@h2h.example.test",
-      "n-att-checklist-2@h2h.example.test",
-      "n-in-evacuation@h2h.example.test",
-      "bg-work-archives-0386@h2h.example.test",
-      "bg-work-sent-0291@h2h.example.test",
-      "bg-work-archives-0410@h2h.example.test",
-      "bg-work-inbox-0849@h2h.example.test"
+      "n-walkthrough-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      56.56,
-      83.85,
-      79.62
+      9.33,
+      5.85,
+      10.11
      ],
      "stable": true
     },
@@ -1438,9 +1419,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      37.21,
-      34.39,
-      39.51
+      28.29,
+      34.23,
+      32.19
      ],
      "stable": true
     }
@@ -1448,13 +1429,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -1480,34 +1461,23 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "parking permit renewal",
+        "query": "subject:parking subject:permit subject:renewal",
         "limit": 10,
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "subject field"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-parking-1@h2h.example.test",
-      "n-parking-foil@h2h.example.test",
-      "n-typo-glacier@h2h.example.test",
-      "bg-work-inbox-0785@h2h.example.test",
-      "bg-work-archives-0498@h2h.example.test",
-      "bg-work-inbox-0820@h2h.example.test",
-      "n-greta-2@h2h.example.test",
-      "bg-work-archives-0288@h2h.example.test",
-      "bg-work-inbox-0844@h2h.example.test",
-      "bg-work-inbox-0340@h2h.example.test"
+      "n-parking-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      14.08,
-      18.44,
-      21.06
+      4.53,
+      3.81,
+      4.42
      ],
      "stable": true
     },
@@ -1516,34 +1486,23 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "parking permit renewal",
+        "query": "subject:parking subject:permit subject:renewal",
         "limit": 10,
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "subject field"
-       ],
-       "semantic_state": "used"
+       "unsupported": [],
+       "semantic_state": "not_indexed"
       }
      ],
      "ids": [
-      "n-parking-1@h2h.example.test",
-      "n-parking-foil@h2h.example.test",
-      "bg-work-inbox-0820@h2h.example.test",
-      "bg-work-archives-0136@h2h.example.test",
-      "bg-work-projects-0116@h2h.example.test",
-      "bg-work-inbox-0403@h2h.example.test",
-      "bg-work-archives-0439@h2h.example.test",
-      "bg-work-archives-0462@h2h.example.test",
-      "bg-work-inbox-0785@h2h.example.test",
-      "bg-work-inbox-0744@h2h.example.test"
+      "n-parking-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      45.36,
-      144.92,
-      116.09
+      6.42,
+      5.13,
+      7.3
      ],
      "stable": true
     },
@@ -1562,9 +1521,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      26.59,
-      33.82,
-      28.66
+      32.55,
+      33.07,
+      27.13
      ],
      "stable": true
     }
@@ -1572,13 +1531,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -1604,28 +1563,23 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "certificado empadronamiento",
+        "query": "subject:certificado subject:empadronamiento",
         "limit": 10,
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "subject field"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-padron-1@h2h.example.test",
-      "n-padron-foil@h2h.example.test",
-      "n-isabel-3@h2h.example.test",
-      "n-sofia-4@h2h.example.test"
+      "n-padron-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      5.39,
-      10.81,
-      7.63
+      3.61,
+      3.9,
+      5.84
      ],
      "stable": true
     },
@@ -1634,34 +1588,23 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "certificado empadronamiento",
+        "query": "subject:certificado subject:empadronamiento",
         "limit": 10,
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "subject field"
-       ],
-       "semantic_state": "used"
+       "unsupported": [],
+       "semantic_state": "not_indexed"
       }
      ],
      "ids": [
-      "n-padron-1@h2h.example.test",
-      "n-padron-foil@h2h.example.test",
-      "n-isabel-3@h2h.example.test",
-      "n-sofia-4@h2h.example.test",
-      "n-greta-4@h2h.example.test",
-      "bg-work-finance-0117@h2h.example.test",
-      "bg-work-sent-0246@h2h.example.test",
-      "bg-work-inbox-0584@h2h.example.test",
-      "bg-work-inbox-0513@h2h.example.test",
-      "bg-work-archives-0386@h2h.example.test"
+      "n-padron-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      32.09,
-      82.33,
-      74.85
+      5.51,
+      5.66,
+      7.69
      ],
      "stable": true
     },
@@ -1680,9 +1623,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      26.92,
-      32.99,
-      27.6
+      33.01,
+      32.1,
+      26.9
      ],
      "stable": true
     }
@@ -1690,13 +1633,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.25,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -1743,9 +1686,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      3.95,
-      7.68,
-      7.5
+      6.33,
+      3.98,
+      5.12
      ],
      "stable": true
     },
@@ -1772,9 +1715,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      7.39,
-      24.65,
-      14.51
+      5.41,
+      5.6,
+      6.78
      ],
      "stable": true
     },
@@ -1796,9 +1739,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      7.19,
-      6.23,
-      8.92
+      8.68,
+      9.2,
+      9.3
      ],
      "stable": true
     }
@@ -1840,29 +1783,25 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "timesheet reminder",
+        "query": "subject:timesheet subject:reminder",
         "limit": 10,
         "semantic": false,
         "deduplicate_threads": false,
         "since": "2026-06-08",
         "until": "2026-06-14"
        },
-       "unsupported": [
-        "subject field"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-timesheet-2@h2h.example.test",
-      "bg-work-inbox-0647@h2h.example.test",
-      "bg-work-inbox-0650@h2h.example.test"
+      "n-timesheet-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      8.76,
-      13.01,
-      10.11
+      6.78,
+      3.9,
+      6.72
      ],
      "stable": true
     },
@@ -1871,36 +1810,25 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "timesheet reminder",
+        "query": "subject:timesheet subject:reminder",
         "limit": 10,
         "semantic": true,
         "deduplicate_threads": false,
         "since": "2026-06-08",
         "until": "2026-06-14"
        },
-       "unsupported": [
-        "subject field"
-       ],
-       "semantic_state": "used"
+       "unsupported": [],
+       "semantic_state": "not_indexed"
       }
      ],
      "ids": [
-      "n-timesheet-2@h2h.example.test",
-      "bg-work-inbox-0650@h2h.example.test",
-      "bg-work-inbox-0647@h2h.example.test",
-      "bg-work-inbox-0648@h2h.example.test",
-      "bg-work-inbox-0651@h2h.example.test",
-      "bg-work-projects-0187@h2h.example.test",
-      "bg-work-sent-0224@h2h.example.test",
-      "bg-work-projects-0190@h2h.example.test",
-      "bg-work-inbox-0646@h2h.example.test",
-      "bg-work-inbox-0644@h2h.example.test"
+      "n-timesheet-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      50.7,
-      77.35,
-      56.87
+      5.51,
+      5.28,
+      7.28
      ],
      "stable": true
     },
@@ -1921,9 +1849,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      8.64,
-      5.27,
-      5.86
+      9.11,
+      8.45,
+      6.11
      ],
      "stable": true
     }
@@ -1931,13 +1859,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.3333333333333333,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -1974,9 +1902,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      2.56,
-      2.03,
-      2.37
+      3.44,
+      1.12,
+      2.02
      ],
      "stable": true
     },
@@ -1996,9 +1924,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      10.65,
-      5.65,
-      6.2
+      2.71,
+      1.7,
+      2.27
      ],
      "stable": true
     },
@@ -2017,9 +1945,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      3.6,
-      2.17,
-      2.8
+      3.32,
+      2.26,
+      3.72
      ],
      "stable": true
     }
@@ -2070,9 +1998,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      1.34,
-      2.25,
-      2.69
+      1.35,
+      1.04,
+      1.55
      ],
      "stable": true
     },
@@ -2092,9 +2020,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      3.81,
-      6.82,
-      6.06
+      1.41,
+      1.29,
+      1.88
      ],
      "stable": true
     },
@@ -2113,8 +2041,8 @@
      ],
      "errors": [],
      "latency_ms": [
-      3.07,
-      2.53,
+      3.0,
+      2.59,
       2.82
      ],
      "stable": true
@@ -2157,28 +2085,25 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "mockups",
+        "query": "subject:mockups",
         "limit": 10,
         "semantic": false,
         "deduplicate_threads": false,
         "sender": "p.ricci@fornace-design.example.test"
        },
-       "unsupported": [
-        "subject field"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
       "n-paolo-1@h2h.example.test",
-      "n-paolo-2@h2h.example.test",
-      "n-paolo-3@h2h.example.test"
+      "n-paolo-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      5.48,
-      6.96,
-      10.2
+      6.91,
+      3.61,
+      6.44
      ],
      "stable": true
     },
@@ -2187,30 +2112,25 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "mockups",
+        "query": "subject:mockups",
         "limit": 10,
         "semantic": true,
         "deduplicate_threads": false,
         "sender": "p.ricci@fornace-design.example.test"
        },
-       "unsupported": [
-        "subject field"
-       ],
-       "semantic_state": "used"
+       "unsupported": [],
+       "semantic_state": "not_indexed"
       }
      ],
      "ids": [
-      "n-paolo-3@h2h.example.test",
-      "n-paolo-2@h2h.example.test",
       "n-paolo-1@h2h.example.test",
-      "n-att-floorplan-1@h2h.example.test",
-      "n-paolo-4@h2h.example.test"
+      "n-paolo-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      41.54,
-      60.57,
-      38.85
+      5.59,
+      5.7,
+      6.99
      ],
      "stable": true
     },
@@ -2230,9 +2150,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      28.65,
-      28.12,
-      28.85
+      29.79,
+      30.31,
+      29.65
      ],
      "stable": true
     }
@@ -2240,15 +2160,15 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.6666666666666666,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.4,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -2278,29 +2198,18 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-phrase-keys-foil@h2h.example.test",
-      "n-phrase-keys@h2h.example.test",
-      "n-phrase-neighbour-foil@h2h.example.test",
-      "bg-home-travel-0062@h2h.example.test",
-      "bg-home-travel-0055@h2h.example.test",
-      "bg-home-travel-0047@h2h.example.test",
-      "bg-home-travel-0066@h2h.example.test",
-      "n-kw-forklift-foil-b@h2h.example.test",
-      "bg-home-travel-0048@h2h.example.test",
-      "bg-home-travel-0057@h2h.example.test"
+      "n-phrase-keys@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      16.75,
-      33.83,
-      19.31
+      6.1,
+      4.22,
+      5.71
      ],
      "stable": true
     },
@@ -2314,29 +2223,18 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-phrase-keys-foil@h2h.example.test",
-      "n-phrase-keys@h2h.example.test",
-      "n-phrase-neighbour-foil@h2h.example.test",
-      "n-kw-forklift-foil-b@h2h.example.test",
-      "bg-work-inbox-0497@h2h.example.test",
-      "bg-work-inbox-0683@h2h.example.test",
-      "bg-work-inbox-0710@h2h.example.test",
-      "bg-home-travel-0062@h2h.example.test",
-      "bg-home-travel-0055@h2h.example.test",
-      "bg-home-travel-0047@h2h.example.test"
+      "n-phrase-keys@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      130.95,
-      128.47,
-      108.55
+      25.7,
+      19.88,
+      22.19
      ],
      "stable": true
     },
@@ -2356,9 +2254,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      5.31,
-      4.6,
-      4.96
+      6.8,
+      4.1,
+      5.18
      ],
      "stable": true
     }
@@ -2366,15 +2264,15 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -2404,21 +2302,18 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-phrase-neighbour-foil@h2h.example.test",
       "n-phrase-neighbour@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      10.03,
-      15.34,
-      11.28
+      5.11,
+      4.43,
+      7.0
      ],
      "stable": true
     },
@@ -2432,29 +2327,18 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-phrase-neighbour-foil@h2h.example.test",
-      "n-phrase-neighbour@h2h.example.test",
-      "bg-work-inbox-0867@h2h.example.test",
-      "bg-work-inbox-0811@h2h.example.test",
-      "bg-work-sent-0214@h2h.example.test",
-      "bg-work-projects-0227@h2h.example.test",
-      "n-phrase-portatil-foil@h2h.example.test",
-      "bg-home-sent-0037@h2h.example.test",
-      "bg-work-inbox-0688@h2h.example.test",
-      "bg-work-archives-0272@h2h.example.test"
+      "n-phrase-neighbour@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      65.15,
-      141.99,
-      133.3
+      34.13,
+      20.54,
+      23.14
      ],
      "stable": true
     },
@@ -2474,9 +2358,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.84,
-      3.93,
-      5.32
+      6.68,
+      4.39,
+      4.51
      ],
      "stable": true
     }
@@ -2484,15 +2368,15 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.5,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -2522,29 +2406,18 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-phrase-paid@h2h.example.test",
-      "n-phrase-paid-foil@h2h.example.test",
-      "n-para-card@h2h.example.test",
-      "bg-work-archives-0507@h2h.example.test",
-      "bg-work-finance-0122@h2h.example.test",
-      "bg-work-archives-0388@h2h.example.test",
-      "n-amara-1@h2h.example.test",
-      "n-dmitri-1@h2h.example.test",
-      "bg-work-inbox-0789@h2h.example.test",
-      "bg-work-archives-0261@h2h.example.test"
+      "n-phrase-paid@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      16.3,
-      32.45,
-      17.42
+      6.91,
+      3.95,
+      5.22
      ],
      "stable": true
     },
@@ -2558,29 +2431,18 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-phrase-paid@h2h.example.test",
-      "n-phrase-paid-foil@h2h.example.test",
-      "n-para-card@h2h.example.test",
-      "bg-work-finance-0122@h2h.example.test",
-      "bg-work-archives-0507@h2h.example.test",
-      "bg-work-inbox-0789@h2h.example.test",
-      "bg-work-finance-0072@h2h.example.test",
-      "n-remittance-4@h2h.example.test",
-      "bg-work-sent-0212@h2h.example.test",
-      "n-remittance-3@h2h.example.test"
+      "n-phrase-paid@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      69.8,
-      70.61,
-      124.47
+      30.9,
+      21.76,
+      18.82
      ],
      "stable": true
     },
@@ -2600,9 +2462,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.15,
-      3.59,
-      4.24
+      5.38,
+      3.29,
+      10.39
      ],
      "stable": true
     }
@@ -2610,13 +2472,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -2648,26 +2510,18 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-phrase-entrega-foil@h2h.example.test",
-      "n-phrase-entrega@h2h.example.test",
-      "n-in-penalizacion@h2h.example.test",
-      "n-para-renta@h2h.example.test",
-      "n-kw-cocina-foil@h2h.example.test",
-      "n-sofia-1@h2h.example.test",
-      "n-padron-1@h2h.example.test"
+      "n-phrase-entrega@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      9.99,
-      20.21,
-      11.07
+      5.36,
+      3.59,
+      6.74
      ],
      "stable": true
     },
@@ -2681,29 +2535,18 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-phrase-entrega-foil@h2h.example.test",
-      "n-phrase-entrega@h2h.example.test",
-      "n-padron-1@h2h.example.test",
-      "n-in-penalizacion@h2h.example.test",
-      "n-para-renta@h2h.example.test",
-      "n-kw-cocina-foil@h2h.example.test",
-      "n-sofia-1@h2h.example.test",
-      "bg-work-inbox-0739@h2h.example.test",
-      "n-kw-dentist@h2h.example.test",
-      "n-dmitri-2@h2h.example.test"
+      "n-phrase-entrega@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      58.43,
-      51.93,
-      107.2
+      31.05,
+      16.91,
+      17.78
      ],
      "stable": true
     },
@@ -2723,9 +2566,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.1,
-      3.07,
-      3.69
+      5.59,
+      3.0,
+      4.22
      ],
      "stable": true
     }
@@ -2733,15 +2576,15 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.14285714285714285,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -2771,29 +2614,18 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-phrase-database-foil@h2h.example.test",
-      "n-phrase-database@h2h.example.test",
-      "bg-work-archives-0471@h2h.example.test",
-      "n-typo-wheelchair@h2h.example.test",
-      "bg-work-inbox-0702@h2h.example.test",
-      "bg-work-archives-0362@h2h.example.test",
-      "bg-work-inbox-0736@h2h.example.test",
-      "bg-work-inbox-0803@h2h.example.test",
-      "bg-work-inbox-0611@h2h.example.test",
-      "bg-work-inbox-0561@h2h.example.test"
+      "n-phrase-database@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      16.88,
-      26.02,
-      29.19
+      6.25,
+      3.99,
+      5.1
      ],
      "stable": true
     },
@@ -2807,29 +2639,18 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-phrase-database-foil@h2h.example.test",
-      "n-phrase-database@h2h.example.test",
-      "bg-work-inbox-0702@h2h.example.test",
-      "bg-work-inbox-0869@h2h.example.test",
-      "bg-work-inbox-0611@h2h.example.test",
-      "bg-work-archives-0471@h2h.example.test",
-      "bg-work-inbox-0854@h2h.example.test",
-      "bg-work-finance-0157@h2h.example.test",
-      "bg-work-inbox-0561@h2h.example.test",
-      "bg-work-inbox-0320@h2h.example.test"
+      "n-phrase-database@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      78.48,
-      65.89,
-      142.63
+      37.02,
+      38.45,
+      20.04
      ],
      "stable": true
     },
@@ -2849,9 +2670,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.65,
-      3.25,
-      4.31
+      5.98,
+      3.23,
+      9.53
      ],
      "stable": true
     }
@@ -2859,15 +2680,15 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -2897,29 +2718,18 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-phrase-seat@h2h.example.test",
-      "n-phrase-seat-foil@h2h.example.test",
-      "n-itinerary-1@h2h.example.test",
-      "n-boarding-2@h2h.example.test",
-      "bg-home-travel-0068@h2h.example.test",
-      "n-boarding-0@h2h.example.test",
-      "n-boarding-1@h2h.example.test",
-      "bg-home-travel-0059@h2h.example.test",
-      "bg-home-travel-0057@h2h.example.test",
-      "bg-home-travel-0040@h2h.example.test"
+      "n-phrase-seat@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      17.69,
-      27.47,
-      23.41
+      6.28,
+      4.54,
+      8.2
      ],
      "stable": true
     },
@@ -2933,29 +2743,18 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-phrase-seat@h2h.example.test",
-      "n-phrase-seat-foil@h2h.example.test",
-      "n-boarding-2@h2h.example.test",
-      "n-boarding-1@h2h.example.test",
-      "n-boarding-0@h2h.example.test",
-      "n-itinerary-1@h2h.example.test",
-      "bg-work-archives-0502@h2h.example.test",
-      "bg-work-inbox-0744@h2h.example.test",
-      "bg-work-sent-0225@h2h.example.test",
-      "bg-home-travel-0068@h2h.example.test"
+      "n-phrase-seat@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      106.2,
-      69.48,
-      96.04
+      31.03,
+      16.46,
+      16.97
      ],
      "stable": true
     },
@@ -2975,9 +2774,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.14,
-      3.08,
-      9.95
+      6.0,
+      3.28,
+      5.21
      ],
      "stable": true
     }
@@ -2985,13 +2784,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -3023,29 +2822,18 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-phrase-projector-foil@h2h.example.test",
-      "n-phrase-projector@h2h.example.test",
-      "bg-work-inbox-0768@h2h.example.test",
-      "n-att-floorplan-1@h2h.example.test",
-      "bg-work-projects-0252@h2h.example.test",
-      "bg-work-inbox-0777@h2h.example.test",
-      "bg-work-inbox-0759@h2h.example.test",
-      "bg-work-archives-0488@h2h.example.test",
-      "n-att-floorplan-2@h2h.example.test",
-      "bg-work-sent-0203@h2h.example.test"
+      "n-phrase-projector@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      18.94,
-      24.5,
-      21.5
+      5.95,
+      4.51,
+      5.39
      ],
      "stable": true
     },
@@ -3059,29 +2847,18 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-phrase-projector-foil@h2h.example.test",
-      "n-phrase-projector@h2h.example.test",
-      "bg-work-inbox-0777@h2h.example.test",
-      "bg-work-sent-0203@h2h.example.test",
-      "bg-work-archives-0183@h2h.example.test",
-      "bg-work-inbox-0669@h2h.example.test",
-      "bg-work-inbox-0759@h2h.example.test",
-      "bg-work-sent-0166@h2h.example.test",
-      "bg-work-inbox-0768@h2h.example.test",
-      "n-att-floorplan-2@h2h.example.test"
+      "n-phrase-projector@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      96.04,
-      152.7,
-      181.93
+      31.98,
+      18.15,
+      15.82
      ],
      "stable": true
     },
@@ -3101,9 +2878,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.22,
-      2.83,
-      9.97
+      5.02,
+      3.53,
+      7.22
      ],
      "stable": true
     }
@@ -3111,15 +2888,15 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -3149,29 +2926,18 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-phrase-reset@h2h.example.test",
-      "bg-work-inbox-0848@h2h.example.test",
-      "bg-work-inbox-0626@h2h.example.test",
-      "bg-work-inbox-0753@h2h.example.test",
-      "bg-work-archives-0270@h2h.example.test",
-      "n-phrase-reset-foil@h2h.example.test",
-      "bg-work-inbox-0716@h2h.example.test",
-      "bg-work-inbox-0661@h2h.example.test",
-      "bg-work-inbox-0608@h2h.example.test",
-      "bg-work-inbox-0810@h2h.example.test"
+      "n-phrase-reset@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      18.04,
-      37.05,
-      19.3
+      5.64,
+      4.04,
+      6.83
      ],
      "stable": true
     },
@@ -3185,29 +2951,18 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-phrase-reset@h2h.example.test",
-      "n-phrase-reset-foil@h2h.example.test",
-      "bg-work-inbox-0626@h2h.example.test",
-      "bg-work-archives-0464@h2h.example.test",
-      "bg-work-archives-0255@h2h.example.test",
-      "bg-work-inbox-0174@h2h.example.test",
-      "bg-work-inbox-0834@h2h.example.test",
-      "bg-work-archives-0271@h2h.example.test",
-      "bg-work-inbox-0583@h2h.example.test",
-      "bg-work-archives-0270@h2h.example.test"
+      "n-phrase-reset@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      88.43,
-      69.22,
-      142.24
+      36.94,
+      18.1,
+      18.11
      ],
      "stable": true
     },
@@ -3227,9 +2982,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.09,
-      2.84,
-      5.18
+      4.95,
+      3.28,
+      3.84
      ],
      "stable": true
     }
@@ -3237,13 +2992,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -3275,29 +3030,18 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-phrase-portatil@h2h.example.test",
-      "n-phrase-portatil-foil@h2h.example.test",
-      "n-isabel-3@h2h.example.test",
-      "n-phrase-entrega-foil@h2h.example.test",
-      "n-itinerary-1@h2h.example.test",
-      "n-phrase-entrega@h2h.example.test",
-      "n-kw-cocina-2@h2h.example.test",
-      "n-att-ferry@h2h.example.test",
-      "bg-home-inbox-0418@h2h.example.test",
-      "bg-home-receipts-0032@h2h.example.test"
+      "n-phrase-portatil@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      25.37,
-      20.64,
-      17.21
+      6.52,
+      4.02,
+      7.14
      ],
      "stable": true
     },
@@ -3311,29 +3055,18 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-phrase-portatil@h2h.example.test",
-      "n-phrase-portatil-foil@h2h.example.test",
-      "n-para-fiebre@h2h.example.test",
-      "n-itinerary-1@h2h.example.test",
-      "n-kw-cocina-2@h2h.example.test",
-      "n-kw-caldera-foil@h2h.example.test",
-      "n-isabel-3@h2h.example.test",
-      "n-phrase-entrega-foil@h2h.example.test",
-      "n-phrase-projector@h2h.example.test",
-      "n-phrase-entrega@h2h.example.test"
+      "n-phrase-portatil@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      98.2,
-      97.85,
-      109.35
+      37.95,
+      18.69,
+      17.98
      ],
      "stable": true
     },
@@ -3353,9 +3086,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      3.97,
-      3.15,
-      6.9
+      5.28,
+      3.16,
+      7.51
      ],
      "stable": true
     }
@@ -3363,13 +3096,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -3402,29 +3135,19 @@
         "semantic": false,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
       "n-phrase-shift-1@h2h.example.test",
-      "n-phrase-shift-foil@h2h.example.test",
-      "n-phrase-shift-2@h2h.example.test",
-      "n-att-recon-foil@h2h.example.test",
-      "n-greta-5@h2h.example.test",
-      "n-para-kids@h2h.example.test",
-      "n-hiro-3@h2h.example.test",
-      "n-walkthrough-2@h2h.example.test",
-      "bg-home-receipts-0052@h2h.example.test",
-      "bg-home-receipts-0062@h2h.example.test"
+      "n-phrase-shift-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      12.5,
-      15.63,
-      13.48
+      4.31,
+      4.23,
+      6.71
      ],
      "stable": true
     },
@@ -3438,29 +3161,19 @@
         "semantic": true,
         "deduplicate_threads": false
        },
-       "unsupported": [
-        "phrase"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
       "n-phrase-shift-1@h2h.example.test",
-      "n-phrase-shift-foil@h2h.example.test",
-      "n-phrase-shift-2@h2h.example.test",
-      "bg-home-inbox-0455@h2h.example.test",
-      "n-att-recon-foil@h2h.example.test",
-      "n-greta-5@h2h.example.test",
-      "n-para-kids@h2h.example.test",
-      "n-hiro-3@h2h.example.test",
-      "n-walkthrough-2@h2h.example.test",
-      "bg-home-receipts-0052@h2h.example.test"
+      "n-phrase-shift-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      93.98,
-      82.57,
-      78.73
+      39.04,
+      16.11,
+      18.14
      ],
      "stable": true
     },
@@ -3481,9 +3194,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.75,
-      3.69,
-      10.69
+      6.04,
+      4.48,
+      7.04
      ],
      "stable": true
     }
@@ -3491,13 +3204,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -3535,15 +3248,13 @@
      ],
      "ids": [
       "n-kw-forklift-1@h2h.example.test",
-      "n-kw-forklift-2@h2h.example.test",
-      "n-kw-forklift-foil-a@h2h.example.test",
-      "n-kw-forklift-foil-b@h2h.example.test"
+      "n-kw-forklift-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      5.61,
-      6.95,
-      5.66
+      4.61,
+      4.49,
+      7.54
      ],
      "stable": true
     },
@@ -3563,21 +3274,13 @@
      ],
      "ids": [
       "n-kw-forklift-1@h2h.example.test",
-      "n-kw-forklift-2@h2h.example.test",
-      "n-kw-forklift-foil-a@h2h.example.test",
-      "bg-work-archives-0503@h2h.example.test",
-      "bg-work-inbox-0710@h2h.example.test",
-      "n-kw-forklift-foil-b@h2h.example.test",
-      "bg-work-inbox-0579@h2h.example.test",
-      "bg-work-inbox-0769@h2h.example.test",
-      "bg-work-archives-0257@h2h.example.test",
-      "bg-work-archives-0408@h2h.example.test"
+      "n-kw-forklift-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      68.31,
-      92.54,
-      50.3
+      39.97,
+      19.07,
+      20.69
      ],
      "stable": true
     },
@@ -3598,9 +3301,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.45,
-      2.93,
-      6.83
+      5.25,
+      3.22,
+      4.22
      ],
      "stable": true
     }
@@ -3608,13 +3311,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.5,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -3650,22 +3353,13 @@
       }
      ],
      "ids": [
-      "n-kw-sourdough@h2h.example.test",
-      "n-kw-sourdough-foil-a@h2h.example.test",
-      "n-kw-sourdough-foil-b@h2h.example.test",
-      "bg-work-inbox-0664@h2h.example.test",
-      "bg-work-archives-0503@h2h.example.test",
-      "bg-work-archives-0181@h2h.example.test",
-      "bg-work-archives-0427@h2h.example.test",
-      "bg-work-archives-0257@h2h.example.test",
-      "bg-work-inbox-0345@h2h.example.test",
-      "bg-work-archives-0379@h2h.example.test"
+      "n-kw-sourdough@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      9.34,
-      12.35,
-      10.52
+      7.54,
+      5.17,
+      7.6
      ],
      "stable": true
     },
@@ -3684,22 +3378,13 @@
       }
      ],
      "ids": [
-      "n-kw-sourdough@h2h.example.test",
-      "n-kw-sourdough-foil-a@h2h.example.test",
-      "n-kw-sourdough-foil-b@h2h.example.test",
-      "bg-work-inbox-0680@h2h.example.test",
-      "bg-work-inbox-0850@h2h.example.test",
-      "bg-work-archives-0452@h2h.example.test",
-      "bg-work-archives-0503@h2h.example.test",
-      "n-para-boiler@h2h.example.test",
-      "n-kw-caldera-foil@h2h.example.test",
-      "bg-work-inbox-0089@h2h.example.test"
+      "n-kw-sourdough@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      64.76,
-      124.06,
-      64.86
+      47.56,
+      22.43,
+      23.49
      ],
      "stable": true
     },
@@ -3719,9 +3404,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      3.95,
-      2.8,
-      6.45
+      4.37,
+      2.73,
+      6.85
      ],
      "stable": true
     }
@@ -3729,13 +3414,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -3771,22 +3456,13 @@
       }
      ],
      "ids": [
-      "n-kw-regression@h2h.example.test",
-      "bg-work-inbox-0734@h2h.example.test",
-      "n-kw-regression-foil@h2h.example.test",
-      "bg-work-sent-0261@h2h.example.test",
-      "bg-work-projects-0187@h2h.example.test",
-      "bg-work-sent-0151@h2h.example.test",
-      "bg-work-projects-0177@h2h.example.test",
-      "bg-work-inbox-0450@h2h.example.test",
-      "bg-work-archives-0327@h2h.example.test",
-      "bg-work-finance-0074@h2h.example.test"
+      "n-kw-regression@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      13.39,
-      18.15,
-      14.56
+      7.1,
+      7.94,
+      11.13
      ],
      "stable": true
     },
@@ -3805,22 +3481,13 @@
       }
      ],
      "ids": [
-      "n-kw-regression@h2h.example.test",
-      "bg-work-inbox-0734@h2h.example.test",
-      "n-kw-regression-foil@h2h.example.test",
-      "bg-work-projects-0187@h2h.example.test",
-      "bg-work-finance-0074@h2h.example.test",
-      "bg-work-sent-0151@h2h.example.test",
-      "bg-work-sent-0210@h2h.example.test",
-      "bg-work-projects-0177@h2h.example.test",
-      "bg-work-projects-0197@h2h.example.test",
-      "bg-work-sent-0261@h2h.example.test"
+      "n-kw-regression@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      75.7,
-      125.2,
-      80.55
+      56.39,
+      29.24,
+      28.6
      ],
      "stable": true
     },
@@ -3840,9 +3507,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      3.9,
-      2.72,
-      6.38
+      4.2,
+      2.67,
+      6.01
      ],
      "stable": true
     }
@@ -3850,13 +3517,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -3894,21 +3561,13 @@
      ],
      "ids": [
       "n-kw-visa-1@h2h.example.test",
-      "n-kw-visa-2@h2h.example.test",
-      "n-kw-visa-foil@h2h.example.test",
-      "bg-home-archives-0123@h2h.example.test",
-      "bg-home-inbox-0434@h2h.example.test",
-      "bg-home-inbox-0323@h2h.example.test",
-      "bg-home-inbox-0446@h2h.example.test",
-      "bg-home-inbox-0385@h2h.example.test",
-      "bg-home-inbox-0313@h2h.example.test",
-      "bg-home-inbox-0360@h2h.example.test"
+      "n-kw-visa-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      10.41,
-      22.7,
-      10.98
+      7.06,
+      6.35,
+      10.88
      ],
      "stable": true
     },
@@ -3928,21 +3587,13 @@
      ],
      "ids": [
       "n-kw-visa-1@h2h.example.test",
-      "n-kw-visa-2@h2h.example.test",
-      "n-kw-visa-foil@h2h.example.test",
-      "bg-home-inbox-0446@h2h.example.test",
-      "bg-home-inbox-0360@h2h.example.test",
-      "bg-home-inbox-0108@h2h.example.test",
-      "bg-home-archives-0124@h2h.example.test",
-      "bg-home-inbox-0470@h2h.example.test",
-      "bg-home-archives-0061@h2h.example.test",
-      "bg-home-inbox-0120@h2h.example.test"
+      "n-kw-visa-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      61.65,
-      73.79,
-      62.41
+      48.01,
+      21.98,
+      24.2
      ],
      "stable": true
     },
@@ -3963,9 +3614,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.55,
-      3.04,
-      7.59
+      4.5,
+      3.38,
+      3.88
      ],
      "stable": true
     }
@@ -3973,13 +3624,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -4017,21 +3668,13 @@
      ],
      "ids": [
       "n-kw-cocina-1@h2h.example.test",
-      "n-kw-cocina-2@h2h.example.test",
-      "n-kw-cocina-foil@h2h.example.test",
-      "n-sofia-0@h2h.example.test",
-      "bg-work-inbox-0801@h2h.example.test",
-      "bg-work-projects-0237@h2h.example.test",
-      "bg-work-archives-0234@h2h.example.test",
-      "bg-work-inbox-0465@h2h.example.test",
-      "bg-work-archives-0390@h2h.example.test",
-      "bg-work-finance-0159@h2h.example.test"
+      "n-kw-cocina-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      12.01,
-      17.9,
-      13.27
+      9.35,
+      7.83,
+      7.57
      ],
      "stable": true
     },
@@ -4051,21 +3694,13 @@
      ],
      "ids": [
       "n-kw-cocina-1@h2h.example.test",
-      "n-kw-cocina-2@h2h.example.test",
-      "bg-work-inbox-0465@h2h.example.test",
-      "bg-work-inbox-0838@h2h.example.test",
-      "bg-work-projects-0072@h2h.example.test",
-      "bg-work-archives-0496@h2h.example.test",
-      "bg-work-finance-0157@h2h.example.test",
-      "bg-work-archives-0234@h2h.example.test",
-      "bg-work-inbox-0546@h2h.example.test",
-      "n-sofia-0@h2h.example.test"
+      "n-kw-cocina-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      67.51,
-      76.58,
-      65.31
+      47.34,
+      26.68,
+      26.76
      ],
      "stable": true
     },
@@ -4086,9 +3721,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.09,
-      2.9,
-      5.2
+      4.67,
+      3.25,
+      8.37
      ],
      "stable": true
     }
@@ -4096,13 +3731,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -4138,22 +3773,13 @@
       }
      ],
      "ids": [
-      "n-kw-caldera@h2h.example.test",
-      "n-kw-caldera-foil@h2h.example.test",
-      "bg-work-projects-0253@h2h.example.test",
-      "bg-work-archives-0335@h2h.example.test",
-      "bg-work-sent-0260@h2h.example.test",
-      "bg-work-archives-0303@h2h.example.test",
-      "bg-work-projects-0142@h2h.example.test",
-      "bg-work-inbox-0371@h2h.example.test",
-      "bg-work-projects-0218@h2h.example.test",
-      "bg-work-sent-0169@h2h.example.test"
+      "n-kw-caldera@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      11.02,
-      25.52,
-      12.01
+      9.33,
+      7.27,
+      9.29
      ],
      "stable": true
     },
@@ -4172,22 +3798,13 @@
       }
      ],
      "ids": [
-      "n-kw-caldera@h2h.example.test",
-      "bg-work-projects-0253@h2h.example.test",
-      "bg-work-sent-0260@h2h.example.test",
-      "bg-work-inbox-0371@h2h.example.test",
-      "bg-work-inbox-0842@h2h.example.test",
-      "bg-work-inbox-0800@h2h.example.test",
-      "bg-work-archives-0151@h2h.example.test",
-      "bg-work-inbox-0809@h2h.example.test",
-      "bg-work-archives-0162@h2h.example.test",
-      "bg-work-inbox-0683@h2h.example.test"
+      "n-kw-caldera@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      65.52,
-      51.12,
-      78.55
+      43.77,
+      32.01,
+      25.68
      ],
      "stable": true
     },
@@ -4207,9 +3824,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.18,
-      2.88,
-      7.6
+      5.79,
+      2.78,
+      3.91
      ],
      "stable": true
     }
@@ -4217,13 +3834,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -4259,22 +3876,13 @@
       }
      ],
      "ids": [
-      "n-greta-2@h2h.example.test",
-      "n-greta-5@h2h.example.test",
-      "n-greta-4@h2h.example.test",
-      "n-parking-1@h2h.example.test",
-      "bg-work-inbox-0785@h2h.example.test",
-      "n-greta-3@h2h.example.test",
-      "bg-work-archives-0498@h2h.example.test",
-      "bg-work-inbox-0820@h2h.example.test",
-      "n-greta-1@h2h.example.test",
-      "bg-work-archives-0288@h2h.example.test"
+      "n-greta-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      14.93,
-      34.56,
-      16.53
+      7.27,
+      7.54,
+      10.23
      ],
      "stable": true
     },
@@ -4293,22 +3901,13 @@
       }
      ],
      "ids": [
-      "n-greta-2@h2h.example.test",
-      "n-greta-5@h2h.example.test",
-      "bg-work-inbox-0785@h2h.example.test",
-      "n-greta-4@h2h.example.test",
-      "n-greta-1@h2h.example.test",
-      "bg-work-archives-0136@h2h.example.test",
-      "bg-work-inbox-0820@h2h.example.test",
-      "n-greta-3@h2h.example.test",
-      "bg-work-archives-0498@h2h.example.test",
-      "bg-work-archives-0288@h2h.example.test"
+      "n-greta-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      75.07,
-      64.19,
-      89.23
+      28.57,
+      33.21,
+      29.83
      ],
      "stable": true
     },
@@ -4328,9 +3927,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.19,
-      2.47,
-      4.07
+      4.81,
+      2.78,
+      3.81
      ],
      "stable": true
     }
@@ -4338,13 +3937,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -4380,14 +3979,13 @@
       }
      ],
      "ids": [
-      "n-kw-dentist@h2h.example.test",
-      "n-kw-dentist-foil@h2h.example.test"
+      "n-kw-dentist@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      6.52,
-      11.12,
-      6.72
+      7.04,
+      4.4,
+      7.58
      ],
      "stable": true
     },
@@ -4406,22 +4004,13 @@
       }
      ],
      "ids": [
-      "n-kw-dentist@h2h.example.test",
-      "n-kw-dentist-foil@h2h.example.test",
-      "bg-home-archives-0143@h2h.example.test",
-      "bg-work-projects-0220@h2h.example.test",
-      "bg-work-inbox-0739@h2h.example.test",
-      "bg-home-inbox-0473@h2h.example.test",
-      "bg-home-archives-0073@h2h.example.test",
-      "bg-home-sent-0077@h2h.example.test",
-      "n-phrase-entrega-foil@h2h.example.test",
-      "bg-home-inbox-0280@h2h.example.test"
+      "n-kw-dentist@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      48.9,
-      45.6,
-      55.34
+      32.49,
+      18.2,
+      21.13
      ],
      "stable": true
     },
@@ -4441,9 +4030,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      3.91,
-      2.67,
-      3.5
+      5.75,
+      2.62,
+      2.95
      ],
      "stable": true
     }
@@ -4451,13 +4040,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.5,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -4493,22 +4082,13 @@
       }
      ],
      "ids": [
-      "n-kw-inventory@h2h.example.test",
-      "bg-work-inbox-0877@h2h.example.test",
-      "n-kw-sourdough-foil-a@h2h.example.test",
-      "bg-work-inbox-0765@h2h.example.test",
-      "bg-work-inbox-0857@h2h.example.test",
-      "n-typo-prescription@h2h.example.test",
-      "n-kw-inventory-foil@h2h.example.test",
-      "n-kw-forklift-1@h2h.example.test",
-      "bg-work-sent-0270@h2h.example.test",
-      "n-kw-forklift-2@h2h.example.test"
+      "n-kw-inventory@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      11.03,
-      22.97,
-      12.25
+      7.72,
+      5.8,
+      6.5
      ],
      "stable": true
     },
@@ -4527,22 +4107,13 @@
       }
      ],
      "ids": [
-      "n-kw-inventory@h2h.example.test",
-      "bg-work-inbox-0701@h2h.example.test",
-      "bg-work-sent-0278@h2h.example.test",
-      "bg-work-archives-0515@h2h.example.test",
-      "bg-work-archives-0351@h2h.example.test",
-      "bg-work-inbox-0725@h2h.example.test",
-      "bg-work-sent-0227@h2h.example.test",
-      "bg-work-sent-0270@h2h.example.test",
-      "n-kw-inventory-foil@h2h.example.test",
-      "bg-work-inbox-0489@h2h.example.test"
+      "n-kw-inventory@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      64.94,
-      121.6,
-      86.5
+      34.8,
+      29.62,
+      25.86
      ],
      "stable": true
     },
@@ -4562,9 +4133,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.06,
-      2.77,
-      3.47
+      5.63,
+      2.99,
+      2.77
      ],
      "stable": true
     }
@@ -4572,13 +4143,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -4614,22 +4185,13 @@
       }
      ],
      "ids": [
-      "n-kw-marathon@h2h.example.test",
-      "bg-home-inbox-0473@h2h.example.test",
-      "bg-home-archives-0100@h2h.example.test",
-      "bg-home-archives-0102@h2h.example.test",
-      "n-kw-marathon-foil@h2h.example.test",
-      "bg-home-sent-0059@h2h.example.test",
-      "bg-home-inbox-0264@h2h.example.test",
-      "bg-home-sent-0072@h2h.example.test",
-      "bg-home-sent-0073@h2h.example.test",
-      "bg-home-inbox-0272@h2h.example.test"
+      "n-kw-marathon@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      17.95,
-      35.26,
-      16.65
+      11.3,
+      7.89,
+      12.89
      ],
      "stable": true
     },
@@ -4648,22 +4210,13 @@
       }
      ],
      "ids": [
-      "n-kw-marathon@h2h.example.test",
-      "n-kw-marathon-foil@h2h.example.test",
-      "bg-work-archives-0427@h2h.example.test",
-      "bg-work-inbox-0664@h2h.example.test",
-      "bg-work-archives-0444@h2h.example.test",
-      "bg-work-archives-0311@h2h.example.test",
-      "bg-work-archives-0339@h2h.example.test",
-      "bg-work-archives-0342@h2h.example.test",
-      "n-att-headcount-foil@h2h.example.test",
-      "bg-work-inbox-0819@h2h.example.test"
+      "n-kw-marathon@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      79.77,
-      113.76,
-      76.97
+      31.71,
+      32.96,
+      28.01
      ],
      "stable": true
     },
@@ -4683,9 +4236,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.26,
-      2.71,
-      3.71
+      5.12,
+      3.56,
+      2.73
      ],
      "stable": true
     }
@@ -4693,13 +4246,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -4735,22 +4288,13 @@
       }
      ],
      "ids": [
-      "n-kw-escrow@h2h.example.test",
-      "n-kw-escrow-foil@h2h.example.test",
-      "n-para-office-days@h2h.example.test",
-      "bg-work-inbox-0768@h2h.example.test",
-      "bg-work-projects-0237@h2h.example.test",
-      "n-att-lease@h2h.example.test",
-      "n-amara-1@h2h.example.test",
-      "bg-work-archives-0494@h2h.example.test",
-      "bg-work-finance-0149@h2h.example.test",
-      "n-att-lease-foil@h2h.example.test"
+      "n-kw-escrow@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      18.57,
-      22.82,
-      11.03
+      8.49,
+      7.6,
+      11.73
      ],
      "stable": true
     },
@@ -4769,22 +4313,13 @@
       }
      ],
      "ids": [
-      "n-kw-escrow@h2h.example.test",
-      "n-kw-escrow-foil@h2h.example.test",
-      "bg-work-archives-0494@h2h.example.test",
-      "bg-work-finance-0149@h2h.example.test",
-      "bg-work-sent-0196@h2h.example.test",
-      "bg-work-inbox-0493@h2h.example.test",
-      "bg-work-archives-0207@h2h.example.test",
-      "bg-work-projects-0080@h2h.example.test",
-      "bg-work-archives-0140@h2h.example.test",
-      "bg-work-inbox-0645@h2h.example.test"
+      "n-kw-escrow@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      74.17,
-      61.79,
-      60.19
+      44.22,
+      30.03,
+      26.82
      ],
      "stable": true
     },
@@ -4804,8 +4339,8 @@
      ],
      "errors": [],
      "latency_ms": [
-      3.95,
-      2.48,
+      5.29,
+      3.79,
       3.47
      ],
      "stable": true
@@ -4814,13 +4349,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -4852,27 +4387,22 @@
         "limit": 10,
         "semantic": false,
         "deduplicate_threads": false,
-        "sender": "hmatsuda@kumo-cloud.example.test"
+        "sender": "hmatsuda@kumo-cloud.example.test",
+        "unread": true
        },
-       "unsupported": [
-        "unread"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
       "n-hiro-5@h2h.example.test",
-      "n-hiro-4@h2h.example.test",
-      "n-hiro-3@h2h.example.test",
-      "n-hiro-2@h2h.example.test",
-      "n-hiro-1@h2h.example.test",
-      "n-hiro-0@h2h.example.test"
+      "n-hiro-4@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      6.61,
-      11.28,
-      5.62
+      7.68,
+      4.5,
+      7.21
      ],
      "stable": true
     },
@@ -4885,27 +4415,22 @@
         "limit": 10,
         "semantic": true,
         "deduplicate_threads": false,
-        "sender": "hmatsuda@kumo-cloud.example.test"
+        "sender": "hmatsuda@kumo-cloud.example.test",
+        "unread": true
        },
-       "unsupported": [
-        "unread"
-       ],
+       "unsupported": [],
        "semantic_state": "not_indexed"
       }
      ],
      "ids": [
       "n-hiro-5@h2h.example.test",
-      "n-hiro-4@h2h.example.test",
-      "n-hiro-3@h2h.example.test",
-      "n-hiro-2@h2h.example.test",
-      "n-hiro-1@h2h.example.test",
-      "n-hiro-0@h2h.example.test"
+      "n-hiro-4@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      15.51,
-      12.6,
-      14.86
+      7.87,
+      6.55,
+      7.73
      ],
      "stable": true
     },
@@ -4926,9 +4451,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      12.13,
-      9.41,
-      14.77
+      11.74,
+      11.86,
+      11.17
      ],
      "stable": true
     }
@@ -4936,13 +4461,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.3333333333333333,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.3333333333333333,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -4972,25 +4497,21 @@
         "query": "penalty clause",
         "limit": 10,
         "semantic": false,
-        "deduplicate_threads": false
+        "deduplicate_threads": false,
+        "unread": true
        },
-       "unsupported": [
-        "unread"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-penalty-3@h2h.example.test",
-      "n-penalty-2@h2h.example.test",
-      "n-penalty-0@h2h.example.test",
-      "n-penalty-1@h2h.example.test"
+      "n-penalty-3@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      12.03,
-      13.11,
-      6.46
+      6.7,
+      8.07,
+      7.22
      ],
      "stable": true
     },
@@ -5002,31 +4523,21 @@
         "query": "penalty clause",
         "limit": 10,
         "semantic": true,
-        "deduplicate_threads": false
+        "deduplicate_threads": false,
+        "unread": true
        },
-       "unsupported": [
-        "unread"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-penalty-3@h2h.example.test",
-      "n-penalty-2@h2h.example.test",
-      "n-penalty-0@h2h.example.test",
-      "n-penalty-1@h2h.example.test",
-      "bg-work-inbox-0813@h2h.example.test",
-      "n-in-penalizacion@h2h.example.test",
-      "n-isabel-3@h2h.example.test",
-      "bg-work-projects-0166@h2h.example.test",
-      "bg-work-inbox-0780@h2h.example.test",
-      "n-isabel-1@h2h.example.test"
+      "n-penalty-3@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      51.07,
-      43.41,
-      55.28
+      23.18,
+      32.43,
+      27.43
      ],
      "stable": true
     },
@@ -5047,9 +4558,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      5.46,
-      3.24,
-      4.07
+      5.18,
+      4.36,
+      13.97
      ],
      "stable": true
     }
@@ -5057,13 +4568,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.25,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -5091,30 +4602,25 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "remittance advice",
+        "query": "subject:remittance subject:advice",
         "limit": 10,
         "semantic": false,
-        "deduplicate_threads": false
+        "deduplicate_threads": false,
+        "unread": true
        },
-       "unsupported": [
-        "unread",
-        "subject field"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
       "n-remittance-4@h2h.example.test",
-      "n-remittance-3@h2h.example.test",
-      "n-remittance-2@h2h.example.test",
-      "n-remittance-1@h2h.example.test",
-      "n-remittance-0@h2h.example.test"
+      "n-remittance-3@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      10.63,
-      13.47,
-      8.87
+      7.17,
+      5.84,
+      6.74
      ],
      "stable": true
     },
@@ -5123,35 +4629,25 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "remittance advice",
+        "query": "subject:remittance subject:advice",
         "limit": 10,
         "semantic": true,
-        "deduplicate_threads": false
+        "deduplicate_threads": false,
+        "unread": true
        },
-       "unsupported": [
-        "unread",
-        "subject field"
-       ],
-       "semantic_state": "used"
+       "unsupported": [],
+       "semantic_state": "not_indexed"
       }
      ],
      "ids": [
       "n-remittance-4@h2h.example.test",
-      "n-remittance-3@h2h.example.test",
-      "n-remittance-2@h2h.example.test",
-      "n-remittance-0@h2h.example.test",
-      "n-remittance-1@h2h.example.test",
-      "bg-home-inbox-0450@h2h.example.test",
-      "bg-home-receipts-0069@h2h.example.test",
-      "n-para-renta@h2h.example.test",
-      "bg-home-inbox-0412@h2h.example.test",
-      "bg-home-receipts-0045@h2h.example.test"
+      "n-remittance-3@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      51.59,
-      99.95,
-      56.47
+      7.65,
+      14.11,
+      7.75
      ],
      "stable": true
     },
@@ -5172,9 +4668,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      11.26,
-      13.43,
-      11.19
+      20.11,
+      9.1,
+      15.45
      ],
      "stable": true
     }
@@ -5182,13 +4678,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.4,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -5219,28 +4715,21 @@
         "limit": 10,
         "semantic": false,
         "deduplicate_threads": false,
-        "sender": "iroca@gestoria-roca.example.test"
+        "sender": "iroca@gestoria-roca.example.test",
+        "unread": true
        },
-       "unsupported": [
-        "unread"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-isabel-3@h2h.example.test",
-      "n-att-factura@h2h.example.test",
-      "n-isabel-2@h2h.example.test",
-      "n-att-factura-foil@h2h.example.test",
-      "n-para-renta@h2h.example.test",
-      "n-isabel-1@h2h.example.test",
-      "n-isabel-0@h2h.example.test"
+      "n-isabel-3@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      9.98,
-      12.0,
-      9.13
+      6.22,
+      6.41,
+      6.87
      ],
      "stable": true
     },
@@ -5253,28 +4742,21 @@
         "limit": 10,
         "semantic": true,
         "deduplicate_threads": false,
-        "sender": "iroca@gestoria-roca.example.test"
+        "sender": "iroca@gestoria-roca.example.test",
+        "unread": true
        },
-       "unsupported": [
-        "unread"
-       ],
+       "unsupported": [],
        "semantic_state": "not_indexed"
       }
      ],
      "ids": [
-      "n-isabel-3@h2h.example.test",
-      "n-att-factura@h2h.example.test",
-      "n-isabel-2@h2h.example.test",
-      "n-att-factura-foil@h2h.example.test",
-      "n-para-renta@h2h.example.test",
-      "n-isabel-1@h2h.example.test",
-      "n-isabel-0@h2h.example.test"
+      "n-isabel-3@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      15.82,
-      35.7,
-      16.32
+      7.02,
+      16.92,
+      7.29
      ],
      "stable": true
     },
@@ -5294,9 +4776,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      10.32,
-      13.48,
-      8.99
+      10.68,
+      11.3,
+      11.76
      ],
      "stable": true
     }
@@ -5304,13 +4786,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.14285714285714285,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.14285714285714285,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -5342,27 +4824,22 @@
         "limit": 10,
         "semantic": false,
         "deduplicate_threads": false,
-        "sender": "sofia@marin-arquitectura.example.test"
+        "sender": "sofia@marin-arquitectura.example.test",
+        "starred": true
        },
-       "unsupported": [
-        "flagged"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-sofia-4@h2h.example.test",
       "n-sofia-3@h2h.example.test",
-      "n-typo-ayuntamiento@h2h.example.test",
-      "n-sofia-2@h2h.example.test",
-      "n-sofia-1@h2h.example.test",
-      "n-sofia-0@h2h.example.test"
+      "n-sofia-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      9.98,
-      11.28,
-      9.26
+      6.54,
+      7.33,
+      5.51
      ],
      "stable": true
     },
@@ -5375,27 +4852,22 @@
         "limit": 10,
         "semantic": true,
         "deduplicate_threads": false,
-        "sender": "sofia@marin-arquitectura.example.test"
+        "sender": "sofia@marin-arquitectura.example.test",
+        "starred": true
        },
-       "unsupported": [
-        "flagged"
-       ],
+       "unsupported": [],
        "semantic_state": "not_indexed"
       }
      ],
      "ids": [
-      "n-sofia-4@h2h.example.test",
       "n-sofia-3@h2h.example.test",
-      "n-typo-ayuntamiento@h2h.example.test",
-      "n-sofia-2@h2h.example.test",
-      "n-sofia-1@h2h.example.test",
-      "n-sofia-0@h2h.example.test"
+      "n-sofia-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      15.3,
-      17.13,
-      15.09
+      7.23,
+      12.39,
+      7.12
      ],
      "stable": true
     },
@@ -5416,9 +4888,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      8.59,
-      9.43,
-      15.91
+      9.19,
+      8.73,
+      7.82
      ],
      "stable": true
     }
@@ -5426,15 +4898,15 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.3333333333333333,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.3333333333333333,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -5462,31 +4934,21 @@
         "query": "boarding pass",
         "limit": 10,
         "semantic": false,
-        "deduplicate_threads": false
+        "deduplicate_threads": false,
+        "starred": true
        },
-       "unsupported": [
-        "flagged"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-boarding-2@h2h.example.test",
-      "n-boarding-0@h2h.example.test",
-      "n-boarding-1@h2h.example.test",
-      "bg-work-archives-0421@h2h.example.test",
-      "bg-work-inbox-0677@h2h.example.test",
-      "bg-work-inbox-0626@h2h.example.test",
-      "bg-work-archives-0270@h2h.example.test",
-      "bg-work-inbox-0583@h2h.example.test",
-      "bg-work-inbox-0370@h2h.example.test",
-      "bg-work-inbox-0616@h2h.example.test"
+      "n-boarding-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      11.67,
-      22.74,
-      11.44
+      6.59,
+      8.81,
+      8.69
      ],
      "stable": true
     },
@@ -5498,31 +4960,21 @@
         "query": "boarding pass",
         "limit": 10,
         "semantic": true,
-        "deduplicate_threads": false
+        "deduplicate_threads": false,
+        "starred": true
        },
-       "unsupported": [
-        "flagged"
-       ],
+       "unsupported": [],
        "semantic_state": "used"
       }
      ],
      "ids": [
-      "n-boarding-2@h2h.example.test",
-      "n-boarding-0@h2h.example.test",
-      "n-boarding-1@h2h.example.test",
-      "n-att-ferry@h2h.example.test",
-      "bg-work-archives-0491@h2h.example.test",
-      "bg-work-inbox-0826@h2h.example.test",
-      "bg-work-archives-0421@h2h.example.test",
-      "bg-home-inbox-0450@h2h.example.test",
-      "bg-work-inbox-0053@h2h.example.test",
-      "bg-work-inbox-0677@h2h.example.test"
+      "n-boarding-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      63.25,
-      65.8,
-      72.51
+      20.81,
+      35.61,
+      25.1
      ],
      "stable": true
     },
@@ -5543,9 +4995,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      7.09,
-      3.48,
-      4.54
+      7.15,
+      4.05,
+      4.19
      ],
      "stable": true
     }
@@ -5553,15 +5005,15 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -5587,35 +5039,25 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "action required",
+        "query": "subject:action subject:required",
         "limit": 10,
         "semantic": false,
-        "deduplicate_threads": false
+        "deduplicate_threads": false,
+        "starred": true
        },
-       "unsupported": [
-        "flagged",
-        "subject field"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "n-action-3@h2h.example.test",
       "n-action-2@h2h.example.test",
-      "n-action-1@h2h.example.test",
-      "n-action-0@h2h.example.test",
-      "bg-work-inbox-0767@h2h.example.test",
-      "bg-work-inbox-0535@h2h.example.test",
-      "bg-work-projects-0242@h2h.example.test",
-      "bg-work-inbox-0873@h2h.example.test",
-      "bg-work-inbox-0718@h2h.example.test",
-      "bg-work-archives-0511@h2h.example.test"
+      "n-action-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      9.49,
-      16.21,
-      10.29
+      6.5,
+      6.74,
+      4.91
      ],
      "stable": true
     },
@@ -5624,35 +5066,25 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "action required",
+        "query": "subject:action subject:required",
         "limit": 10,
         "semantic": true,
-        "deduplicate_threads": false
+        "deduplicate_threads": false,
+        "starred": true
        },
-       "unsupported": [
-        "flagged",
-        "subject field"
-       ],
-       "semantic_state": "used"
+       "unsupported": [],
+       "semantic_state": "not_indexed"
       }
      ],
      "ids": [
-      "n-action-1@h2h.example.test",
-      "n-action-3@h2h.example.test",
       "n-action-2@h2h.example.test",
-      "n-action-0@h2h.example.test",
-      "bg-work-inbox-0873@h2h.example.test",
-      "bg-work-sent-0292@h2h.example.test",
-      "bg-work-inbox-0767@h2h.example.test",
-      "bg-work-inbox-0718@h2h.example.test",
-      "bg-work-archives-0254@h2h.example.test",
-      "bg-work-inbox-0814@h2h.example.test"
+      "n-action-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      56.99,
-      110.75,
-      54.93
+      7.29,
+      14.44,
+      7.48
      ],
      "stable": true
     },
@@ -5673,9 +5105,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      6.66,
-      8.67,
-      9.69
+      12.0,
+      9.05,
+      8.04
      ],
      "stable": true
     }
@@ -5683,15 +5115,15 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.2,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.2,
-     "reciprocal_rank": 0.3333333333333333,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -5727,31 +5159,26 @@
         "semantic": false,
         "deduplicate_threads": false,
         "since": "2026-04-06",
-        "until": "2026-04-12"
+        "until": "2026-04-12",
+        "starred": true
        },
-       "unsupported": [
-        "flagged"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
      "ids": [
-      "bg-home-archives-0110@h2h.example.test",
-      "bg-work-inbox-0572@h2h.example.test",
-      "bg-home-receipts-0039@h2h.example.test",
-      "bg-work-archives-0336@h2h.example.test",
       "bg-work-inbox-0571@h2h.example.test",
-      "bg-work-archives-0335@h2h.example.test",
-      "bg-work-inbox-0570@h2h.example.test",
-      "bg-work-archives-0334@h2h.example.test",
-      "bg-work-projects-0172@h2h.example.test",
-      "bg-work-inbox-0569@h2h.example.test"
+      "n-flag-week-2@h2h.example.test",
+      "bg-work-archives-0333@h2h.example.test",
+      "bg-work-archives-0331@h2h.example.test",
+      "n-flag-week-1@h2h.example.test",
+      "bg-work-inbox-0565@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      4.62,
-      8.67,
-      4.92
+      7.27,
+      5.42,
+      7.39
      ],
      "stable": true
     },
@@ -5765,31 +5192,26 @@
         "semantic": true,
         "deduplicate_threads": false,
         "since": "2026-04-06",
-        "until": "2026-04-12"
+        "until": "2026-04-12",
+        "starred": true
        },
-       "unsupported": [
-        "flagged"
-       ],
+       "unsupported": [],
        "semantic_state": "not_indexed"
       }
      ],
      "ids": [
-      "bg-home-archives-0110@h2h.example.test",
-      "bg-work-inbox-0572@h2h.example.test",
-      "bg-home-receipts-0039@h2h.example.test",
-      "bg-work-archives-0336@h2h.example.test",
       "bg-work-inbox-0571@h2h.example.test",
-      "bg-work-archives-0335@h2h.example.test",
-      "bg-work-inbox-0570@h2h.example.test",
-      "bg-work-archives-0334@h2h.example.test",
-      "bg-work-projects-0172@h2h.example.test",
-      "bg-work-inbox-0569@h2h.example.test"
+      "n-flag-week-2@h2h.example.test",
+      "bg-work-archives-0333@h2h.example.test",
+      "bg-work-archives-0331@h2h.example.test",
+      "n-flag-week-1@h2h.example.test",
+      "bg-work-inbox-0565@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      12.38,
-      24.65,
-      13.65
+      9.92,
+      18.6,
+      6.84
      ],
      "stable": true
     },
@@ -5816,25 +5238,25 @@
      ],
      "errors": [],
      "latency_ms": [
-      6.89,
-      7.95,
-      7.04
+      8.22,
+      8.68,
+      5.92
      ],
      "stable": true
     }
    },
    "scores": {
     "ours_keyword": {
-     "recall": 0.16666666666666666,
-     "precision": 0.1,
-     "reciprocal_rank": 0.2,
-     "top1": false
+     "recall": 1.0,
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
-     "recall": 0.16666666666666666,
-     "precision": 0.1,
-     "reciprocal_rank": 0.2,
-     "top1": false
+     "recall": 1.0,
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 1.0,
@@ -5873,21 +5295,13 @@
      ],
      "ids": [
       "n-handover-1@h2h.example.test",
-      "n-handover-0@h2h.example.test",
-      "bg-work-projects-0259@h2h.example.test",
-      "bg-work-projects-0226@h2h.example.test",
-      "bg-work-projects-0252@h2h.example.test",
-      "bg-work-projects-0059@h2h.example.test",
-      "bg-work-projects-0060@h2h.example.test",
-      "bg-work-projects-0186@h2h.example.test",
-      "bg-work-projects-0098@h2h.example.test",
-      "bg-work-projects-0236@h2h.example.test"
+      "n-handover-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      14.11,
-      9.76,
-      8.8
+      8.49,
+      7.92,
+      5.37
      ],
      "stable": true
     },
@@ -5908,21 +5322,13 @@
      ],
      "ids": [
       "n-handover-1@h2h.example.test",
-      "n-handover-0@h2h.example.test",
-      "bg-work-projects-0226@h2h.example.test",
-      "bg-work-projects-0252@h2h.example.test",
-      "bg-work-projects-0186@h2h.example.test",
-      "bg-work-projects-0174@h2h.example.test",
-      "bg-work-projects-0259@h2h.example.test",
-      "bg-work-projects-0077@h2h.example.test",
-      "bg-work-projects-0079@h2h.example.test",
-      "bg-work-projects-0018@h2h.example.test"
+      "n-handover-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      55.9,
-      53.66,
-      50.46
+      22.57,
+      55.93,
+      21.66
      ],
      "stable": true
     },
@@ -5944,9 +5350,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      6.81,
-      3.97,
-      4.97
+      6.04,
+      4.72,
+      4.58
      ],
      "stable": true
     }
@@ -5954,13 +5360,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -6006,9 +5412,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      9.33,
-      8.05,
-      8.19
+      9.46,
+      9.12,
+      8.32
      ],
      "stable": true
     },
@@ -6034,9 +5440,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      15.83,
-      15.0,
-      15.08
+      9.3,
+      19.96,
+      8.88
      ],
      "stable": true
     },
@@ -6057,9 +5463,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      8.2,
-      12.61,
-      9.23
+      12.32,
+      10.49,
+      12.35
      ],
      "stable": true
     }
@@ -6120,9 +5526,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      7.37,
-      7.91,
-      8.23
+      4.8,
+      7.19,
+      6.91
      ],
      "stable": true
     },
@@ -6144,20 +5550,13 @@
      "ids": [
       "n-warranty-2@h2h.example.test",
       "n-warranty-1@h2h.example.test",
-      "n-warranty-0@h2h.example.test",
-      "bg-home-receipts-0056@h2h.example.test",
-      "bg-home-receipts-0067@h2h.example.test",
-      "bg-home-receipts-0051@h2h.example.test",
-      "bg-home-receipts-0052@h2h.example.test",
-      "bg-home-receipts-0063@h2h.example.test",
-      "bg-home-receipts-0053@h2h.example.test",
-      "bg-home-receipts-0041@h2h.example.test"
+      "n-warranty-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      36.57,
-      35.11,
-      37.51
+      19.75,
+      35.08,
+      20.29
      ],
      "stable": true
     },
@@ -6180,9 +5579,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      6.79,
-      3.82,
-      4.2
+      6.2,
+      4.33,
+      3.74
      ],
      "stable": true
     }
@@ -6196,7 +5595,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.3,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -6225,15 +5624,13 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "itinerary",
+        "query": "subject:itinerary",
         "limit": 10,
         "semantic": false,
         "deduplicate_threads": false,
         "folder": "mail.okafor.example.test/Travel"
        },
-       "unsupported": [
-        "subject field"
-       ],
+       "unsupported": [],
        "semantic_state": "disabled"
       }
      ],
@@ -6243,9 +5640,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      8.38,
-      10.88,
-      5.89
+      4.65,
+      6.49,
+      6.59
      ],
      "stable": true
     },
@@ -6254,35 +5651,25 @@
       {
        "tool": "search_email",
        "arguments": {
-        "query": "itinerary",
+        "query": "subject:itinerary",
         "limit": 10,
         "semantic": true,
         "deduplicate_threads": false,
         "folder": "mail.okafor.example.test/Travel"
        },
-       "unsupported": [
-        "subject field"
-       ],
-       "semantic_state": "used"
+       "unsupported": [],
+       "semantic_state": "not_indexed"
       }
      ],
      "ids": [
       "n-itinerary-1@h2h.example.test",
-      "n-itinerary-0@h2h.example.test",
-      "bg-home-travel-0069@h2h.example.test",
-      "bg-home-travel-0060@h2h.example.test",
-      "n-phrase-seat@h2h.example.test",
-      "bg-home-travel-0056@h2h.example.test",
-      "n-phrase-seat-foil@h2h.example.test",
-      "bg-home-travel-0052@h2h.example.test",
-      "bg-home-travel-0068@h2h.example.test",
-      "bg-home-travel-0030@h2h.example.test"
+      "n-itinerary-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      49.65,
-      32.79,
-      38.18
+      6.56,
+      16.32,
+      7.44
      ],
      "stable": true
     },
@@ -6303,9 +5690,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      4.01,
-      3.46,
-      4.0
+      3.47,
+      3.81,
+      3.72
      ],
      "stable": true
     }
@@ -6319,7 +5706,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.2,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -6360,9 +5747,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      8.52,
-      9.98,
-      6.35
+      8.84,
+      8.98,
+      8.76
      ],
      "stable": true
     },
@@ -6386,9 +5773,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      15.81,
-      14.6,
-      16.23
+      9.18,
+      23.5,
+      9.15
      ],
      "stable": true
     },
@@ -6480,9 +5867,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      194.69,
-      132.34,
-      198.19
+      200.87,
+      157.04,
+      171.5
      ],
      "stable": true
     }
@@ -6537,9 +5924,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      7.23,
-      8.24,
-      5.19
+      7.92,
+      5.8,
+      5.8
      ],
      "stable": true
     },
@@ -6563,9 +5950,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      16.0,
-      14.63,
-      15.24
+      9.58,
+      18.92,
+      8.9
      ],
      "stable": true
     },
@@ -6657,9 +6044,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      145.53,
-      137.58,
-      133.55
+      149.08,
+      135.24,
+      153.56
      ],
      "stable": true
     }
@@ -6716,9 +6103,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      8.23,
-      8.88,
-      5.08
+      6.02,
+      6.31,
+      8.91
      ],
      "stable": true
     },
@@ -6743,9 +6130,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      16.06,
-      14.63,
-      15.26
+      9.45,
+      15.28,
+      8.79
      ],
      "stable": true
     },
@@ -6838,9 +6225,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      148.53,
-      130.02,
-      140.14
+      142.79,
+      136.37,
+      154.97
      ],
      "stable": true
     }
@@ -6897,9 +6284,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      9.62,
-      10.21,
-      5.21
+      7.69,
+      8.78,
+      8.44
      ],
      "stable": true
     },
@@ -6924,9 +6311,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      23.98,
-      15.03,
-      15.2
+      8.9,
+      15.68,
+      9.1
      ],
      "stable": true
     },
@@ -7019,9 +6406,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      148.4,
-      133.56,
-      124.42
+      145.92,
+      139.09,
+      156.98
      ],
      "stable": true
     }
@@ -7078,9 +6465,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      5.86,
-      8.69,
-      5.1
+      9.12,
+      8.66,
+      6.37
      ],
      "stable": true
     },
@@ -7105,9 +6492,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      17.06,
-      14.53,
-      15.49
+      9.8,
+      10.13,
+      8.61
      ],
      "stable": true
     },
@@ -7200,9 +6587,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      160.15,
-      137.21,
-      117.96
+      159.12,
+      142.06,
+      143.91
      ],
      "stable": true
     }
@@ -7257,9 +6644,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      8.7,
-      7.21,
-      5.12
+      5.87,
+      7.11,
+      7.77
      ],
      "stable": true
     },
@@ -7283,9 +6670,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      15.69,
-      14.81,
-      16.41
+      9.36,
+      9.49,
+      9.21
      ],
      "stable": true
     },
@@ -7377,9 +6764,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      139.12,
-      129.23,
-      137.87
+      134.06,
+      142.61,
+      163.64
      ],
      "stable": true
     }
@@ -7434,9 +6821,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      8.53,
-      9.76,
-      5.28
+      5.32,
+      8.36,
+      9.17
      ],
      "stable": true
     },
@@ -7460,9 +6847,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      10.11,
-      14.84,
-      16.51
+      9.55,
+      7.86,
+      8.43
      ],
      "stable": true
     },
@@ -7554,9 +6941,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      134.9,
-      153.51,
-      120.81
+      142.19,
+      144.91,
+      157.82
      ],
      "stable": true
     }
@@ -7611,9 +6998,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      7.02,
-      9.7,
-      5.11
+      6.73,
+      9.45,
+      6.19
      ],
      "stable": true
     },
@@ -7637,9 +7024,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      10.29,
-      14.4,
-      10.61
+      9.35,
+      8.63,
+      8.88
      ],
      "stable": true
     },
@@ -7731,9 +7118,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      133.13,
-      142.94,
-      115.98
+      145.98,
+      137.63,
+      152.1
      ],
      "stable": true
     }
@@ -7788,9 +7175,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      5.86,
-      7.48,
-      5.28
+      5.08,
+      5.74,
+      8.81
      ],
      "stable": true
     },
@@ -7814,9 +7201,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      16.02,
-      14.18,
-      10.67
+      9.11,
+      8.7,
+      8.45
      ],
      "stable": true
     },
@@ -7908,9 +7295,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      135.16,
-      133.39,
-      116.93
+      139.44,
+      156.15,
+      148.65
      ],
      "stable": true
     }
@@ -7965,9 +7352,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      6.67,
-      10.62,
-      7.9
+      6.3,
+      6.69,
+      7.88
      ],
      "stable": true
     },
@@ -7991,9 +7378,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      15.22,
-      16.35,
-      10.3
+      7.65,
+      5.82,
+      7.97
      ],
      "stable": true
     },
@@ -8085,9 +7472,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      131.56,
-      146.37,
-      129.82
+      133.73,
+      133.53,
+      135.64
      ],
      "stable": true
     }
@@ -8142,9 +7529,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      9.36,
-      9.97,
-      8.62
+      7.98,
+      4.84,
+      7.24
      ],
      "stable": true
     },
@@ -8163,22 +7550,13 @@
       }
      ],
      "ids": [
-      "n-amara-1@h2h.example.test",
-      "n-isabel-3@h2h.example.test",
-      "n-remittance-3@h2h.example.test",
-      "n-remittance-4@h2h.example.test",
-      "n-remittance-0@h2h.example.test",
-      "n-remittance-2@h2h.example.test",
-      "n-remittance-1@h2h.example.test",
-      "bg-work-sent-0296@h2h.example.test",
-      "n-flag-week-2@h2h.example.test",
-      "n-penalty-2@h2h.example.test"
+      "n-amara-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      53.38,
-      47.02,
-      43.73
+      20.97,
+      24.07,
+      27.54
      ],
      "stable": true
     },
@@ -8196,9 +7574,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.61,
-      2.69,
-      2.99
+      2.83,
+      2.91,
+      2.91
      ],
      "stable": true
     }
@@ -8212,7 +7590,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -8253,9 +7631,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      14.69,
-      14.11,
-      14.3
+      7.36,
+      4.85,
+      6.85
      ],
      "stable": true
     },
@@ -8274,22 +7652,13 @@
       }
      ],
      "ids": [
-      "n-in-thermostat@h2h.example.test",
-      "n-para-boiler@h2h.example.test",
-      "n-kw-caldera-foil@h2h.example.test",
-      "n-dmitri-4@h2h.example.test",
-      "n-kw-caldera@h2h.example.test",
-      "n-att-sensor-foil@h2h.example.test",
-      "n-att-sensor@h2h.example.test",
-      "n-facilities-2@h2h.example.test",
-      "bg-home-receipts-0054@h2h.example.test",
-      "bg-home-inbox-0410@h2h.example.test"
+      "n-in-thermostat@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      72.69,
-      111.75,
-      47.29
+      22.63,
+      29.16,
+      46.76
      ],
      "stable": true
     },
@@ -8307,9 +7676,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.29,
-      1.77,
-      2.53
+      2.85,
+      2.4,
+      2.84
      ],
      "stable": true
     }
@@ -8323,7 +7692,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -8364,9 +7733,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      9.7,
-      10.63,
-      6.49
+      7.39,
+      6.36,
+      5.08
      ],
      "stable": true
     },
@@ -8385,22 +7754,13 @@
       }
      ],
      "ids": [
-      "n-in-penalizacion@h2h.example.test",
-      "n-penalty-3@h2h.example.test",
-      "n-penalty-0@h2h.example.test",
-      "n-penalty-1@h2h.example.test",
-      "n-penalty-2@h2h.example.test",
-      "bg-work-projects-0216@h2h.example.test",
-      "bg-work-inbox-0739@h2h.example.test",
-      "bg-work-archives-0361@h2h.example.test",
-      "n-phrase-entrega-foil@h2h.example.test",
-      "n-dmitri-2@h2h.example.test"
+      "n-in-penalizacion@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      59.27,
-      91.63,
-      41.91
+      24.79,
+      49.25,
+      38.41
      ],
      "stable": true
     },
@@ -8418,9 +7778,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.22,
-      2.11,
-      2.49
+      2.43,
+      2.36,
+      2.5
      ],
      "stable": true
     }
@@ -8434,7 +7794,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -8471,22 +7831,13 @@
       }
      ],
      "ids": [
-      "n-in-evacuation@h2h.example.test",
-      "bg-home-receipts-0059@h2h.example.test",
-      "bg-home-receipts-0041@h2h.example.test",
-      "bg-home-receipts-0049@h2h.example.test",
-      "bg-home-receipts-0022@h2h.example.test",
-      "bg-home-inbox-0366@h2h.example.test",
-      "bg-home-inbox-0376@h2h.example.test",
-      "bg-home-receipts-0011@h2h.example.test",
-      "bg-home-inbox-0414@h2h.example.test",
-      "bg-home-inbox-0075@h2h.example.test"
+      "n-in-evacuation@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      13.26,
-      14.64,
-      11.22
+      9.91,
+      7.51,
+      8.52
      ],
      "stable": true
     },
@@ -8505,22 +7856,13 @@
       }
      ],
      "ids": [
-      "n-in-evacuation@h2h.example.test",
-      "bg-home-receipts-0059@h2h.example.test",
-      "bg-work-sent-0221@h2h.example.test",
-      "n-walkthrough-foil@h2h.example.test",
-      "bg-work-inbox-0846@h2h.example.test",
-      "bg-home-receipts-0041@h2h.example.test",
-      "bg-work-inbox-0860@h2h.example.test",
-      "bg-work-sent-0233@h2h.example.test",
-      "bg-home-receipts-0049@h2h.example.test",
-      "bg-home-receipts-0022@h2h.example.test"
+      "n-in-evacuation@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      87.36,
-      128.82,
-      51.48
+      25.79,
+      45.37,
+      46.48
      ],
      "stable": true
     },
@@ -8538,9 +7880,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.73,
-      2.15,
-      2.36
+      2.5,
+      2.68,
+      2.48
      ],
      "stable": true
     }
@@ -8548,13 +7890,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -8591,22 +7933,13 @@
       }
      ],
      "ids": [
-      "n-in-probation@h2h.example.test",
-      "bg-home-receipts-0059@h2h.example.test",
-      "bg-home-receipts-0052@h2h.example.test",
-      "bg-home-receipts-0036@h2h.example.test",
-      "bg-home-receipts-0045@h2h.example.test",
-      "bg-home-receipts-0057@h2h.example.test",
-      "bg-home-receipts-0032@h2h.example.test",
-      "bg-home-receipts-0040@h2h.example.test",
-      "bg-home-inbox-0353@h2h.example.test",
-      "bg-home-inbox-0366@h2h.example.test"
+      "n-in-probation@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      19.49,
-      16.45,
-      13.89
+      11.81,
+      7.71,
+      6.34
      ],
      "stable": true
     },
@@ -8625,22 +7958,13 @@
       }
      ],
      "ids": [
-      "n-in-probation@h2h.example.test",
-      "n-isabel-3@h2h.example.test",
-      "bg-home-receipts-0059@h2h.example.test",
-      "bg-home-receipts-0032@h2h.example.test",
-      "bg-home-receipts-0052@h2h.example.test",
-      "bg-home-receipts-0036@h2h.example.test",
-      "bg-home-receipts-0045@h2h.example.test",
-      "bg-work-archives-0406@h2h.example.test",
-      "bg-work-inbox-0689@h2h.example.test",
-      "n-penalty-0@h2h.example.test"
+      "n-in-probation@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      98.87,
-      100.82,
-      115.9
+      24.72,
+      33.94,
+      54.95
      ],
      "stable": true
     },
@@ -8658,9 +7982,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.11,
-      2.01,
-      2.42
+      2.25,
+      2.35,
+      2.07
      ],
      "stable": true
     }
@@ -8668,13 +7992,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -8715,9 +8039,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      13.79,
-      11.21,
-      10.24
+      4.92,
+      5.01,
+      6.12
      ],
      "stable": true
     },
@@ -8736,22 +8060,13 @@
       }
      ],
      "ids": [
-      "n-in-honorarium@h2h.example.test",
-      "bg-work-inbox-0777@h2h.example.test",
-      "bg-work-inbox-0669@h2h.example.test",
-      "bg-work-sent-0203@h2h.example.test",
-      "bg-work-inbox-0505@h2h.example.test",
-      "bg-work-projects-0243@h2h.example.test",
-      "bg-work-inbox-0749@h2h.example.test",
-      "bg-work-archives-0366@h2h.example.test",
-      "bg-work-projects-0239@h2h.example.test",
-      "bg-work-archives-0275@h2h.example.test"
+      "n-in-honorarium@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      115.07,
-      88.12,
-      77.35
+      20.7,
+      26.11,
+      42.01
      ],
      "stable": true
     },
@@ -8769,9 +8084,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.53,
-      1.96,
-      2.38
+      2.03,
+      2.43,
+      2.14
      ],
      "stable": true
     }
@@ -8785,7 +8100,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -8826,9 +8141,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      11.55,
-      12.39,
-      9.69
+      7.03,
+      4.44,
+      7.33
      ],
      "stable": true
     },
@@ -8847,22 +8162,13 @@
       }
      ],
      "ids": [
-      "n-in-asamblea@h2h.example.test",
-      "bg-home-inbox-0476@h2h.example.test",
-      "bg-work-archives-0366@h2h.example.test",
-      "bg-work-archives-0374@h2h.example.test",
-      "bg-work-projects-0255@h2h.example.test",
-      "bg-work-sent-0282@h2h.example.test",
-      "bg-home-inbox-0186@h2h.example.test",
-      "bg-work-inbox-0335@h2h.example.test",
-      "bg-work-archives-0385@h2h.example.test",
-      "bg-home-inbox-0248@h2h.example.test"
+      "n-in-asamblea@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      80.19,
-      68.37,
-      106.81
+      27.89,
+      25.89,
+      39.05
      ],
      "stable": true
     },
@@ -8880,9 +8186,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.65,
       2.21,
-      2.52
+      2.53,
+      1.88
      ],
      "stable": true
     }
@@ -8896,7 +8202,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -8937,9 +8243,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      12.94,
-      11.49,
-      11.91
+      4.59,
+      7.55,
+      7.19
      ],
      "stable": true
     },
@@ -8958,22 +8264,13 @@
       }
      ],
      "ids": [
-      "n-in-rollback@h2h.example.test",
-      "n-remittance-3@h2h.example.test",
-      "n-phrase-paid-foil@h2h.example.test",
-      "n-remittance-4@h2h.example.test",
-      "bg-work-inbox-0623@h2h.example.test",
-      "n-remittance-2@h2h.example.test",
-      "n-remittance-1@h2h.example.test",
-      "bg-work-inbox-0483@h2h.example.test",
-      "bg-work-archives-0390@h2h.example.test",
-      "bg-work-inbox-0238@h2h.example.test"
+      "n-in-rollback@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      79.72,
-      81.62,
-      110.62
+      37.64,
+      28.53,
+      38.92
      ],
      "stable": true
     },
@@ -8991,9 +8288,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.37,
-      2.01,
-      2.93
+      2.32,
+      2.1,
+      2.24
      ],
      "stable": true
     }
@@ -9007,7 +8304,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -9048,9 +8345,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      11.51,
-      10.38,
-      10.5
+      7.56,
+      5.32,
+      7.25
      ],
      "stable": true
     },
@@ -9069,22 +8366,13 @@
       }
      ],
      "ids": [
-      "n-in-glasswing@h2h.example.test",
-      "n-typo-scaffolding-3@h2h.example.test",
-      "n-typo-retro-1@h2h.example.test",
-      "bg-work-archives-0323@h2h.example.test",
-      "n-typo-scaffolding-1@h2h.example.test",
-      "n-para-lift@h2h.example.test",
-      "n-typo-scaffolding-2@h2h.example.test",
-      "bg-work-inbox-0239@h2h.example.test",
-      "bg-work-archives-0041@h2h.example.test",
-      "bg-work-projects-0186@h2h.example.test"
+      "n-in-glasswing@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      102.88,
-      81.88,
-      63.26
+      47.24,
+      27.23,
+      45.04
      ],
      "stable": true
     },
@@ -9102,9 +8390,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.23,
-      1.94,
-      2.79
+      2.09,
+      1.89,
+      2.05
      ],
      "stable": true
     }
@@ -9118,7 +8406,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -9155,14 +8443,13 @@
       }
      ],
      "ids": [
-      "n-in-palletjack@h2h.example.test",
-      "n-victor-1@h2h.example.test"
+      "n-in-palletjack@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      11.8,
-      12.39,
-      11.37
+      4.57,
+      5.09,
+      4.23
      ],
      "stable": true
     },
@@ -9181,22 +8468,13 @@
       }
      ],
      "ids": [
-      "n-in-palletjack@h2h.example.test",
-      "n-victor-1@h2h.example.test",
-      "n-typo-retro-1@h2h.example.test",
-      "bg-work-inbox-0867@h2h.example.test",
-      "n-phrase-neighbour-foil@h2h.example.test",
-      "bg-work-projects-0173@h2h.example.test",
-      "bg-work-inbox-0811@h2h.example.test",
-      "bg-work-inbox-0549@h2h.example.test",
-      "n-typo-retro-3@h2h.example.test",
-      "bg-work-sent-0199@h2h.example.test"
+      "n-in-palletjack@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      69.3,
-      49.77,
-      55.25
+      37.59,
+      28.23,
+      22.23
      ],
      "stable": true
     },
@@ -9214,9 +8492,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.18,
-      1.96,
-      2.67
+      2.11,
+      1.86,
+      2.25
      ],
      "stable": true
     }
@@ -9224,13 +8502,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.5,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -9271,9 +8549,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      9.93,
-      10.65,
-      10.16
+      4.01,
+      7.6,
+      7.69
      ],
      "stable": true
     },
@@ -9292,22 +8570,13 @@
       }
      ],
      "ids": [
-      "n-in-dietas@h2h.example.test",
-      "bg-home-sent-0099@h2h.example.test",
-      "bg-home-inbox-0418@h2h.example.test",
-      "bg-work-inbox-0734@h2h.example.test",
-      "bg-home-inbox-0465@h2h.example.test",
-      "n-to-dmitri-1@h2h.example.test",
-      "n-kw-forklift-foil-a@h2h.example.test",
-      "n-kw-sourdough-foil-a@h2h.example.test",
-      "n-kw-sourdough-foil-b@h2h.example.test",
-      "n-kw-marathon@h2h.example.test"
+      "n-in-dietas@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      46.1,
-      94.28,
-      46.9
+      40.41,
+      24.98,
+      23.84
      ],
      "stable": true
     },
@@ -9325,9 +8594,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.55,
-      1.87,
-      2.24
+      2.18,
+      2.16,
+      2.62
      ],
      "stable": true
     }
@@ -9341,7 +8610,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -9382,9 +8651,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      6.64,
-      11.11,
-      10.33
+      3.92,
+      4.67,
+      4.8
      ],
      "stable": true
     },
@@ -9403,22 +8672,13 @@
       }
      ],
      "ids": [
-      "n-in-sku@h2h.example.test",
-      "bg-work-inbox-0443@h2h.example.test",
-      "bg-work-finance-0089@h2h.example.test",
-      "bg-work-archives-0313@h2h.example.test",
-      "bg-work-archives-0209@h2h.example.test",
-      "bg-work-sent-0201@h2h.example.test",
-      "bg-work-inbox-0678@h2h.example.test",
-      "bg-work-archives-0177@h2h.example.test",
-      "bg-work-projects-0215@h2h.example.test",
-      "bg-work-sent-0231@h2h.example.test"
+      "n-in-sku@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      46.95,
-      116.68,
-      47.07
+      43.66,
+      24.24,
+      24.27
      ],
      "stable": true
     },
@@ -9436,9 +8696,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.02,
-      2.13,
-      2.29
+      2.08,
+      2.09,
+      2.79
      ],
      "stable": true
     }
@@ -9452,7 +8712,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -9491,14 +8751,13 @@
       }
      ],
      "ids": [
-      "n-para-lift@h2h.example.test",
-      "n-facilities-1@h2h.example.test"
+      "n-para-lift@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      11.43,
-      10.11,
-      7.17
+      8.76,
+      5.31,
+      7.31
      ],
      "stable": true
     },
@@ -9517,22 +8776,13 @@
       }
      ],
      "ids": [
-      "n-para-lift@h2h.example.test",
-      "bg-home-sent-0077@h2h.example.test",
-      "bg-home-inbox-0474@h2h.example.test",
-      "bg-home-inbox-0304@h2h.example.test",
-      "bg-home-archives-0143@h2h.example.test",
-      "n-facilities-1@h2h.example.test",
-      "bg-home-inbox-0308@h2h.example.test",
-      "bg-home-archives-0073@h2h.example.test",
-      "bg-home-archives-0041@h2h.example.test",
-      "bg-work-archives-0441@h2h.example.test"
+      "n-para-lift@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      53.83,
-      108.3,
-      61.31
+      32.46,
+      27.44,
+      23.8
      ],
      "stable": true
     },
@@ -9550,9 +8800,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      1.85,
       1.97,
-      2.29
+      2.05,
+      3.05
      ],
      "stable": true
     }
@@ -9560,13 +8810,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.5,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -9604,23 +8854,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "n-para-boiler@h2h.example.test",
-      "n-phrase-portatil-foil@h2h.example.test",
-      "n-facilities-2@h2h.example.test",
-      "n-warranty-4@h2h.example.test",
-      "n-typo-mortgage-2@h2h.example.test",
-      "bg-home-inbox-0475@h2h.example.test",
-      "n-typo-mortgage-0@h2h.example.test",
-      "n-typo-mortgage-1@h2h.example.test",
-      "n-sofia-2@h2h.example.test",
-      "bg-home-inbox-0280@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      15.63,
-      16.78,
-      20.13
+      6.02,
+      9.65,
+      6.82
      ],
      "stable": true
     },
@@ -9639,22 +8878,13 @@
       }
      ],
      "ids": [
-      "n-para-boiler@h2h.example.test",
-      "n-typo-mortgage-0@h2h.example.test",
-      "n-facilities-2@h2h.example.test",
-      "bg-home-inbox-0367@h2h.example.test",
-      "bg-home-inbox-0349@h2h.example.test",
-      "n-sofia-2@h2h.example.test",
-      "bg-home-inbox-0280@h2h.example.test",
-      "n-phrase-portatil-foil@h2h.example.test",
-      "bg-home-inbox-0266@h2h.example.test",
-      "bg-home-sent-0081@h2h.example.test"
+      "n-para-boiler@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      89.45,
-      120.11,
-      70.33
+      25.63,
+      34.32,
+      27.42
      ],
      "stable": true
     },
@@ -9672,23 +8902,23 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      1.89,
-      2.23,
-      2.16
+      2.13,
+      2.14,
+      2.64
      ],
      "stable": true
     }
    },
    "scores": {
     "ours_keyword": {
-     "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 1.0,
-     "top1": true
+     "recall": 0.0,
+     "precision": 0.0,
+     "reciprocal_rank": 0.0,
+     "top1": false
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -9726,23 +8956,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "bg-work-inbox-0739@h2h.example.test",
-      "bg-work-inbox-0602@h2h.example.test",
-      "bg-work-inbox-0634@h2h.example.test",
-      "bg-work-inbox-0655@h2h.example.test",
-      "bg-work-inbox-0328@h2h.example.test",
-      "bg-work-archives-0111@h2h.example.test",
-      "bg-work-inbox-0630@h2h.example.test",
-      "bg-work-archives-0191@h2h.example.test",
-      "bg-work-inbox-0816@h2h.example.test",
-      "bg-work-inbox-0186@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      18.12,
-      18.72,
-      19.28
+      9.87,
+      11.92,
+      12.72
      ],
      "stable": true
     },
@@ -9761,22 +8980,13 @@
       }
      ],
      "ids": [
-      "bg-work-inbox-0739@h2h.example.test",
-      "bg-work-inbox-0816@h2h.example.test",
-      "bg-work-inbox-0610@h2h.example.test",
-      "bg-work-inbox-0328@h2h.example.test",
-      "bg-work-inbox-0320@h2h.example.test",
-      "bg-work-inbox-0186@h2h.example.test",
-      "bg-work-inbox-0178@h2h.example.test",
-      "bg-work-inbox-0634@h2h.example.test",
-      "bg-work-inbox-0655@h2h.example.test",
-      "bg-work-archives-0191@h2h.example.test"
+      "bg-work-inbox-0320@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      81.25,
-      90.96,
-      125.44
+      32.95,
+      37.55,
+      33.09
      ],
      "stable": true
     },
@@ -9794,9 +9004,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      1.85,
-      1.84,
-      2.01
+      2.42,
+      2.35,
+      2.61
      ],
      "stable": true
     }
@@ -9848,23 +9058,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "n-para-prices@h2h.example.test",
-      "n-action-3@h2h.example.test",
-      "n-kw-regression@h2h.example.test",
-      "bg-work-inbox-0853@h2h.example.test",
-      "n-para-card@h2h.example.test",
-      "bg-work-sent-0296@h2h.example.test",
-      "bg-work-archives-0457@h2h.example.test",
-      "bg-work-inbox-0834@h2h.example.test",
-      "bg-work-archives-0512@h2h.example.test",
-      "bg-work-projects-0199@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      12.01,
-      12.32,
-      12.43
+      7.36,
+      7.95,
+      10.16
      ],
      "stable": true
     },
@@ -9883,22 +9082,13 @@
       }
      ],
      "ids": [
-      "n-para-card@h2h.example.test",
-      "bg-home-receipts-0057@h2h.example.test",
-      "bg-home-inbox-0461@h2h.example.test",
-      "bg-home-inbox-0271@h2h.example.test",
-      "bg-home-receipts-0062@h2h.example.test",
-      "bg-home-receipts-0069@h2h.example.test",
-      "bg-home-receipts-0018@h2h.example.test",
-      "bg-home-inbox-0436@h2h.example.test",
-      "bg-home-inbox-0212@h2h.example.test",
-      "bg-home-inbox-0409@h2h.example.test"
+      "n-para-card@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      60.46,
-      70.85,
-      94.45
+      32.65,
+      32.06,
+      35.62
      ],
      "stable": true
     },
@@ -9916,23 +9106,23 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      1.9,
-      1.9,
-      2.14
+      2.05,
+      2.27,
+      2.09
      ],
      "stable": true
     }
    },
    "scores": {
     "ours_keyword": {
-     "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.2,
+     "recall": 0.0,
+     "precision": 0.0,
+     "reciprocal_rank": 0.0,
      "top1": false
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -9970,23 +9160,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "bg-work-archives-0498@h2h.example.test",
-      "bg-work-sent-0280@h2h.example.test",
-      "bg-work-archives-0504@h2h.example.test",
-      "bg-work-projects-0204@h2h.example.test",
-      "bg-work-inbox-0785@h2h.example.test",
-      "bg-work-inbox-0771@h2h.example.test",
-      "bg-work-inbox-0820@h2h.example.test",
-      "bg-work-projects-0116@h2h.example.test",
-      "bg-work-inbox-0724@h2h.example.test",
-      "bg-work-inbox-0200@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      14.69,
-      15.3,
-      14.61
+      7.95,
+      12.27,
+      34.89
      ],
      "stable": true
     },
@@ -10005,22 +9184,18 @@
       }
      ],
      "ids": [
-      "bg-work-sent-0226@h2h.example.test",
-      "bg-work-archives-0498@h2h.example.test",
-      "bg-work-archives-0504@h2h.example.test",
-      "bg-work-archives-0151@h2h.example.test",
-      "bg-work-inbox-0541@h2h.example.test",
-      "bg-work-archives-0086@h2h.example.test",
-      "bg-work-sent-0160@h2h.example.test",
-      "bg-work-projects-0234@h2h.example.test",
       "bg-work-archives-0489@h2h.example.test",
-      "bg-work-inbox-0771@h2h.example.test"
+      "bg-work-inbox-0530@h2h.example.test",
+      "bg-work-archives-0314@h2h.example.test",
+      "bg-work-inbox-0367@h2h.example.test",
+      "bg-work-inbox-0219@h2h.example.test",
+      "bg-work-archives-0022@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      88.02,
-      94.06,
-      60.11
+      36.41,
+      31.26,
+      49.59
      ],
      "stable": true
     },
@@ -10038,9 +9213,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      1.88,
-      1.65,
-      1.99
+      1.94,
+      1.97,
+      2.03
      ],
      "stable": true
     }
@@ -10092,23 +9267,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "n-para-boiler@h2h.example.test",
-      "bg-work-archives-0498@h2h.example.test",
-      "n-action-3@h2h.example.test",
-      "n-typo-mortgage-1@h2h.example.test",
-      "bg-work-sent-0280@h2h.example.test",
-      "n-typo-prescription@h2h.example.test",
-      "bg-work-archives-0504@h2h.example.test",
-      "bg-work-projects-0204@h2h.example.test",
-      "n-facilities-1@h2h.example.test",
-      "bg-work-inbox-0785@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      17.48,
-      47.62,
-      15.98
+      8.13,
+      10.13,
+      12.4
      ],
      "stable": true
     },
@@ -10126,23 +9290,12 @@
        "semantic_state": "used"
       }
      ],
-     "ids": [
-      "n-para-boiler@h2h.example.test",
-      "bg-work-archives-0498@h2h.example.test",
-      "n-action-3@h2h.example.test",
-      "n-para-kids@h2h.example.test",
-      "n-typo-mortgage-1@h2h.example.test",
-      "n-in-asamblea@h2h.example.test",
-      "bg-work-sent-0280@h2h.example.test",
-      "bg-home-sent-0044@h2h.example.test",
-      "n-typo-prescription@h2h.example.test",
-      "bg-work-archives-0504@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      94.08,
-      108.11,
-      89.64
+      51.44,
+      33.02,
+      47.9
      ],
      "stable": true
     },
@@ -10160,9 +9313,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.04,
-      2.04,
-      2.64
+      2.47,
+      2.29,
+      2.61
      ],
      "stable": true
     }
@@ -10175,9 +9328,9 @@
      "top1": false
     },
     "ours_default": {
-     "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.25,
+     "recall": 0.0,
+     "precision": 0.0,
+     "reciprocal_rank": 0.0,
      "top1": false
     },
     "addon": {
@@ -10214,23 +9367,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "bg-home-receipts-0062@h2h.example.test",
-      "bg-home-receipts-0057@h2h.example.test",
-      "bg-home-inbox-0409@h2h.example.test",
-      "bg-home-receipts-0061@h2h.example.test",
-      "bg-home-inbox-0461@h2h.example.test",
-      "bg-home-inbox-0412@h2h.example.test",
-      "bg-home-receipts-0041@h2h.example.test",
-      "bg-home-inbox-0271@h2h.example.test",
-      "bg-home-inbox-0450@h2h.example.test",
-      "bg-home-receipts-0066@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      31.47,
-      27.2,
-      18.46
+      9.35,
+      12.23,
+      9.66
      ],
      "stable": true
     },
@@ -10248,23 +9390,12 @@
        "semantic_state": "used"
       }
      ],
-     "ids": [
-      "bg-home-receipts-0062@h2h.example.test",
-      "bg-home-receipts-0057@h2h.example.test",
-      "bg-home-receipts-0018@h2h.example.test",
-      "bg-home-inbox-0212@h2h.example.test",
-      "bg-home-inbox-0271@h2h.example.test",
-      "bg-home-inbox-0461@h2h.example.test",
-      "bg-home-receipts-0064@h2h.example.test",
-      "bg-home-receipts-0066@h2h.example.test",
-      "bg-home-inbox-0137@h2h.example.test",
-      "bg-home-inbox-0393@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      84.07,
-      92.37,
-      76.14
+      29.83,
+      32.39,
+      32.38
      ],
      "stable": true
     },
@@ -10282,9 +9413,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.46,
-      1.97,
-      2.23
+      2.17,
+      2.14,
+      3.0
      ],
      "stable": true
     }
@@ -10336,23 +9467,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "bg-work-archives-0497@h2h.example.test",
-      "bg-work-projects-0253@h2h.example.test",
-      "bg-work-sent-0273@h2h.example.test",
-      "n-kw-dentist-foil@h2h.example.test",
-      "bg-work-sent-0260@h2h.example.test",
-      "bg-work-inbox-0371@h2h.example.test",
-      "n-dmitri-0@h2h.example.test",
-      "bg-work-finance-0155@h2h.example.test",
-      "n-flag-week-2@h2h.example.test",
-      "bg-work-projects-0218@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      17.73,
-      20.61,
-      17.97
+      7.69,
+      11.29,
+      9.6
      ],
      "stable": true
     },
@@ -10371,22 +9491,13 @@
       }
      ],
      "ids": [
-      "n-dmitri-0@h2h.example.test",
-      "bg-work-projects-0253@h2h.example.test",
-      "bg-work-archives-0515@h2h.example.test",
-      "bg-work-sent-0273@h2h.example.test",
-      "bg-work-archives-0497@h2h.example.test",
-      "bg-work-archives-0159@h2h.example.test",
-      "bg-work-inbox-0798@h2h.example.test",
-      "bg-work-archives-0056@h2h.example.test",
-      "bg-work-inbox-0265@h2h.example.test",
-      "bg-work-archives-0512@h2h.example.test"
+      "n-para-laptop@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      86.2,
-      96.22,
-      103.93
+      29.61,
+      36.29,
+      33.51
      ],
      "stable": true
     },
@@ -10404,9 +9515,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.24,
-      2.06,
-      2.11
+      1.93,
+      1.96,
+      2.79
      ],
      "stable": true
     }
@@ -10419,10 +9530,10 @@
      "top1": false
     },
     "ours_default": {
-     "recall": 0.0,
-     "precision": 0.0,
-     "reciprocal_rank": 0.0,
-     "top1": false
+     "recall": 1.0,
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 0.0,
@@ -10458,23 +9569,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "bg-home-archives-0142@h2h.example.test",
-      "bg-home-inbox-0411@h2h.example.test",
-      "bg-home-sent-0098@h2h.example.test",
-      "bg-home-archives-0120@h2h.example.test",
-      "bg-home-inbox-0357@h2h.example.test",
-      "bg-home-archives-0075@h2h.example.test",
-      "bg-home-sent-0063@h2h.example.test",
-      "bg-home-inbox-0447@h2h.example.test",
-      "bg-home-sent-0040@h2h.example.test",
-      "bg-home-inbox-0373@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      14.86,
-      20.8,
-      16.61
+      7.08,
+      12.17,
+      7.3
      ],
      "stable": true
     },
@@ -10492,23 +9592,12 @@
        "semantic_state": "used"
       }
      ],
-     "ids": [
-      "bg-home-sent-0098@h2h.example.test",
-      "bg-home-archives-0156@h2h.example.test",
-      "bg-home-inbox-0411@h2h.example.test",
-      "bg-home-sent-0054@h2h.example.test",
-      "bg-home-inbox-0357@h2h.example.test",
-      "bg-home-inbox-0373@h2h.example.test",
-      "bg-home-archives-0120@h2h.example.test",
-      "bg-home-archives-0102@h2h.example.test",
-      "bg-home-inbox-0447@h2h.example.test",
-      "bg-home-inbox-0144@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      68.86,
-      84.94,
-      154.52
+      27.16,
+      29.31,
+      26.1
      ],
      "stable": true
     },
@@ -10526,9 +9615,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.38,
-      2.14,
-      2.07
+      1.93,
+      2.24,
+      2.66
      ],
      "stable": true
     }
@@ -10580,16 +9669,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "n-phrase-entrega-foil@h2h.example.test",
-      "n-para-renta@h2h.example.test",
-      "n-typo-ayuntamiento@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      11.76,
-      12.95,
-      11.34
+      5.36,
+      8.82,
+      8.04
      ],
      "stable": true
     },
@@ -10609,21 +9694,19 @@
      ],
      "ids": [
       "n-para-renta@h2h.example.test",
-      "n-phrase-entrega-foil@h2h.example.test",
       "bg-home-receipts-0045@h2h.example.test",
       "n-remittance-0@h2h.example.test",
-      "n-typo-ayuntamiento@h2h.example.test",
-      "bg-home-receipts-0061@h2h.example.test",
-      "n-remittance-3@h2h.example.test",
       "bg-home-receipts-0041@h2h.example.test",
-      "n-remittance-4@h2h.example.test",
-      "n-remittance-1@h2h.example.test"
+      "bg-home-receipts-0023@h2h.example.test",
+      "bg-home-inbox-0110@h2h.example.test",
+      "bg-home-inbox-0078@h2h.example.test",
+      "bg-home-inbox-0003@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      63.75,
-      69.93,
-      77.89
+      30.1,
+      28.02,
+      24.49
      ],
      "stable": true
     },
@@ -10641,23 +9724,23 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.2,
-      2.43,
-      1.99
+      2.21,
+      2.99,
+      2.41
      ],
      "stable": true
     }
    },
    "scores": {
     "ours_keyword": {
-     "recall": 1.0,
-     "precision": 0.3333333333333333,
-     "reciprocal_rank": 0.5,
+     "recall": 0.0,
+     "precision": 0.0,
+     "reciprocal_rank": 0.0,
      "top1": false
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 0.125,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -10695,23 +9778,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "n-para-fiebre@h2h.example.test",
-      "bg-home-sent-0088@h2h.example.test",
-      "bg-home-inbox-0342@h2h.example.test",
-      "bg-home-inbox-0355@h2h.example.test",
-      "bg-home-archives-0151@h2h.example.test",
-      "bg-home-archives-0086@h2h.example.test",
-      "bg-work-inbox-0821@h2h.example.test",
-      "bg-work-inbox-0755@h2h.example.test",
-      "bg-work-inbox-0192@h2h.example.test",
-      "bg-home-archives-0000@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      20.22,
-      22.71,
-      20.9
+      9.13,
+      13.19,
+      9.74
      ],
      "stable": true
     },
@@ -10730,22 +9802,13 @@
       }
      ],
      "ids": [
-      "n-para-fiebre@h2h.example.test",
-      "bg-work-archives-0480@h2h.example.test",
-      "bg-home-inbox-0406@h2h.example.test",
-      "bg-work-inbox-0774@h2h.example.test",
-      "bg-work-sent-0228@h2h.example.test",
-      "bg-work-archives-0263@h2h.example.test",
-      "bg-work-sent-0122@h2h.example.test",
-      "bg-home-sent-0088@h2h.example.test",
-      "bg-work-inbox-0570@h2h.example.test",
-      "n-boarding-0@h2h.example.test"
+      "n-para-fiebre@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      89.55,
-      104.16,
-      157.19
+      36.51,
+      39.07,
+      33.71
      ],
      "stable": true
     },
@@ -10763,23 +9826,23 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.25,
-      2.09,
-      1.94
+      2.12,
+      3.38,
+      2.27
      ],
      "stable": true
     }
    },
    "scores": {
     "ours_keyword": {
-     "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 1.0,
-     "top1": true
+     "recall": 0.0,
+     "precision": 0.0,
+     "reciprocal_rank": 0.0,
+     "top1": false
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -10817,23 +9880,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "bg-home-inbox-0445@h2h.example.test",
-      "bg-home-archives-0136@h2h.example.test",
-      "bg-home-inbox-0440@h2h.example.test",
-      "bg-home-sent-0068@h2h.example.test",
-      "bg-home-inbox-0352@h2h.example.test",
-      "bg-home-inbox-0222@h2h.example.test",
-      "bg-home-inbox-0160@h2h.example.test",
-      "bg-home-sent-0004@h2h.example.test",
-      "bg-home-inbox-0269@h2h.example.test",
-      "bg-home-inbox-0248@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      9.26,
-      10.6,
-      8.04
+      6.94,
+      10.41,
+      8.02
      ],
      "stable": true
     },
@@ -10851,23 +9903,12 @@
        "semantic_state": "used"
       }
      ],
-     "ids": [
-      "bg-home-sent-0099@h2h.example.test",
-      "bg-home-archives-0136@h2h.example.test",
-      "bg-home-inbox-0222@h2h.example.test",
-      "bg-home-sent-0090@h2h.example.test",
-      "bg-home-inbox-0455@h2h.example.test",
-      "bg-home-sent-0004@h2h.example.test",
-      "bg-home-inbox-0227@h2h.example.test",
-      "bg-home-inbox-0263@h2h.example.test",
-      "bg-home-sent-0015@h2h.example.test",
-      "bg-home-sent-0001@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      52.04,
-      60.14,
-      52.79
+      29.9,
+      31.26,
+      27.68
      ],
      "stable": true
     },
@@ -10885,9 +9926,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.21,
-      2.1,
-      2.05
+      2.15,
+      3.05,
+      2.49
      ],
      "stable": true
     }
@@ -10942,20 +9983,13 @@
      "ids": [
       "n-typo-scaffolding-2@h2h.example.test",
       "n-typo-scaffolding-3@h2h.example.test",
-      "n-typo-scaffolding-1@h2h.example.test",
-      "bg-home-inbox-0475@h2h.example.test",
-      "bg-home-inbox-0349@h2h.example.test",
-      "bg-home-inbox-0232@h2h.example.test",
-      "bg-home-archives-0101@h2h.example.test",
-      "bg-home-archives-0127@h2h.example.test",
-      "bg-home-inbox-0201@h2h.example.test",
-      "bg-home-inbox-0375@h2h.example.test"
+      "n-typo-scaffolding-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      8.11,
-      9.08,
-      9.23
+      5.91,
+      7.8,
+      9.51
      ],
      "stable": true
     },
@@ -10976,20 +10010,13 @@
      "ids": [
       "n-typo-scaffolding-2@h2h.example.test",
       "n-typo-scaffolding-3@h2h.example.test",
-      "n-typo-scaffolding-1@h2h.example.test",
-      "bg-home-inbox-0367@h2h.example.test",
-      "bg-home-archives-0102@h2h.example.test",
-      "bg-home-inbox-0349@h2h.example.test",
-      "bg-home-archives-0101@h2h.example.test",
-      "bg-home-inbox-0232@h2h.example.test",
-      "n-kw-caldera@h2h.example.test",
-      "bg-home-inbox-0475@h2h.example.test"
+      "n-typo-scaffolding-1@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      68.4,
-      70.37,
-      43.58
+      30.27,
+      28.93,
+      23.88
      ],
      "stable": true
     },
@@ -11007,9 +10034,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.14,
-      2.34,
-      1.98
+      2.0,
+      2.45,
+      2.61
      ],
      "stable": true
     }
@@ -11017,13 +10044,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.3,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.3,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -11060,22 +10087,13 @@
       }
      ],
      "ids": [
-      "bg-home-archives-0148@h2h.example.test",
-      "bg-home-archives-0157@h2h.example.test",
-      "bg-home-sent-0052@h2h.example.test",
-      "bg-home-inbox-0375@h2h.example.test",
-      "bg-home-inbox-0320@h2h.example.test",
-      "bg-home-sent-0051@h2h.example.test",
-      "bg-home-sent-0080@h2h.example.test",
-      "bg-home-archives-0069@h2h.example.test",
-      "bg-home-inbox-0456@h2h.example.test",
-      "bg-home-archives-0149@h2h.example.test"
+      "n-typo-anniversary@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      11.52,
-      10.14,
-      10.38
+      7.13,
+      9.14,
+      10.18
      ],
      "stable": true
     },
@@ -11094,22 +10112,13 @@
       }
      ],
      "ids": [
-      "bg-home-archives-0148@h2h.example.test",
-      "bg-home-inbox-0320@h2h.example.test",
-      "bg-home-inbox-0404@h2h.example.test",
-      "n-typo-anniversary@h2h.example.test",
-      "bg-home-archives-0149@h2h.example.test",
-      "bg-home-inbox-0299@h2h.example.test",
-      "bg-home-archives-0157@h2h.example.test",
-      "bg-home-sent-0091@h2h.example.test",
-      "bg-home-inbox-0073@h2h.example.test",
-      "bg-home-archives-0146@h2h.example.test"
+      "n-typo-anniversary@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      69.71,
-      62.09,
-      46.51
+      23.62,
+      28.76,
+      27.37
      ],
      "stable": true
     },
@@ -11127,25 +10136,25 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      1.91,
-      2.19,
-      1.82
+      1.79,
+      2.79,
+      2.28
      ],
      "stable": true
     }
    },
    "scores": {
     "ours_keyword": {
-     "recall": 0.0,
-     "precision": 0.0,
-     "reciprocal_rank": 0.0,
-     "top1": false
+     "recall": 1.0,
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.25,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "addon": {
      "recall": 0.0,
@@ -11184,9 +10193,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      8.0,
-      8.56,
-      9.35
+      4.84,
+      7.32,
+      7.93
      ],
      "stable": true
     },
@@ -11205,22 +10214,13 @@
       }
      ],
      "ids": [
-      "n-typo-prescription@h2h.example.test",
-      "bg-home-receipts-0068@h2h.example.test",
-      "bg-home-inbox-0412@h2h.example.test",
-      "bg-home-receipts-0063@h2h.example.test",
-      "n-remittance-4@h2h.example.test",
-      "n-remittance-3@h2h.example.test",
-      "n-remittance-1@h2h.example.test",
-      "n-remittance-2@h2h.example.test",
-      "bg-home-receipts-0069@h2h.example.test",
-      "n-remittance-0@h2h.example.test"
+      "n-typo-prescription@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      77.11,
-      60.29,
-      93.24
+      19.81,
+      25.16,
+      20.4
      ],
      "stable": true
     },
@@ -11238,9 +10238,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.03,
-      1.91,
-      1.84
+      1.93,
+      2.39,
+      2.41
      ],
      "stable": true
     }
@@ -11254,7 +10254,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -11291,15 +10291,13 @@
       }
      ],
      "ids": [
-      "n-parking-1@h2h.example.test",
-      "n-parking-foil@h2h.example.test",
       "n-typo-glacier@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      8.53,
-      9.86,
-      10.1
+      4.81,
+      5.94,
+      6.51
      ],
      "stable": true
     },
@@ -11318,22 +10316,13 @@
       }
      ],
      "ids": [
-      "n-typo-glacier@h2h.example.test",
-      "n-parking-foil@h2h.example.test",
-      "n-parking-1@h2h.example.test",
-      "bg-work-projects-0237@h2h.example.test",
-      "bg-work-projects-0257@h2h.example.test",
-      "bg-work-inbox-0801@h2h.example.test",
-      "bg-work-sent-0162@h2h.example.test",
-      "bg-work-finance-0151@h2h.example.test",
-      "bg-work-archives-0400@h2h.example.test",
-      "bg-work-projects-0109@h2h.example.test"
+      "n-typo-glacier@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      48.31,
-      68.35,
-      89.82
+      22.35,
+      27.26,
+      27.49
      ],
      "stable": true
     },
@@ -11351,9 +10340,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.11,
-      1.92,
-      1.74
+      2.02,
+      2.27,
+      2.19
      ],
      "stable": true
     }
@@ -11361,13 +10350,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.3333333333333333,
-     "reciprocal_rank": 0.3333333333333333,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -11412,9 +10401,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      6.51,
-      8.89,
-      9.81
+      6.68,
+      8.46,
+      10.3
      ],
      "stable": true
     },
@@ -11435,20 +10424,13 @@
      "ids": [
       "n-typo-fisio-0@h2h.example.test",
       "n-typo-fisio-1@h2h.example.test",
-      "n-typo-fisio-2@h2h.example.test",
-      "bg-work-archives-0441@h2h.example.test",
-      "bg-work-archives-0370@h2h.example.test",
-      "bg-work-archives-0360@h2h.example.test",
-      "bg-work-inbox-0512@h2h.example.test",
-      "bg-work-archives-0510@h2h.example.test",
-      "bg-work-inbox-0672@h2h.example.test",
-      "bg-work-inbox-0134@h2h.example.test"
+      "n-typo-fisio-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      143.21,
-      51.78,
-      58.14
+      21.67,
+      31.86,
+      31.92
      ],
      "stable": true
     },
@@ -11466,9 +10448,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.24,
-      1.88,
-      1.71
+      1.91,
+      2.23,
+      2.29
      ],
      "stable": true
     }
@@ -11482,7 +10464,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.3,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -11527,9 +10509,9 @@
      ],
      "errors": [],
      "latency_ms": [
-      9.63,
-      8.91,
-      8.07
+      4.61,
+      7.27,
+      7.42
      ],
      "stable": true
     },
@@ -11550,20 +10532,13 @@
      "ids": [
       "n-typo-mortgage-2@h2h.example.test",
       "n-typo-mortgage-1@h2h.example.test",
-      "n-typo-mortgage-0@h2h.example.test",
-      "bg-work-sent-0285@h2h.example.test",
-      "bg-work-sent-0230@h2h.example.test",
-      "bg-work-finance-0104@h2h.example.test",
-      "bg-work-inbox-0504@h2h.example.test",
-      "bg-work-inbox-0398@h2h.example.test",
-      "bg-work-inbox-0632@h2h.example.test",
-      "bg-work-sent-0101@h2h.example.test"
+      "n-typo-mortgage-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      69.4,
-      60.14,
-      41.28
+      26.52,
+      35.57,
+      37.08
      ],
      "stable": true
     },
@@ -11582,8 +10557,8 @@
      "errors": [],
      "latency_ms": [
       2.51,
-      1.92,
-      1.62
+      2.01,
+      2.17
      ],
      "stable": true
     }
@@ -11597,7 +10572,7 @@
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.3,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -11634,22 +10609,13 @@
       }
      ],
      "ids": [
-      "n-action-3@h2h.example.test",
-      "n-typo-wheelchair@h2h.example.test",
-      "bg-work-archives-0457@h2h.example.test",
-      "bg-work-inbox-0852@h2h.example.test",
-      "n-att-checklist-2@h2h.example.test",
-      "n-typo-mortgage-0@h2h.example.test",
-      "n-att-checklist-1@h2h.example.test",
-      "bg-work-projects-0170@h2h.example.test",
-      "bg-work-inbox-0830@h2h.example.test",
-      "bg-work-projects-0134@h2h.example.test"
+      "n-typo-wheelchair@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      9.26,
-      12.05,
-      10.16
+      5.63,
+      8.35,
+      11.01
      ],
      "stable": true
     },
@@ -11668,22 +10634,13 @@
       }
      ],
      "ids": [
-      "n-typo-wheelchair@h2h.example.test",
-      "n-action-3@h2h.example.test",
-      "bg-work-archives-0457@h2h.example.test",
-      "n-att-checklist-2@h2h.example.test",
-      "n-att-checklist-1@h2h.example.test",
-      "bg-work-archives-0511@h2h.example.test",
-      "bg-work-projects-0170@h2h.example.test",
-      "bg-home-inbox-0367@h2h.example.test",
-      "bg-work-sent-0176@h2h.example.test",
-      "n-phrase-neighbour-foil@h2h.example.test"
+      "n-typo-wheelchair@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      105.58,
-      61.67,
-      52.43
+      38.21,
+      38.19,
+      57.15
      ],
      "stable": true
     },
@@ -11701,9 +10658,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.11,
-      1.91,
-      1.82
+      2.32,
+      2.2,
+      2.15
      ],
      "stable": true
     }
@@ -11711,13 +10668,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.1,
-     "reciprocal_rank": 0.5,
-     "top1": false
+     "precision": 1.0,
+     "reciprocal_rank": 1.0,
+     "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -11758,14 +10715,13 @@
      "ids": [
       "n-typo-quarantine-0@h2h.example.test",
       "n-typo-quarantine-1@h2h.example.test",
-      "n-typo-quarantine-2@h2h.example.test",
-      "n-action-1@h2h.example.test"
+      "n-typo-quarantine-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      6.74,
-      9.6,
-      7.73
+      5.3,
+      7.5,
+      4.95
      ],
      "stable": true
     },
@@ -11786,20 +10742,13 @@
      "ids": [
       "n-typo-quarantine-0@h2h.example.test",
       "n-typo-quarantine-1@h2h.example.test",
-      "n-typo-quarantine-2@h2h.example.test",
-      "n-action-1@h2h.example.test",
-      "bg-work-inbox-0821@h2h.example.test",
-      "bg-work-inbox-0755@h2h.example.test",
-      "bg-work-sent-0177@h2h.example.test",
-      "bg-work-inbox-0000@h2h.example.test",
-      "bg-work-inbox-0280@h2h.example.test",
-      "bg-work-inbox-0067@h2h.example.test"
+      "n-typo-quarantine-2@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      64.64,
-      55.53,
-      36.8
+      30.9,
+      28.59,
+      31.08
      ],
      "stable": true
     },
@@ -11817,9 +10766,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      1.89,
-      2.01,
-      1.9
+      2.49,
+      1.66,
+      2.17
      ],
      "stable": true
     }
@@ -11827,13 +10776,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.75,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.3,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -11870,15 +10819,13 @@
       }
      ],
      "ids": [
-      "n-typo-ayuntamiento@h2h.example.test",
-      "n-sofia-1@h2h.example.test",
-      "n-kw-cocina-foil@h2h.example.test"
+      "n-typo-ayuntamiento@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      7.16,
-      8.41,
-      11.9
+      4.96,
+      8.28,
+      8.48
      ],
      "stable": true
     },
@@ -11897,22 +10844,13 @@
       }
      ],
      "ids": [
-      "n-typo-ayuntamiento@h2h.example.test",
-      "n-sofia-1@h2h.example.test",
-      "bg-work-sent-0280@h2h.example.test",
-      "n-kw-cocina-foil@h2h.example.test",
-      "bg-work-inbox-0710@h2h.example.test",
-      "bg-work-inbox-0536@h2h.example.test",
-      "bg-work-inbox-0499@h2h.example.test",
-      "bg-work-projects-0235@h2h.example.test",
-      "bg-work-sent-0173@h2h.example.test",
-      "bg-work-archives-0502@h2h.example.test"
+      "n-typo-ayuntamiento@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      65.59,
-      59.02,
-      45.72
+      25.23,
+      27.73,
+      26.3
      ],
      "stable": true
     },
@@ -11930,9 +10868,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.5,
-      2.02,
-      2.12
+      2.08,
+      2.31,
+      2.18
      ],
      "stable": true
     }
@@ -11940,13 +10878,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.3333333333333333,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.1,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -11989,19 +10927,13 @@
       "n-typo-retro-1@h2h.example.test",
       "n-typo-retro-3@h2h.example.test",
       "n-typo-retro-2@h2h.example.test",
-      "n-typo-retro-0@h2h.example.test",
-      "bg-work-inbox-0677@h2h.example.test",
-      "bg-work-inbox-0420@h2h.example.test",
-      "bg-work-archives-0355@h2h.example.test",
-      "bg-work-inbox-0747@h2h.example.test",
-      "bg-work-finance-0113@h2h.example.test",
-      "bg-work-projects-0148@h2h.example.test"
+      "n-typo-retro-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      11.2,
-      13.93,
-      11.11
+      7.57,
+      9.61,
+      9.07
      ],
      "stable": true
     },
@@ -12023,19 +10955,13 @@
       "n-typo-retro-1@h2h.example.test",
       "n-typo-retro-3@h2h.example.test",
       "n-typo-retro-2@h2h.example.test",
-      "n-typo-retro-0@h2h.example.test",
-      "bg-work-archives-0469@h2h.example.test",
-      "bg-work-archives-0466@h2h.example.test",
-      "bg-work-inbox-0594@h2h.example.test",
-      "bg-work-projects-0148@h2h.example.test",
-      "bg-work-sent-0150@h2h.example.test",
-      "bg-work-inbox-0531@h2h.example.test"
+      "n-typo-retro-0@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      99.23,
-      64.3,
-      47.95
+      39.07,
+      31.24,
+      30.97
      ],
      "stable": true
     },
@@ -12053,9 +10979,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.29,
-      2.27,
-      2.02
+      1.98,
+      2.12,
+      1.87
      ],
      "stable": true
     }
@@ -12063,13 +10989,13 @@
    "scores": {
     "ours_keyword": {
      "recall": 1.0,
-     "precision": 0.4,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
     "ours_default": {
      "recall": 1.0,
-     "precision": 0.4,
+     "precision": 1.0,
      "reciprocal_rank": 1.0,
      "top1": true
     },
@@ -12105,9 +11031,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      6.88,
-      8.67,
-      7.5
+      4.81,
+      7.3,
+      7.19
      ],
      "stable": true
     },
@@ -12125,23 +11051,12 @@
        "semantic_state": "used"
       }
      ],
-     "ids": [
-      "bg-work-inbox-0742@h2h.example.test",
-      "bg-work-finance-0149@h2h.example.test",
-      "n-kw-escrow@h2h.example.test",
-      "bg-work-inbox-0526@h2h.example.test",
-      "bg-work-inbox-0654@h2h.example.test",
-      "bg-work-projects-0257@h2h.example.test",
-      "bg-work-inbox-0431@h2h.example.test",
-      "bg-work-archives-0496@h2h.example.test",
-      "bg-work-inbox-0534@h2h.example.test",
-      "bg-work-inbox-0599@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      65.06,
-      71.13,
-      44.35
+      24.96,
+      27.98,
+      68.9
      ],
      "stable": true
     },
@@ -12159,9 +11074,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.1,
+      2.01,
       1.98,
-      1.95
+      2.22
      ],
      "stable": true
     }
@@ -12171,7 +11086,7 @@
      "false_positives": 0
     },
     "ours_default": {
-     "false_positives": 10
+     "false_positives": 0
     },
     "addon": {
      "false_positives": 0
@@ -12202,9 +11117,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      10.74,
-      6.63,
-      7.53
+      4.54,
+      4.62,
+      7.1
      ],
      "stable": true
     },
@@ -12222,23 +11137,12 @@
        "semantic_state": "used"
       }
      ],
-     "ids": [
-      "n-phrase-seat@h2h.example.test",
-      "bg-work-archives-0379@h2h.example.test",
-      "bg-work-inbox-0744@h2h.example.test",
-      "bg-work-inbox-0850@h2h.example.test",
-      "bg-work-sent-0152@h2h.example.test",
-      "bg-work-inbox-0867@h2h.example.test",
-      "n-boarding-1@h2h.example.test",
-      "bg-work-inbox-0710@h2h.example.test",
-      "bg-work-archives-0227@h2h.example.test",
-      "bg-work-inbox-0171@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      58.57,
-      52.68,
-      38.99
+      24.46,
+      26.75,
+      29.53
      ],
      "stable": true
     },
@@ -12257,8 +11161,8 @@
      "errors": [],
      "latency_ms": [
       2.3,
-      1.92,
-      2.46
+      2.02,
+      2.21
      ],
      "stable": true
     }
@@ -12268,7 +11172,7 @@
      "false_positives": 0
     },
     "ours_default": {
-     "false_positives": 10
+     "false_positives": 0
     },
     "addon": {
      "false_positives": 0
@@ -12299,9 +11203,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      13.06,
-      11.82,
-      7.93
+      4.06,
+      7.39,
+      6.27
      ],
      "stable": true
     },
@@ -12319,23 +11223,12 @@
        "semantic_state": "used"
       }
      ],
-     "ids": [
-      "bg-work-archives-0419@h2h.example.test",
-      "n-kw-visa-foil@h2h.example.test",
-      "n-kw-visa-2@h2h.example.test",
-      "n-boarding-0@h2h.example.test",
-      "bg-work-inbox-0877@h2h.example.test",
-      "bg-work-inbox-0704@h2h.example.test",
-      "n-victor-2@h2h.example.test",
-      "n-warranty-3@h2h.example.test",
-      "n-amara-2@h2h.example.test",
-      "n-padron-1@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      62.24,
-      53.26,
-      130.72
+      23.73,
+      26.95,
+      36.15
      ],
      "stable": true
     },
@@ -12353,9 +11246,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.28,
-      2.07,
-      2.11
+      2.77,
+      1.97,
+      2.17
      ],
      "stable": true
     }
@@ -12365,7 +11258,7 @@
      "false_positives": 0
     },
     "ours_default": {
-     "false_positives": 10
+     "false_positives": 0
     },
     "addon": {
      "false_positives": 0
@@ -12393,23 +11286,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "n-hiro-5@h2h.example.test",
-      "bg-work-inbox-0759@h2h.example.test",
-      "bg-work-sent-0203@h2h.example.test",
-      "bg-work-archives-0250@h2h.example.test",
-      "bg-work-inbox-0858@h2h.example.test",
-      "bg-work-inbox-0675@h2h.example.test",
-      "bg-work-projects-0182@h2h.example.test",
-      "bg-work-sent-0163@h2h.example.test",
-      "bg-work-archives-0115@h2h.example.test",
-      "bg-work-inbox-0096@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      24.23,
-      16.96,
-      13.03
+      7.69,
+      8.15,
+      10.57
      ],
      "stable": true
     },
@@ -12427,23 +11309,12 @@
        "semantic_state": "used"
       }
      ],
-     "ids": [
-      "n-hiro-5@h2h.example.test",
-      "bg-work-inbox-0807@h2h.example.test",
-      "n-walkthrough-1@h2h.example.test",
-      "bg-work-archives-0115@h2h.example.test",
-      "bg-work-projects-0225@h2h.example.test",
-      "bg-work-archives-0374@h2h.example.test",
-      "bg-work-archives-0306@h2h.example.test",
-      "bg-work-projects-0150@h2h.example.test",
-      "bg-work-projects-0182@h2h.example.test",
-      "bg-work-sent-0203@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      73.43,
-      73.1,
-      73.75
+      26.77,
+      38.28,
+      30.35
      ],
      "stable": true
     },
@@ -12461,19 +11332,19 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.34,
-      2.03,
-      2.04
+      2.65,
+      1.92,
+      2.22
      ],
      "stable": true
     }
    },
    "scores": {
     "ours_keyword": {
-     "false_positives": 10
+     "false_positives": 0
     },
     "ours_default": {
-     "false_positives": 10
+     "false_positives": 0
     },
     "addon": {
      "false_positives": 0
@@ -12501,23 +11372,12 @@
        "semantic_state": "disabled"
       }
      ],
-     "ids": [
-      "bg-work-projects-0242@h2h.example.test",
-      "bg-work-archives-0435@h2h.example.test",
-      "bg-work-inbox-0786@h2h.example.test",
-      "n-in-evacuation@h2h.example.test",
-      "bg-work-inbox-0768@h2h.example.test",
-      "bg-work-sent-0292@h2h.example.test",
-      "bg-work-projects-0132@h2h.example.test",
-      "bg-work-archives-0488@h2h.example.test",
-      "bg-work-projects-0255@h2h.example.test",
-      "bg-work-inbox-0014@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      19.99,
-      18.18,
-      15.59
+      8.27,
+      13.83,
+      13.18
      ],
      "stable": true
     },
@@ -12536,22 +11396,13 @@
       }
      ],
      "ids": [
-      "bg-work-inbox-0786@h2h.example.test",
-      "bg-work-projects-0242@h2h.example.test",
-      "bg-work-inbox-0777@h2h.example.test",
-      "bg-work-inbox-0768@h2h.example.test",
-      "bg-work-inbox-0014@h2h.example.test",
-      "bg-work-archives-0030@h2h.example.test",
-      "bg-work-archives-0182@h2h.example.test",
-      "bg-work-archives-0465@h2h.example.test",
-      "bg-work-inbox-0628@h2h.example.test",
-      "bg-work-projects-0186@h2h.example.test"
+      "bg-work-archives-0182@h2h.example.test"
      ],
      "errors": [],
      "latency_ms": [
-      163.5,
-      82.43,
-      81.04
+      30.36,
+      43.64,
+      31.76
      ],
      "stable": true
     },
@@ -12569,19 +11420,19 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.15,
-      2.04,
-      1.99
+      2.72,
+      2.49,
+      2.19
      ],
      "stable": true
     }
    },
    "scores": {
     "ours_keyword": {
-     "false_positives": 10
+     "false_positives": 0
     },
     "ours_default": {
-     "false_positives": 10
+     "false_positives": 1
     },
     "addon": {
      "false_positives": 0
@@ -12613,9 +11464,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      6.24,
-      6.33,
-      6.39
+      5.59,
+      7.16,
+      8.22
      ],
      "stable": true
     },
@@ -12637,9 +11488,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      11.55,
-      16.27,
-      19.2
+      8.83,
+      9.87,
+      15.13
      ],
      "stable": true
     },
@@ -12656,9 +11507,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      36.58,
-      33.02,
-      32.85
+      36.18,
+      38.39,
+      35.52
      ],
      "stable": true
     }
@@ -12704,9 +11555,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      6.83,
-      7.06,
-      6.16
+      3.89,
+      6.34,
+      4.69
      ],
      "stable": true
     },
@@ -12730,9 +11581,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      8.62,
-      23.12,
-      14.05
+      6.23,
+      7.61,
+      11.21
      ],
      "stable": true
     },
@@ -12751,9 +11602,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      10.92,
-      10.61,
-      10.34
+      12.5,
+      9.21,
+      10.91
      ],
      "stable": true
     }
@@ -12795,9 +11646,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      9.16,
-      9.59,
-      5.77
+      5.11,
+      6.03,
+      8.23
      ],
      "stable": true
     },
@@ -12819,9 +11670,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      9.0,
-      22.47,
-      20.33
+      8.55,
+      9.22,
+      10.88
      ],
      "stable": true
     },
@@ -12911,9 +11762,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      147.89,
-      135.87,
-      139.03
+      156.7,
+      150.96,
+      161.07
      ],
      "stable": true
     }
@@ -12953,9 +11804,9 @@
       "Error executing tool get_email: Message is not in the local index; refresh or search again"
      ],
      "latency_ms": [
+      0.97,
       1.79,
-      2.04,
-      1.54
+      1.37
      ],
      "stable": true
     },
@@ -12975,9 +11826,9 @@
       "Error executing tool get_email: Message is not in the local index; refresh or search again"
      ],
      "latency_ms": [
-      1.8,
-      3.21,
-      3.17
+      1.72,
+      1.65,
+      1.63
      ],
      "stable": true
     },
@@ -12994,9 +11845,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      2.91,
-      2.48,
-      2.63
+      2.55,
+      2.86,
+      2.7
      ],
      "stable": true
     }
@@ -13040,9 +11891,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      13.58,
-      10.37,
-      9.7
+      3.49,
+      6.0,
+      6.66
      ],
      "stable": true
     },
@@ -13061,23 +11912,12 @@
        "semantic_state": "used"
       }
      ],
-     "ids": [
-      "bg-work-finance-0154@h2h.example.test",
-      "n-penalty-2@h2h.example.test",
-      "n-att-recon@h2h.example.test",
-      "bg-work-finance-0149@h2h.example.test",
-      "bg-work-finance-0127@h2h.example.test",
-      "bg-work-finance-0117@h2h.example.test",
-      "bg-work-finance-0158@h2h.example.test",
-      "bg-work-finance-0148@h2h.example.test",
-      "bg-work-finance-0143@h2h.example.test",
-      "bg-work-finance-0157@h2h.example.test"
-     ],
+     "ids": [],
      "errors": [],
      "latency_ms": [
-      52.66,
-      68.65,
-      68.68
+      22.7,
+      21.52,
+      18.78
      ],
      "stable": true
     },
@@ -13096,9 +11936,9 @@
      "ids": [],
      "errors": [],
      "latency_ms": [
-      3.61,
-      3.56,
-      4.01
+      3.54,
+      3.74,
+      3.48
      ],
      "stable": true
     }
@@ -13108,7 +11948,7 @@
      "false_positives": 0
     },
     "ours_default": {
-     "false_positives": 10
+     "false_positives": 0
     },
     "addon": {
      "false_positives": 0
@@ -13117,8 +11957,8 @@
   }
  ],
  "first_call_seconds": {
-  "ours_keyword": 0.02,
-  "ours_default": 1.037,
-  "addon": 0.004
+  "ours_keyword": 0.017,
+  "ours_default": 0.907,
+  "addon": 0.003
  }
 }
