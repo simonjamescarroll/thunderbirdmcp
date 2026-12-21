@@ -143,7 +143,7 @@ class CapturedSummaryTests(SummaryFixture):
         text = (FIXTURES / "deleted_and_new.summary").read_bytes()
 
         def state(data):
-            return frozenset((message.key, message.flags, message.token) for message in summary._read(data))
+            return frozenset((message.key, message.flags, message.token) for message in summary._read(data)[0])
         committed = {state(text), state(text[:text.index(b"@$${")])}
         committed.update(state(text[:match.end()]) for match in re.finditer(rb"@\$\$\}[0-9A-F]+\}@", text))
         accepted = 0
@@ -197,9 +197,10 @@ class WrittenSummaryTests(SummaryFixture):
     def test_a_transaction_still_being_written_has_not_happened(self):
         whole = summary_text([{"key": 1, "flags": 0}])
         listing = self.place(text=whole + b"\n@$${2{@\n[1:^80(^88=1)]\n")
-        self.assertEqual(listing.messages[0].unread, 1)
+        # The list is the one from before, and says that it is not the file's latest word.
+        self.assertEqual((listing.messages[0].unread, listing.complete), (1, False))
         listing = self.place(text=whole + b"\n@$${2{@\n[1:^80(^88=1)]\n@$$}2}@\n")
-        self.assertEqual(listing.messages[0].unread, 0)
+        self.assertEqual((listing.messages[0].unread, listing.complete), (0, True))
 
     def test_text_that_never_ends_is_given_up_at_once(self):
         whole = summary_text([{"key": key, "flags": 0} for key in range(1, 400)])

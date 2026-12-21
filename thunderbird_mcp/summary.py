@@ -106,6 +106,10 @@ class Listing:
     # Of the summary this was read from: what tells one state of it from the next.
     size: int
     mtime: float
+    # False when the file ends in a transaction Thunderbird had not finished
+    # writing: the list is then that of the last finished one, and the file's
+    # time says nothing of how old that is.
+    complete: bool = True
 
 
 class _Unreadable(ValueError):
@@ -153,6 +157,7 @@ class _Reader:
         self.info: dict[bytes, bytes] = {}
         self.kinds: dict[tuple[bytes | None, int], bytes] = {}
         self.listed: dict[tuple[bytes | None, int], set[int]] = {}
+        self.unfinished = False
         self._content(len(_MAGIC), len(data), grouped=False)
 
     def _scope(self, caret: bytes, name: bytes) -> bytes:
@@ -192,6 +197,7 @@ class _Reader:
                 finish = _GROUP_END.search(data, start.end())
                 if not finish:
                     # A transaction Thunderbird is still writing: it has not happened yet.
+                    self.unfinished = True
                     return
                 # ~~ ends a transaction Thunderbird gave up: what its own reader makes of the
                 # file after one is not plain, so such a summary is not read at all.
@@ -336,7 +342,8 @@ class _Reader:
             remove = False
 
 
-def _read(data: bytes) -> tuple[Listed, ...]:
+def _read(data: bytes) -> tuple[tuple[Listed, ...], bool]:
+    """The messages a summary lists, and whether it ends with a finished transaction."""
     if not data.startswith(_MAGIC) or len(data) >= 1 << 32:
         raise _Unreadable("not a Mork 1.4 file")
     reader = _Reader(data)
@@ -370,7 +377,7 @@ def _read(data: bytes) -> tuple[Listed, ...]:
             date_ts=int(text(row, b"date") or "0", 16), subject=text(row, b"subject"),
             sender=text(row, b"sender"), recipients=text(row, b"recipients"), cc=text(row, b"ccList"),
             references=text(row, b"references")))
-    return tuple(messages)
+    return tuple(messages), not reader.unfinished
 
 
 # The last listings read, by summary path, each for the size and time its file
@@ -412,7 +419,8 @@ def folder_listing(mail_file: Path) -> Listing | None:
     listing = None
     if (after.st_size, after.st_mtime_ns) == stamp and len(data) == before.st_size:
         try:
-            listing = Listing(_read(data), before.st_size, before.st_mtime)
+            messages, complete = _read(data)
+            listing = Listing(messages, before.st_size, before.st_mtime, complete)
         except (ValueError, LookupError, OverflowError, RecursionError, MemoryError):
             # Written by another program: malformed in a way nobody foresaw, it is as if it were not there.
             listing = None

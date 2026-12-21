@@ -286,6 +286,81 @@ class DoubtTests(ListingFixture):
                                  [f"Generated message {number}" for number in sorted({1, 2, 3, 4} - hidden)])
                 self.assertEqual(self.record()["unsettled"], 2 - len(hidden))
 
+    def test_a_transaction_thunderbird_is_still_writing_settles_nothing(self):
+        mail = stored(1) + stored(2) + stored(3)
+        lists_two = summary_text(listed(mail, keep={1, 2}))
+        # The transaction that adds message 3 to the list, as far as Thunderbird has written it.
+        adding = (b"\n@$${2{@\n{1:^80 {(k^96:c)(s=9)} [3(^88=81)(^86=6a000000)(^83=generated-3@example.test)"
+                  b"(^81=Generated message 3)(^BE=%d)]}\n[1:^9F(^A1=3)]\n" % offsets(mail)[2])
+        self.place(mail=mail, text=lists_two + adding)
+        stats = self.refresh()
+        # The file has the time of that write, and lists what it listed before: message 3 is not deleted.
+        self.assertEqual(self.subjects(self.bodies()), [f"Generated message {number}" for number in (1, 2, 3)])
+        self.assertEqual(stats.listings[FOLDER]["unsettled"], 1)
+        self.place(text=lists_two + adding + b"@$$}2}@\n")
+        stats = self.refresh()
+        self.assertEqual((stats.listings[FOLDER]["unsettled"], stats.listings[FOLDER]["listed"]), (0, 3))
+        self.assertEqual([(row["unread"], row["starred"]) for row in self.bodies()], [(1, 0), (1, 0), (0, 0)])
+
+    def test_mail_left_out_by_one_listing_comes_back_when_the_next_one_lists_it(self):
+        mail = stored(1) + stored(2) + stored(3)
+        for search_time in (False, True):
+            with self.subTest(search_time=search_time):
+                self.db.unlink(missing_ok=True)
+                # By every sign the last message is deleted: a finished summary, newer than the mail.
+                self.place(mail=mail, text=summary_text(listed(mail, keep={1, 2})))
+                self.refresh()
+                self.assertEqual(len(self.bodies()), 2)
+                # And yet the next summary lists it, while the mail file has not changed.
+                self.place(text=summary_text(listed(mail)))
+                stats = self.refresh(deadline=time.monotonic() + 30) if search_time else self.refresh()
+                self.assertEqual(stats.unrefreshed, [])
+                self.assertEqual(self.subjects(self.bodies()), [f"Generated message {number}" for number in (1, 2, 3)])
+                self.assertEqual((self.record()["listed"], self.record()["unsettled"]), (3, 0))
+                # A full refresh completes what a search left (attachment text), and then there is nothing to do.
+                self.assertEqual(self.refresh().folders_indexed, int(search_time))
+                self.assertEqual((self.refresh().folders_indexed, len(self.bodies())), (0, 3))
+
+    def test_a_listed_message_the_parser_cannot_read_does_not_have_the_folder_parsed_again_and_again(self):
+        mail = stored(1) + stored(2) + stored(3)
+        self.place(mail=mail, text=summary_text(listed(mail)))
+        real = index.parse_message
+
+        def parse(message, **location):
+            if "Generated message 2" in str(message["subject"]):
+                raise ValueError("unreadable")
+            return real(message, **location)
+        with patch.object(index, "parse_message", parse):
+            self.refresh()
+            self.assertEqual(self.audit(), {"in_file": 3, "skipped": {"unparseable": 1},
+                                            "skipped_at": self.audit()["skipped_at"]})
+            self.place(text=summary_text(listed(mail, m1={"flags": OFFLINE | READ})))
+            with patch.object(index, "_iter_messages", side_effect=AssertionError("parsed the mail file")):
+                stats = self.refresh()
+        self.assertEqual((list(stats.listings), [row["unread"] for row in self.bodies()]), ([FOLDER], [0, 1]))
+
+    def test_a_summary_thunderbird_made_anew_does_not_take_the_bodies_away(self):
+        mail = stored(1) + stored(2) + stored(3)
+        self.place(mail=mail, text=summary_text(listed(mail, keep={1, 2})))
+        self.refresh()
+        before = {row["message_id"]: row["id"] for row in self.bodies()}
+        # After a repair, or a deleted summary, Thunderbird lists every message afresh and has lost
+        # track of what it had downloaded: no places, a newer file. Message 3 was deleted before.
+        again = [{**row, "flags": READ, "token": None} for row in listed(mail, keep={1, 2})]
+        for search_time in (True, False):
+            self.place(text=summary_text(again))
+            stats = self.refresh(deadline=time.monotonic() + 30) if search_time else self.refresh(full=True)
+            self.assertEqual({row["message_id"]: row["id"] for row in self.bodies()}, before)
+            self.assertEqual(self.entries(), [])
+            self.assertEqual(stats.listings[FOLDER], {"listed": 2, "header_only": 0, "unsettled": 2, "hidden": 0})
+
+    def test_a_place_no_file_can_have_makes_the_summary_unusable_and_nothing_else(self):
+        mail = stored(1) + stored(2)
+        self.place(mail=mail, text=summary_text(listed(mail, m2={"token": 10 ** 25})))
+        self.refresh()
+        self.assert_untouched(2)
+        self.assertIsNone(self.record()["listed"])
+
     def test_an_emptied_folder(self):
         mail = stored(1) + stored(2)
         self.place(mail=mail, text=summary_text([]), settled=False)

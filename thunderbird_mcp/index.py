@@ -687,15 +687,21 @@ class _Placement:
     settled: bool
     # Size and modification time of the summary read.
     summary: tuple[int, float]
+    # Stable keys of the messages listed without a body and nowhere with one.
+    # A message in the file that has such a key is the body of a message
+    # Thunderbird lists, whatever its place says: Thunderbird has not noted
+    # the download yet, or has made the summary anew and lost track of it.
+    awaited: set[str] = field(default_factory=set)
 
     def dead(self, offset: int | None) -> bool:
-        """Whether the message whose headers begin at ``offset`` is one Thunderbird no longer lists.
+        """Whether the message whose headers begin at ``offset`` lies where one Thunderbird no longer lists would.
 
         Thunderbird appends to the file and writes every message it has
         finished into the summary at once. So a message before a listed one
         was in the file when the summary was written and was left out because
         it had been removed. One after the last listed message is newer than
         the summary unless the summary is known to be the newer of the two.
+        A message in such a place is deleted unless its key is ``awaited``.
         """
         return offset is not None and offset not in self.at and (offset < self.top or self.settled)
 
@@ -802,11 +808,17 @@ def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
                 if offset is None:
                     return None
                 at[offset] = message
-    except OSError:
+    except (OSError, ValueError, OverflowError):
+        # Also a place no file can have: the summary is damaged, and is not used.
         return None
-    # Strictly later: two writes within one tick of the file system's clock say nothing.
-    settled = listing.mtime > folder.mtime and _written_last(folder.path, folder.mtime)
-    return _Placement(at, headers, len(listing.messages), max(at, default=-1), settled, (listing.size, listing.mtime))
+    # Strictly later: two writes within one tick of the file system's clock say
+    # nothing. A summary that ends in an unfinished transaction has the time
+    # of that write, and lists what it listed before.
+    settled = listing.complete and listing.mtime > folder.mtime and _written_last(folder.path, folder.mtime)
+    awaited = ({"mid:" + _listed_id(message) for message in headers if _listed_id(message)}
+               - {"mid:" + _listed_id(message) for message in at.values()})
+    return _Placement(at, headers, len(listing.messages), max(at, default=-1), settled, (listing.size, listing.mtime),
+                      awaited)
 
 
 def headers_only(row) -> bool:
@@ -820,11 +832,27 @@ NOT_DOWNLOADED_NOTICE = (
     "use, and refresh; live search (search_live_email, `tbmail search --live`) reads it from the server.")
 
 
+def _listed_id(message: Listed) -> str:
+    """The Message-ID of a listed message as the index writes one; none for an id Thunderbird made up."""
+    return "" if message.message_id.startswith("md5:") else normalize_message_id(f"<{message.message_id}>")
+
+
+def _key_at(box: mailbox.mbox, key: int) -> str:
+    """The stable key of a message of an open mbox, from its headers alone; '' if they give no Message-ID."""
+    with box.get_file(key) as source:
+        head = source.read(_IDENTITY_MAX_BYTES)
+    end = _HEADERS_END.search(b"\n" + head)
+    try:
+        found = _header(email.message_from_bytes(head[:end.end() - 1] if end else head, policy=_POLICY), "message-id")
+    except PARSER_ERRORS:
+        return ""
+    return "mid:" + normalize_message_id(found) if normalize_message_id(found) else ""
+
+
 def _header_entry(message: Listed) -> ParsedMessage:
     """What is indexed of a message Thunderbird lists without a body: the headers its summary keeps."""
     sender, to, cc = decoded(message.sender), decoded(message.recipients), decoded(message.cc)
-    # An id Thunderbird made up for a message without one is not a Message-ID.
-    message_id = "" if message.message_id.startswith("md5:") else normalize_message_id(f"<{message.message_id}>")
+    message_id = _listed_id(message)
     item = ParsedMessage(
         sender=sender, recipients=to + " " + cc, subject=listed_subject(message), date_ts=message.date_ts,
         message_id=message_id, body="", to_header=to, cc=cc,
@@ -867,7 +895,8 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
                 offset = getattr(source, "_start", None)
                 stop = getattr(source, "_stop", None)
             length = stop - offset if offset is not None and stop is not None else None
-            if listing is not None and listing.dead(offset):
+            if listing is not None and listing.dead(offset) and not (
+                    listing.awaited and _key_at(box, key) in listing.awaited):
                 audit.skip("deleted")
                 _in_time(deadline)
                 continue
@@ -1127,8 +1156,12 @@ def _store(conn: sqlite3.Connection, row_id: int, folder: str, m: ParsedMessage,
     return written
 
 
+class _Unindexed(Exception):
+    """A message Thunderbird lists with its body is in the file and not in the index: only a parse adds it."""
+
+
 def _apply_listing(conn: sqlite3.Connection, folder: Folder, placement: _Placement, deadline: float | None,
-                   next_id: int) -> tuple[dict, int]:
+                   next_id: int, parsed: bool = True) -> tuple[dict, int]:
     """Bring a folder's rows in line with Thunderbird's listing; return what it comes to and the next free id.
 
     A message Thunderbird no longer lists leaves the index, the others take
@@ -1136,8 +1169,13 @@ def _apply_listing(conn: sqlite3.Connection, folder: Folder, placement: _Placeme
     gets an entry made of its headers, unless the folder's file holds that
     message already (its body has arrived and the summary does not say so
     yet). Nothing is written if the deadline arrives first.
+
+    Without a parse just before (``parsed`` false), a listed message that has
+    no row raises _Unindexed: an earlier listing had it left out, and this one
+    says it is there after all. Messages the parser could not read are the
+    exception, as many as the folder's parse record counts.
     """
-    gone, states, held, bodies, unsettled = [], [], defaultdict(deque), set(), 0
+    gone, states, held, bodies, unsettled, placed = [], [], defaultdict(deque), set(), 0, set()
     # Two queries, each answered from an index: one over every column would read each message.
     stored = {row[0]: (row[1], row[2]) for row in conn.execute(
         "SELECT id, unread, starred FROM emails WHERE folder=?", (folder.name,))}
@@ -1146,14 +1184,17 @@ def _apply_listing(conn: sqlite3.Connection, folder: Folder, placement: _Placeme
         _in_time(deadline)
         if row["body_truncated"] == BODY_NOT_DOWNLOADED:
             held[row["stable_key"]].append(row["id"])
-        elif placement.dead(row["source_offset"]):
+        elif placement.dead(row["source_offset"]) and row["stable_key"] not in placement.awaited:
             gone.append(row["id"])
         else:
             bodies.add(row["stable_key"])
+            placed.add(row["source_offset"])
             unsettled += row["source_offset"] not in placement.at
             state = tuple(placement.state(row["source_offset"]).values())
             if state != stored[row["id"]]:
                 states.append((*state, row["id"]))
+    if not parsed and len(placement.at.keys() - placed) > _unreadable(conn, folder):
+        raise _Unindexed
     entries = []
     for message in placement.headers:
         _in_time(deadline)
@@ -1169,6 +1210,13 @@ def _apply_listing(conn: sqlite3.Connection, folder: Folder, placement: _Placeme
         _store(conn, row_id, folder.name, entry)
     return {"listed": placement.listed, "header_only": len(entries), "unsettled": unsettled,
             "hidden": len(gone) - sum(len(ids) for ids in held.values())}, next_id
+
+
+def _unreadable(conn: sqlite3.Connection, folder: Folder) -> int:
+    """How many messages of a folder's file its last full parse could not index, deleted ones apart; 0 if unknown."""
+    row = conn.execute("SELECT a.skipped FROM folder_audit a JOIN folders f ON f.folder=a.folder AND f.size IS a.size"
+                       " AND f.mtime IS a.mtime WHERE a.folder=?", (folder.name,)).fetchone()
+    return sum(count for reason, count in json.loads(row[0])["counts"].items() if reason != "deleted") if row else 0
 
 
 def _record_listing(conn: sqlite3.Connection, folder: Folder, summary: tuple[int, float], indexed_at: int | None,
@@ -1749,7 +1797,8 @@ def reindex(
                     if folder.summary is None:
                         _refresh_state(conn, folder, deadline)
                     elif (placement := _placement(folder, deadline)) is not None:
-                        applied, next_id = _apply_listing(conn, folder, placement, deadline, next_free_id())
+                        applied, next_id = _apply_listing(conn, folder, placement, deadline, next_free_id(),
+                                                          parsed=False)
                 except _DeadlineReached:
                     conn.rollback()
                     # Like a parse below: a pass that had (nearly) the whole
@@ -1758,6 +1807,19 @@ def reindex(
                         stats.interrupted = folder.name
                     stats.unrefreshed.append(folder.name)
                     continue
+                except _Unindexed:
+                    # Mail that is in the file and in Thunderbird's list is not in
+                    # the index. The folder is parsed in full after all, at search
+                    # time under the limit that holds for any full parse there.
+                    conn.rollback()
+                    if deadline is not None and folder.size > (deadline - time.monotonic()) * SEARCH_PARSE_BYTES_PER_SECOND:
+                        stats.too_large.append(folder.name)
+                        stats.unrefreshed.append(folder.name)
+                        continue
+                    conn.execute("BEGIN IMMEDIATE")
+                    still_ours()
+                    only_state, anchor = False, None
+            if only_state:
                 after = folder.path.stat()
                 if after.st_size != folder.size or after.st_mtime != folder.mtime:
                     conn.rollback()
