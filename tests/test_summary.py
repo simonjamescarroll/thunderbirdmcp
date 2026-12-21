@@ -202,6 +202,15 @@ class WrittenSummaryTests(SummaryFixture):
         listing = self.place(text=whole + b"\n@$${2{@\n[1:^80(^88=1)]\n@$$}2}@\n")
         self.assertEqual((listing.messages[0].unread, listing.complete), (0, True))
 
+    def test_values_with_ids_larger_than_the_file_are_read(self):
+        # Thunderbird keeps the ids of a file it rewrites: a small summary of a busy folder has large ones.
+        whole = summary_text([{"key": 1, "flags": 0}])
+        far = whole.replace(b"{1:^80", b"<(7FFF0=far@example.test)(80000=Far away)>\n{1:^80", 1)
+        listing = self.place(text=far.replace(b"[1(^88=0)", b"[1(^88=0)(^83^7FFF0)(^81^80000)", 1))
+        self.assertGreater(0x7FFF0, len(far))
+        self.assertEqual((listing.messages[0].message_id, listing.messages[0].subject), ("far@example.test", "Far away"))
+        self.assertIsNone(self.place(text=far.replace(b"[1(^88=0)", b"[1(^88=0)(^83^7FFF1)", 1)))
+
     def test_text_that_never_ends_is_given_up_at_once(self):
         whole = summary_text([{"key": key, "flags": 0} for key in range(1, 400)])
         started = time.monotonic()

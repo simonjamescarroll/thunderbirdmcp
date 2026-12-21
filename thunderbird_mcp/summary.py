@@ -145,7 +145,10 @@ class _Reader:
     Values stay where they are in ``data`` until the end: a cell holds the
     start and end of its text packed into one integer, and so does each
     dictionary entry, in an array by its id: a folder of 50,000 messages has
-    300,000 of them, numbered one after the other.
+    300,000 of them, numbered one after the other. Ids are not reused, and a
+    file Thunderbird has rewritten keeps those it had: a small summary of a
+    folder that has seen much mail holds a few values with large ids, which
+    are kept apart (``far``) so that the array stays the size of the file.
     """
 
     def __init__(self, data: bytes):
@@ -153,6 +156,7 @@ class _Reader:
         self.columns: dict[int, bytes] = {}
         self.slots: dict[int, int] = {}
         self.atoms = array("Q")
+        self.far: dict[int, int] = {}
         self.rows: dict[int, list] = {}
         self.info: dict[bytes, bytes] = {}
         self.kinds: dict[tuple[bytes | None, int], bytes] = {}
@@ -167,6 +171,8 @@ class _Reader:
         """Where the text of a dictionary entry lies; it is never at the file's first byte."""
         number = int(ident, 16)
         span = self.atoms[number] if number < len(self.atoms) else 0
+        if not span:
+            span = self.far.get(number, 0)
         if not span:
             raise _Unreadable("a value is used before it is given")
         return span
@@ -224,12 +230,14 @@ class _Reader:
             else:
                 atoms = self.atoms
                 while match := _ALIAS.match(data, pos):
-                    ident = int(match[1], 16)
+                    ident, span = int(match[1], 16), match.start(2) << 32 | match.end(2)
                     if ident >= len(atoms):
                         if ident > len(data) // 4:
-                            raise _Unreadable("more values than the file has room for")
+                            self.far[ident] = span
+                            pos = match.end()
+                            continue
                         atoms.frombytes(bytes(8 * (ident - len(atoms) + 4096)))
-                    atoms[ident] = match.start(2) << 32 | match.end(2)
+                    atoms[ident] = span
                     pos = match.end()
             pos = _SPACE.match(data, pos).end()
             mark = data[pos:pos + 1]
