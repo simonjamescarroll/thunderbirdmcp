@@ -20,7 +20,10 @@ Codex, OpenCode and Gemini.
   address book databases), which an update could change.
   Mail that arrived since Thunderbird last synced is not in the local search: each
   search refreshes changed folders first and reports how current it is, and live
-  IMAP search covers the rest when credentials are set up.
+  IMAP search covers the rest when credentials are set up. Mail Thunderbird lists
+  but has not downloaded is found by sender, recipients, subject and date and
+  marked as having no body; mail deleted in Thunderbird leaves the search without
+  compacting the folder ([how](#when-a-folders-count-does-not-match-thunderbird)).
 - **Finds what Thunderbird search misses.** Keyword and local semantic search over
   messages and the text of PDF/Office attachments. The index stays on your machine.
 - **Safe by default.** Agents get a draft-only profile: drafts are saved to
@@ -217,7 +220,7 @@ tbmail search 'folder:INBOX after:2026-11-01' --keyword
 tbmail search --folder mail.example.org/INBOX --limit 100  # List a folder, one row per message
 tbmail search 'storage invoice' --all-messages      # Every matching message, not one per conversation
 tbmail search --live --unread --limit 5  # Fresh IMAP mail, default INBOX
-tbmail search --unread --starred --keyword  # Local Folders and POP3 mail only; IMAP state needs --live
+tbmail search --unread --starred --keyword  # State as Thunderbird last saved it; the answer names what it left out
 tbmail search 'folder:Archive receipt' --live --account account2
 tbmail search 'has:attachment agreement' --keyword
 tbmail search '"signed agreement" subject:renewal'  # Exact phrase; word in the subject
@@ -498,17 +501,24 @@ time are parsed as usual, including attachment extraction, which can overrun the
 budget by up to ten seconds per PDF (see the limits below).
 
 **Read and starred state is searchable for Local Folders, POP3 and feed
-accounts only.** `search_email(unread=..., starred=...)`, the `is:` operators
+accounts, and for IMAP folders whose summary file could be read.**
+`search_email(unread=..., starred=...)`, the `is:` operators
 and `tbmail search --unread/--read/--starred/--unstarred` read it from the
-`X-Mozilla-Status` header in the mail file. Thunderbird rewrites that header
-only for those account types. For IMAP (and Exchange) it keeps the state on the
+`X-Mozilla-Status` header in the mail file where Thunderbird rewrites that
+header, which is only for the first three account types. For IMAP (and
+Exchange) it keeps the state on the
 server and in its own summary database, and the downloaded copy always says
-"read", so the local index cannot know it. A state-filtered search therefore
-leaves IMAP accounts out and names them in a top-level `notice` and in
+"read". For an IMAP folder kept as an mbox the index takes the state from that
+summary ([Thunderbird's own list of the folder](#when-a-folders-count-does-not-match-thunderbird)):
+it is the state Thunderbird last saved there, also for mail it has not
+downloaded. A message of such a folder that the list does not account for yet
+has unknown state. A state-filtered search
+leaves out the IMAP folders without a usable list, IMAP Maildir folders and
+Exchange accounts, and names them in a top-level `notice` and in
 `diagnostics.state`, whose counts are of all messages in the searched folders;
-scoped to an IMAP account or folder it returns an error instead of an empty
+scoped to nothing but such folders it returns an error instead of an empty
 list. Use
-`search_live_email(unread=..., starred=...)` / `tbmail search --live` for IMAP,
+`search_live_email(unread=..., starred=...)` / `tbmail search --live` for those,
 or `bridge_search` when the add-on is connected. A message whose header
 Thunderbird could not rewrite (absent, or not in the message's first 512 bytes)
 has unknown state: it is left out and counted in `diagnostics.state`. Before a
@@ -647,10 +657,11 @@ messages with the same subject.
 Every message a folder's file holds is either indexed or counted as skipped
 with the reason, and `tbmail reindex` prints the tally for each folder it
 parsed: `mail.example.org/INBOX: 45 indexed of 49 in the file`. The reasons are
-`deleted` (a Local Folders or POP3 message deleted in Thunderbird, which stays
-in the file with a deleted mark until the folder is compacted), `unparseable`
-(Python's email parser raised on it) and `too_large` (a Maildir file over
-100 MiB). The last two are located by byte offset or file name and error type.
+`deleted` (a message deleted or moved in Thunderbird, which stays in the file
+until the folder is compacted: with a deleted mark for Local Folders and POP3,
+and for IMAP known from [Thunderbird's own list of the folder](#when-a-folders-count-does-not-match-thunderbird)),
+`unparseable` (Python's email parser raised on it) and `too_large` (a Maildir
+file over 100 MiB). The last two are located by byte offset or file name and error type.
 `tbmail folders` (`list_folders`) shows the same record for every folder later
 (`in_file`, `skipped`, `skipped_at`), `tbmail status` totals it in
 `index.skipped_messages`, and the `reindex` tool returns it in `folders`, with
@@ -669,27 +680,111 @@ than the folder shows:
   local file stays as it is, with no deleted mark, until the folder is
   compacted. (Local Folders and POP3 mark such a message in the file; those are
   skipped and counted as `deleted`. This was checked in Thunderbird's source
-  for IMAP; every other account type that does not mark deletions in the file
-  is reported the same way.) Thunderbird offers to compact by itself
+  for IMAP.) Thunderbird offers to compact by itself
   only once about 500 MB would be saved (`mail.purge_threshold_mb`), so most
-  IMAP folders hold some deleted or moved mail, and the index includes it: it
-  cannot tell which messages those are without the server or Thunderbird's
-  summary files, which it does not parse. To remove them, compact the folder in
-  Thunderbird (right-click > Compact, or File > Compact Folders) and run
-  `tbmail reindex`.
+  IMAP folders hold some deleted or moved mail.
 - **Fewer.** A message Thunderbird has not downloaded for offline use is not in
-  the file. `tbmail search --live` / `search_live_email` reads it from the
-  server.
+  the file.
 
+For an IMAP folder kept as an mbox, the index therefore also reads
+**Thunderbird's own list of the folder**: the summary file beside the mail file
+(`INBOX.msf`), in which Thunderbird keeps, for every message the folder shows,
+its headers, its read/starred state and, if it is downloaded, where it lies in
+the mail file. Three things follow:
+
+- **Mail deleted or moved in Thunderbird is not indexed**, without compacting
+  the folder. It is counted as `deleted` in the folder's tally. Compacting still
+  removes it from the file.
+- **Read and starred state** is the state Thunderbird last saved, so
+  `--unread` and `--starred` work for these folders.
+- **Mail that is listed but not downloaded** gets an entry made of its headers:
+  it is found by sender, recipients, subject and date, a result says
+  `body_downloaded: false` (`tbmail search` prints "Headers only"), and reading
+  it explains what is missing. Its body and attachments are not searchable
+  locally and cannot be exported; `tbmail search --live` / `search_live_email`
+  reads it from the server, and once Thunderbird downloads it the entry becomes
+  the full message and keeps its ID. A reply to such an entry is refused, since
+  the summary keeps no Reply-To.
+
+A change that touches the summary alone (a deletion, a flag, new mail on the
+server) is picked up by the next refresh, at search time too, without parsing
+the mail file again.
+
+**What it takes for a message to count as deleted.** Thunderbird writes its
+summary some time after the mail: in a bulk download we saw a summary listing 3
+messages while the file held 30,000 that Thunderbird had in memory. A message
+that is in the file and not in the list is therefore left out only where the
+list proves it gone:
+
+- the summary can be read to its end and agrees with itself (a file cut short,
+  or being rewritten, gives no list);
+- every message it lists as downloaded is found in the mail file at the place
+  it gives, under its own Message-ID (otherwise the summary belongs to another
+  state of the file, as after a compaction, and none of it is used);
+- and the message lies before a listed one, or the summary is the newer of the
+  two files and the mail file was last modified when its last message was
+  written. (A profile copied without its file times has every file modified
+  at the time of the copy; a summary that is far behind must not look newer.)
+
+Everything else stays indexed as before, with unknown read/starred state, and
+is counted as *unsettled*: mail at the end of a folder that was deleted before
+anything newer arrived, an emptied folder whose times do not settle it, or
+mail newer than the summary. The same holds when there is no usable summary at
+all: the folder is then indexed exactly as it was before this feature, and the
+comparison with Thunderbird's count below is all there is.
+
+Limits, plainly:
+
+- Verified against live Thunderbird 140 ESR on Linux only. Thunderbird 115 and
+  128 were checked in source (they store the same fields), not run. The summary
+  format has not changed in many years, but it is Thunderbird's private format;
+  its planned global database replaces it, and a reader for that can supply the
+  same list.
+- IMAP accounts kept as mbox only. Maildir stores, Exchange and news accounts
+  are indexed as before.
+- The list is as current as Thunderbird's last save of it. With Thunderbird
+  running that can be minutes behind: in our run it wrote the summary 55
+  seconds after new mail arrived, and not at all within two minutes of a
+  deletion made by another mail client, until the next change in that folder.
+  Until then new mail is indexed with unknown read/starred state and a
+  deletion is not seen. With Thunderbird closed the list is complete.
+- A folder Thunderbird never opened has no list, and a folder none of whose
+  mail is downloaded has no mail file and is not indexed at all, also not by
+  headers.
+- A summary too large to read within a search's refresh budget (about 8 MB per
+  second of budget, some 16,000 messages) waits for the next `tbmail reindex` or
+  timer run; new mail in that folder is indexed at once all the same.
+- A message whose Message-ID header Thunderbird and this index read differently
+  makes the whole folder's summary unusable, on the side of caution.
+
+`tbmail folders` shows what this came to for each folder:
+
+```text
+mail.example.org/INBOX: 34 indexed of 42 in the file · 9 more listed by headers only (body not downloaded) · Thunderbird lists 43
+  8 not indexed: deleted in Thunderbird, in the file until the folder is compacted
+```
+
+`list_folders` returns the same as `in_file`, `skipped` and `listing`
+(`listed`, `header_only`, `unsettled`); `messages` counts the entries made of
+headers too. `tbmail reindex` prints each folder it parsed and each folder
+whose list alone changed, with how many messages left the index, and
+`tbmail status` totals the entries without a body and the unsettled mail in
+`index.thunderbird_listing`, and the mail left out as deleted in
+`index.skipped_messages`.
+
+**Folders without a usable list** are compared by count instead.
 Thunderbird's own count of each folder comes from `folderCache.json` in the
 profile, which Thunderbird saves about a minute after a change. `tbmail folders`
 prints it next to the indexed count (`45 indexed of 45 in the file · Thunderbird
 lists 45`) and explains a difference; `list_folders` returns it as
-`thunderbird` and `cause` (`awaiting_compaction` or `not_downloaded`).
+`thunderbird` and `cause` (`awaiting_compaction` or `not_downloaded`). Such a
+folder still holds its deleted or moved mail in the index: to remove it, compact
+the folder in Thunderbird (right-click > Compact, or File > Compact Folders)
+and run `tbmail reindex`.
 `tbmail status` lists the largest differences in `index.thunderbird_counts`, as
 information and not as a warning, since they are the ordinary state of an IMAP
-account. A search (`search_email`, `search_page`) whose results come from a
-folder holding more messages than Thunderbird lists counts such folders in
+account. A search (`search_email`, `search_page`) whose results come from such a
+folder holding more messages than Thunderbird lists counts these folders in
 `diagnostics.uncompacted`, naming the three with the most, and `tbmail search`
 adds one line. A folder is compared only while both counts describe the same
 file: not when the file changed after Thunderbird last saved its counts, nor

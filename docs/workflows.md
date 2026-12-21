@@ -103,9 +103,10 @@ related ones when there are none, and `match="any"` holds both; results by
 meaning alone are capped at 5 there too. `account` may name a Local Folders or
 POP3 account for a local snapshot.
 `filters` accepts `unread` and `starred` for both sources. Locally they cover
-Local Folders and POP3 mail only: Thunderbird does not keep the read/starred
-state of IMAP accounts in its mail files, so those accounts are left out and
-named in `diagnostics.state`. Use `"source":"live"` for them.
+Local Folders and POP3 mail, and IMAP folders whose state could be read from
+Thunderbird's summary of the folder (as Thunderbird last saved it). Folders
+without it are left out and named in `diagnostics.state`. Use `"source":"live"`
+for them.
 Private snapshots last one hour, retain at most 5,000 results, and remain stable
 when new mail arrives. Live fan-out accepts up to ten explicit scopes. Results
 report known matches, omitted items, failed scopes, moved/deleted page entries,

@@ -109,6 +109,65 @@ November 2026: the PUT was accepted and delivery was reported as unknown;
 whether the attendee was notified is unconfirmed. No invitation reply or
 `invite_by_mail` draft has been sent, and no mail client has processed one.
 
+**Folder summaries (after 0.7.2, not yet released).** For an IMAP folder kept as
+an mbox the index reads Thunderbird's own list of the folder from its `.msf`
+summary ([`summary.py`](../thunderbird_mcp/summary.py), a Mork reader written
+for this project from the published grammar and from files Thunderbird wrote)
+and takes from it which messages are deleted, their read/starred state, and
+the headers of mail that is not downloaded
+([README](../README.md#when-a-folders-count-does-not-match-thunderbird),
+[#12](https://github.com/simonjamescarroll/thunderbirdmcp/issues/12)).
+
+What was checked, and how:
+
+- *In Thunderbird's source* (comm-esr115, comm-esr128, comm-esr140 and
+  comm-central): a downloaded message's summary row carries `storeToken`, the
+  decimal offset of its "From " line (`nsMsgBrkMBoxStore`, `nsMsgHdr`;
+  Thunderbird 115 also writes the older `msgOffset`); a message without a
+  Message-ID gets a made-up `md5:` id (`nsParseMailMessageState`); the "From "
+  line carries the time of writing, in UTC since 128 and local time in 115
+  (`MboxMsgOutputStream`, `nsMsgDBFolder::StartNewOfflineMessage`); a full
+  rewrite of a summary truncates the file in place (`morkFile`), and a clean
+  exit commits every open summary (`nsMsgDatabase::ForceClosed`).
+- *Against a running Thunderbird 140.7.1 ESR* on Linux, with a scratch profile,
+  a throwaway local IMAP server and generated mail (21 December 2026). After
+  Thunderbird had downloaded 3,000 messages its summary on disk listed 3 of
+  them, and still did three and a half minutes later; the refreshes in that
+  time, sixteen in the first twenty seconds, indexed all 3,000 and hid none
+  (in an earlier run of 30,000 messages the summary still listed 3 when the
+  machine went down minutes later). Thunderbird wrote the summary 55
+  seconds after new mail arrived, and not within two minutes of a deletion made
+  by another client, until the next change in the folder. After each write the
+  index held exactly the messages, bodies and read/starred state Thunderbird
+  held, and again after Thunderbird had quit: 30 messages in one folder, 3,000
+  in the other. Deletions made in Thunderbird and by another client, flag
+  changes, new mail, five messages downloaded after having been listed by
+  headers only (each kept its ID), the deletion of a folder's last message
+  with nothing following it, and a compaction were each followed this way.
+  Emptying the Trash removed its mail file; the folder then leaves the index
+  at the next full refresh.
+- *On files*: the test fixtures are summaries and mail files from that
+  Thunderbird. Cut at every byte (62,000 prefixes of three summaries), a
+  summary was either refused or read as a state Thunderbird had committed;
+  12,000 randomly damaged copies were each answered within 3 ms, none with an
+  unexpected error. The first version of the reader hung on a file cut inside a
+  long value; the patterns were made linear and a test holds them to it.
+- *At size*, on generated data: a summary of 50,000 messages (25 MB) is read in
+  1.1 s with a peak of 110 MB for the whole process, and a real one of 3,000
+  (1.5 MB) in 0.06 s. On an index of 55,000 messages built as 0.7.2 builds it,
+  with generated summaries a third the size of Thunderbird's, the first
+  refresh after the upgrade took 1.6 s (a new index over the message table,
+  5,500 messages left out as deleted, 2,200 entries made of headers), and a
+  refresh after the summaries alone changed 0.9 s, at search time too.
+
+Not checked: a real mailbox; Thunderbird 115, 128 or a current release, running;
+macOS and Windows; summaries Thunderbird wrote over years, with whatever
+irregularities they hold. One hole is known and accepted: a profile copied
+within seconds of its last download, without its file times, while its summary
+was behind, can show a summary that looks newer than the mail file and so hide
+the mail after the last listed message until Thunderbird next writes the
+summary.
+
 Pending external verification is explicit: real mailbox-provider consent,
 delivery/flags/folders/IDLE behavior and interactive Thunderbird addon operations
 have not been exercised with the user's mail. Application approval/tenant
