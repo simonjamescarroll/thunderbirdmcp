@@ -168,6 +168,10 @@ and a damaged summary naming a place beyond any file stopped the whole
 refresh. Since then a summary that ends in an unfinished transaction settles
 nothing, a message Thunderbird lists without a body is never taken for a
 deleted one, and a listed message that has no row has its folder parsed again.
+The run against Thunderbird 140.7.1 was then repeated from a fresh profile,
+step by step as above, without a difference between the index and what
+Thunderbird held (the summary followed new mail by 54 seconds, and a deletion
+by another client only after the next change in the folder).
 
 Not checked: a real mailbox; Thunderbird 115, 128 or a current release, running;
 macOS and Windows; summaries Thunderbird wrote over years, with whatever
