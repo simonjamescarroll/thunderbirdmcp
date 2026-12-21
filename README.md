@@ -721,10 +721,18 @@ list proves it gone:
 - every message it lists as downloaded is found in the mail file at the place
   it gives, under its own Message-ID (otherwise the summary belongs to another
   state of the file, as after a compaction, and none of it is used);
-- and the message lies before a listed one, or the summary is the newer of the
-  two files and the mail file was last modified when its last message was
-  written. (A profile copied without its file times has every file modified
-  at the time of the copy; a summary that is far behind must not look newer.)
+- the message lies before a listed one, or the summary is the newer of the
+  two files, ends with a finished transaction, and the mail file was last
+  modified when its last message was written. (A profile copied without its
+  file times has every file modified at the time of the copy; a summary that
+  is far behind must not look newer.)
+- and Thunderbird does not list that very message without a body. If it does,
+  the copy in the file is its body: Thunderbird has not noted the download
+  yet, or has made the summary anew (after a repair, say) and lost track of
+  what it had.
+
+Should a later summary list a message with its body that an earlier one had
+left out, the folder is parsed again and the message comes back.
 
 Everything else stays indexed as before, with unknown read/starred state, and
 is counted as *unsettled*: mail at the end of a folder that was deleted before

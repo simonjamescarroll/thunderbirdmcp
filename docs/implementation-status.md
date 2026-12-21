@@ -160,6 +160,15 @@ What was checked, and how:
   5,500 messages left out as deleted, 2,200 entries made of headers), and a
   refresh after the summaries alone changed 0.9 s, at search time too.
 
+An independent review of the branch found one way to lose mail and one
+crash, both fixed with tests: a summary read while Thunderbird was appending a
+transaction was taken for newer than it was, so that mail which had just
+arrived counted as deleted, and stayed out when the transaction was complete;
+and a damaged summary naming a place beyond any file stopped the whole
+refresh. Since then a summary that ends in an unfinished transaction settles
+nothing, a message Thunderbird lists without a body is never taken for a
+deleted one, and a listed message that has no row has its folder parsed again.
+
 Not checked: a real mailbox; Thunderbird 115, 128 or a current release, running;
 macOS and Windows; summaries Thunderbird wrote over years, with whatever
 irregularities they hold. One hole is known and accepted: a profile copied
