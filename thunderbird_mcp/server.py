@@ -162,7 +162,8 @@ def search_email(
     freshness says how current results are. live_inbox=True also lists newer
     IMAP INBOX matches separately.
     diagnostics.uncompacted counts result folders that still hold mail deleted
-    or moved in Thunderbird; see list_folders.
+    or moved in Thunderbird because the index has no usable list from
+    Thunderbird for them; see list_folders.
     """
     building = _index_build_status()
     if not _index.default_db_path().is_file():
@@ -322,10 +323,16 @@ def list_folders(account: str | None = None) -> dict:
 
     For a folder parsed in full by this version, in_file is the number of
     messages its file held and skipped counts those not indexed, by reason:
-    deleted (marked deleted in Thunderbird, in the file until it is compacted),
-    unparseable or too_large; skipped_at locates the latter two.
-    thunderbird is Thunderbird's own count of the folder, when it is current;
-    cause explains a difference from messages where the evidence settles it:
+    deleted (deleted or moved in Thunderbird, in the file until it is
+    compacted), unparseable or too_large; skipped_at locates the latter two.
+    An IMAP folder indexed by Thunderbird's own list of its messages has
+    listing: listed (messages Thunderbird lists), header_only (of those, the
+    ones it has not downloaded, which are among messages and are found by
+    sender, recipients, subject and date only) and unsettled (messages of the
+    file that stay indexed because the list does not account for them: deleted
+    mail it does not prove deleted, or mail newer than the list).
+    Any other folder has thunderbird, Thunderbird's own count of it when that
+    is current, and cause where the evidence settles a difference:
     awaiting_compaction (an IMAP folder's file still holds mail deleted or
     moved in Thunderbird, which is indexed until the user compacts the folder
     in Thunderbird and reindexes) or not_downloaded (the file holds fewer than
@@ -351,11 +358,13 @@ def list_folders(account: str | None = None) -> dict:
             + where + "GROUP BY folder ORDER BY folder", params
         ).fetchall()
         audits = _status.folder_audits(conn)
+        listings = _status.folder_listings(conn)
         compared = _status.thunderbird_differences(conn, {r["folder"] for r in rows})
         folders = [{"folder": r["folder"], "messages": r["messages"],
                     "indexed": (dt.datetime.fromtimestamp(r["indexed_at"], dt.timezone.utc).isoformat()
                                 if r["indexed_at"] else None),
                     **audits.get(r["folder"], {}),
+                    **({"listing": listings[r["folder"]]} if r["folder"] in listings else {}),
                     **{key: value for key, value in compared.get(r["folder"], {}).items() if key != "indexed"}}
                    for r in rows]
         return {"folder_count": len(folders),
@@ -468,10 +477,13 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
     semantic vectors, which can take several minutes. folder (a list_folders
     name) refreshes only that folder, right away; while a background build is
     running it is not refreshed and the result says so.
-    folders lists each folder parsed by this call: in_file (messages its file
-    holds), indexed, and skipped by reason (deleted: marked deleted in
-    Thunderbird and awaiting compaction; unparseable; too_large), with
-    thunderbird and cause as in list_folders.
+    folders lists each folder parsed by this call, and each IMAP folder whose
+    deletions, read/starred state and undownloaded mail were taken from
+    Thunderbird's own list without a parse: in_file (messages its file holds),
+    indexed (those with a body in the index), skipped by reason (deleted:
+    deleted or moved in Thunderbird and awaiting compaction; unparseable;
+    too_large), removed (of the deleted, those this call took out), and
+    listing, thunderbird and cause as in list_folders.
     deferred_folders changed while being read and keep their previous index.
     """
     with _build_lock:
@@ -510,22 +522,39 @@ def reindex(full: bool = False, embeddings: bool = False, folder: str | None = N
             result["profile_note"] = stats.profile_note
     if getattr(stats, "state_refreshed", 0):
         result["folders_state_refreshed"] = stats.state_refreshed
+    if applied := len(set(getattr(stats, "listings", ())) - set(getattr(stats, "audits", ()))):
+        result["folders_listing_applied"] = applied
     if getattr(stats, "folders_removed", 0):
         result.update(folders_removed=stats.folders_removed, messages_removed=stats.messages_removed)
     result.update(_index.kept_report(stats))
     if getattr(stats, "deferred", None):
         result["deferred_folders"] = stats.deferred
-    if getattr(stats, "audits", None):
+    # Folders parsed in full, and those where only Thunderbird's list of their messages was applied.
+    touched = {*getattr(stats, "audits", {}), *getattr(stats, "listings", {})}
+    if touched:
         conn = _index.connect(read_only=True)
         try:
-            compared = _status.thunderbird_differences(conn, set(stats.audits))
+            compared = _status.thunderbird_differences(conn, touched)
+            listings = _status.folder_listings(conn)
+            # The record of a folder that was not parsed now, with what this run took out added to it.
+            recorded = _status.folder_audits(conn)
+            rows = dict(conn.execute("SELECT folder, count FROM folders"))
         finally:
             conn.close()
-        result["folders"] = [
-            {"folder": name, "indexed": audit.found - sum(audit.skipped.values()),
-             **_status.audit_entry(audit.found, audit.skipped, audit.examples),
-             **{key: value for key, value in compared.get(name, {}).items() if key != "indexed"}}
-            for name, audit in sorted(stats.audits.items())]
+        result["folders"] = []
+        for name in sorted(touched):
+            audit = stats.audits.get(name)
+            entry = (_status.audit_entry(audit.found, audit.skipped, audit.examples) if audit
+                     else recorded.get(name, {}))
+            # Messages indexed with their body: the entries made of headers alone are counted apart.
+            entry = {"indexed": (entry["in_file"] - sum(entry.get("skipped", {}).values()) if "in_file" in entry
+                                 else (rows.get(name) or 0) - listings.get(name, {}).get("header_only", 0)), **entry}
+            if name in listings:
+                entry["listing"] = listings[name]
+            if stats.listings.get(name, {}).get("hidden"):
+                entry["removed"] = stats.listings[name]["hidden"]
+            result["folders"].append({"folder": name, **entry, **{
+                key: value for key, value in compared.get(name, {}).items() if key != "indexed"}})
     if last:
         result["last_background_build"] = _outcome_for_caller(last["outcome"])
     if embeddings:

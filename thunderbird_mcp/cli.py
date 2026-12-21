@@ -484,11 +484,23 @@ _COUNT_CAUSES = {
                        "Mail that Thunderbird has not downloaded for offline use is not in the folder's file: "
                        "search it with --live."),
 }
+# What the numbers from Thunderbird's own list of a folder mean, and what to do: likewise said once.
+_LISTING_ADVICE = {
+    "header_only": "Mail listed by headers only is on the server: Thunderbird has not downloaded it. It is found by "
+                   "sender, recipients, subject and date, not by its text. Search its text with --live, or let "
+                   "Thunderbird download the folder for offline use and run tbmail reindex.",
+    "unsettled": "Mail that Thunderbird's list does not account for is deleted there without the list proving it, "
+                 "or arrived after the list was written, which Thunderbird does some time after the mail. It stays "
+                 "indexed until the list settles it; compacting the folder in Thunderbird (right-click > Compact) "
+                 "removes deleted mail from the file for good.",
+}
 
 
 def _count_advice(folders: list[dict]) -> list[str]:
     causes = {folder.get("cause") for folder in folders}
-    return [advice for cause, (_, advice) in _COUNT_CAUSES.items() if cause in causes]
+    return ([advice for cause, (_, advice) in _COUNT_CAUSES.items() if cause in causes]
+            + [advice for key, advice in _LISTING_ADVICE.items()
+               if any(folder.get("listing", {}).get(key) for folder in folders)])
 
 
 def _folder_line(folder: dict, indexed: int) -> list[str]:
@@ -496,7 +508,13 @@ def _folder_line(folder: dict, indexed: int) -> list[str]:
     line = f"{_safe(folder['folder'])}: {indexed} indexed"
     if "in_file" in folder:
         line += f" of {folder['in_file']} in the file"
-    if "thunderbird" in folder:
+    listing = folder.get("listing")
+    if listing:
+        # Message by message, from Thunderbird's own list: no net difference to explain.
+        if listing["header_only"]:
+            line += f" · {listing['header_only']} more listed by headers only (body not downloaded)"
+        line += f" · Thunderbird lists {listing['listed']}"
+    elif "thunderbird" in folder:
         listed = folder["thunderbird"]["messages"]
         line += f" · Thunderbird lists {listed}"
         if folder.get("cause") in _COUNT_CAUSES:
@@ -505,6 +523,10 @@ def _folder_line(folder: dict, indexed: int) -> list[str]:
     lines = [line]
     for reason, count in folder.get("skipped", {}).items():
         lines.append(f"  {count} not indexed: {_SKIP_REASONS.get(reason, _safe(reason))}")
+        if reason == "deleted" and folder.get("removed"):
+            lines[-1] += f" ({folder['removed']} of them left the index now)"
+    if listing and listing["unsettled"]:
+        lines.append(f"  {listing['unsettled']} indexed that Thunderbird's list does not account for")
     for item in folder.get("skipped_at", []):
         where = f"byte {item['offset']}" if item.get("offset") is not None else _safe(item.get("file", "?"))
         lines.append(f"    {_safe(item['reason'])} at {where} ({item.get('bytes', '?')} bytes"
@@ -601,6 +623,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
                  f"{result['seconds']}s; {result['folders_unchanged']} unchanged"]
         if result.get("folders_state_refreshed"):
             lines[0] += f"; read/starred state re-read in {result['folders_state_refreshed']}"
+        if result.get("folders_listing_applied"):
+            lines[0] += f"; Thunderbird's list of messages applied without a parse in {result['folders_listing_applied']}"
         if result.get("folders_removed"):
             lines.append(f"Removed {result['folders_removed']} folder(s) no longer on disk "
                          f"({result['messages_removed']} messages)")
@@ -625,9 +649,11 @@ def render(result: dict, args: argparse.Namespace) -> str:
                 lines.append(_safe(last["notice"]))
         return "\n".join(lines)
     if args.command == "folders" and "total_messages" in result:
-        lines = [f"{result['folder_count']} folders, {result['total_messages']} messages indexed"]
+        entries = sum(folder.get("listing", {}).get("header_only", 0) for folder in result["folders"])
+        lines = [f"{result['folder_count']} folders, {result['total_messages']} messages indexed"
+                 + (f" ({entries} of them by headers only)" if entries else "")]
         for folder in result["folders"]:
-            lines.extend(_folder_line(folder, folder["messages"]))
+            lines.extend(_folder_line(folder, folder["messages"] - folder.get("listing", {}).get("header_only", 0)))
         return "\n".join(lines + _count_advice(result["folders"]))
     if args.command == "password-import":
         lines = []

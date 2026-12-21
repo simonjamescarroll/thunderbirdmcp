@@ -672,6 +672,101 @@ class ToolTests(ListingFixture):
             self.assertEqual(search.embed_missing(progress=None, db_path=self.db), 0)
 
 
+class ReportTests(ListingFixture):
+    """What `tbmail folders`, `tbmail reindex`, list_folders and the status say of such a folder."""
+
+    LISTED = FOLDER
+    INBOX = "imap.example.test-1/INBOX"
+
+    def setUp(self):
+        super().setUp()
+        # The shape of the report that started this: 42 messages in the file, 8 of them deleted in
+        # Thunderbird, and 9 more that Thunderbird lists and has not downloaded.
+        self.mail = b"".join(stored(number) for number in range(1, 43))
+        self.deleted = {2, 5, 8, 13, 21, 30, 34, 40}
+        self.on_server = [{"key": 100 + number, "flags": 0, "message_id": f"server-{number}@example.test",
+                           "subject": f"On the server {number}"} for number in range(9)]
+        self.place(mail=self.mail, text=self.summary())
+        # Thunderbird's own counts, which is all there is to go by for the folder without a usable list.
+        cache = {str(self.profile / "ImapMail/imap.example.test-1" / name) + ".msf": {"totalMsgs": count}
+                 for name, count in (("Listed", 43), ("INBOX", 3))}
+        (self.profile / "folderCache.json").write_text(__import__("json").dumps(cache), encoding="utf-8")
+        os.utime(self.profile / "folderCache.json", (time.time() + 3600,) * 2)
+
+    def summary(self, deleted=None):
+        return summary_text([*listed(self.mail, keep=set(range(1, 43)) - (deleted or self.deleted)), *self.on_server])
+
+    def shown(self, command):
+        args = cli.parser().parse_args([command])
+        with patch.object(server, "_background_builds", False):
+            return cli.render(cli.dispatch(args), args).splitlines()
+
+    def test_folders_say_what_is_deleted_and_what_has_no_body(self):
+        self.refresh()
+        shown = self.shown("folders")
+        self.assertEqual(shown[0], "3 folders, 49 messages indexed (9 of them by headers only)")
+        at = shown.index(f"{self.LISTED}: 34 indexed of 42 in the file · 9 more listed by headers only "
+                         "(body not downloaded) · Thunderbird lists 43")
+        self.assertEqual(shown[at + 1],
+                         "  8 not indexed: deleted in Thunderbird, in the file until the folder is compacted")
+        # Not the net figure, which hid eight deletions behind "1 more".
+        self.assertFalse(any("more:" in line or "fewer:" in line for line in shown[at:at + 2]))
+        # The folder whose summary cannot be read is reported as before, from Thunderbird's count alone.
+        self.assertIn(f"{self.INBOX}: 2 indexed of 2 in the file · Thunderbird lists 3 "
+                      "(1 more: not downloaded for offline use)", shown)
+        self.assertEqual(sum(line.startswith("Mail listed by headers only is on the server") for line in shown), 1)
+        self.assertFalse(any("does not account for" in line for line in shown))
+        entry = next(row for row in server.list_folders()["folders"] if row["folder"] == self.LISTED)
+        self.assertEqual({key: entry.get(key) for key in ("messages", "in_file", "skipped", "listing", "thunderbird",
+                                                           "cause")},
+                         {"messages": 43, "in_file": 42, "skipped": {"deleted": 8}, "thunderbird": None, "cause": None,
+                          "listing": {"listed": 43, "header_only": 9, "unsettled": 0}})
+
+    def test_reindex_reports_a_folder_it_parsed_and_one_whose_list_alone_changed(self):
+        shown = self.shown("reindex")
+        self.assertIn(f"{self.LISTED}: 34 indexed of 42 in the file · 9 more listed by headers only "
+                      "(body not downloaded) · Thunderbird lists 43", shown)
+        self.assertNotIn("applied without a parse", shown[0])
+        # Two more are deleted in Thunderbird and one of the nine is downloaded elsewhere and gone.
+        self.on_server.pop()
+        self.place(text=self.summary(self.deleted | {3, 4}))
+        shown = self.shown("reindex")
+        self.assertRegex(shown[0], r"^Parsed 0 folder\(s\) \(0 messages\) in .*; 2 unchanged; "
+                                   r"Thunderbird's list of messages applied without a parse in 1$")
+        at = shown.index(f"{self.LISTED}: 32 indexed of 42 in the file · 8 more listed by headers only "
+                         "(body not downloaded) · Thunderbird lists 40")
+        self.assertEqual(shown[at + 1], "  10 not indexed: deleted in Thunderbird, in the file until the folder is "
+                                        "compacted (2 of them left the index now)")
+        with patch.object(server, "_background_builds", False):
+            self.assertNotIn("folders", server.reindex())
+
+    def test_mail_the_list_does_not_account_for_is_said_to_be_so(self):
+        # A summary older than the mail file: the last two messages may be new, or deleted.
+        self.place(text=summary_text(listed(self.mail, keep=set(range(1, 41)))), settled=False)
+        self.refresh()
+        shown = self.shown("folders")
+        at = shown.index(f"{self.LISTED}: 42 indexed of 42 in the file · Thunderbird lists 40")
+        self.assertEqual(shown[at + 1], "  2 indexed that Thunderbird's list does not account for")
+        self.assertEqual(sum(line.startswith("Mail that Thunderbird's list does not account for") for line in shown), 1)
+
+    def test_status_counts_what_the_lists_hid_and_what_has_no_body(self):
+        self.refresh()
+        report = server.mail_status()["index"]
+        self.assertEqual(report["thunderbird_listing"], {"folders": 1, "header_only": 9, "unsettled": 0})
+        self.assertEqual(report["skipped_messages"]["deleted"], 8)
+        # Compared by count are only the folders that have no list to go by.
+        self.assertEqual(report["thunderbird_counts"]["folders_compared"], 1)
+        self.assertEqual([entry["folder"] for entry in report["thunderbird_counts"]["largest_differences"]],
+                         [self.INBOX])
+        self.assertEqual(report["bodies_truncated"], 0)
+
+    def test_a_search_is_not_told_of_deleted_mail_that_is_no_longer_indexed(self):
+        self.refresh()
+        result = self.find("wombat", folder="Listed")
+        self.assertEqual(result["count"], 20)
+        self.assertNotIn("uncompacted", result["diagnostics"])
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()
