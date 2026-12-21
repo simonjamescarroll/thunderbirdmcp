@@ -20,8 +20,10 @@ Thunderbird's own list of each folder.
 - **Deleted and moved IMAP mail is no longer indexed.** A message the list
   proves deleted is left out and counted as `deleted` in the folder's tally,
   without compacting. It counts as deleted only if the summary reads to its end
-  and agrees with itself, every message it lists as downloaded is found in the
-  mail file under its own Message-ID, the message lies before a listed one
+  and agrees with itself, the messages it lists as downloaded are found in the
+  mail file under their own Message-ID (fewer that are not count as listed
+  without a body; as many as the rest make the summary unusable), the
+  message lies before a listed one
   or the summary is the newer file, ends with a finished transaction and the
   mail file was last modified when its last message was written, and
   Thunderbird does not list that message without a body. Thunderbird writes
@@ -74,8 +76,12 @@ Thunderbird's own list of each folder.
 ### Limits
 
 - Verified against a running Thunderbird 140.7.1 ESR on Linux with generated
-  mail only; Thunderbird 115 and 128 in source only; no real mailbox, macOS or
-  Windows yet.
+  mail, and read-only on one real mailbox of 29 IMAP folders (54,309
+  messages) with Thunderbird 140 running; Thunderbird 115 and 128 in source
+  only; no macOS or Windows yet.
+- A message Thunderbird 115 or older copied into a folder offline (to the
+  Trash or the junk folder) has no "From " line and is indexed by its
+  headers only, though its body is in the file.
 - IMAP accounts kept as mbox only. Maildir stores, Exchange and news are
   indexed as before, and so is any folder whose summary cannot be used.
 - The list is as current as Thunderbird's last save of it: with Thunderbird

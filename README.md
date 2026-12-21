@@ -718,9 +718,16 @@ list proves it gone:
 
 - the summary can be read to its end and agrees with itself (a file cut short,
   or being rewritten, gives no list);
-- every message it lists as downloaded is found in the mail file at the place
-  it gives, under its own Message-ID (otherwise the summary belongs to another
-  state of the file, as after a compaction, and none of it is used);
+- the messages it lists as downloaded are found in the mail file at the place
+  it gives, under their own Message-ID: if as many places lead elsewhere as
+  check out, the summary belongs to another state of the file, as after a
+  compaction, and none of it is used. A few that lead elsewhere are bodies
+  Thunderbird no longer has, its flag for them left behind: those messages
+  count as listed without a body (below). A message Thunderbird 115 or older
+  copied into the folder offline, as when moving it to the Trash or marking
+  it as junk, has no "From " line; it is found at its place by its
+  Message-ID, but this index cannot read it out of the file, so it too is
+  listed by its headers;
 - the message lies before a listed one, or the summary is the newer of the
   two files, ends with a finished transaction, and the mail file was last
   modified when its last message was written. (A profile copied without its
@@ -729,7 +736,8 @@ list proves it gone:
 - and Thunderbird does not list that very message without a body. If it does,
   the copy in the file is its body: Thunderbird has not noted the download
   yet, or has made the summary anew (after a repair, say) and lost track of
-  what it had.
+  what it had. While any message is listed that way, a message in the file
+  whose Message-ID this index cannot read is never taken for deleted either.
 
 Should a later summary list a message with its body that an earlier one had
 left out, the folder is parsed again and the message comes back.
@@ -763,7 +771,11 @@ Limits, plainly:
   second of budget, some 16,000 messages) waits for the next `tbmail reindex` or
   timer run; new mail in that folder is indexed at once all the same.
 - A message whose Message-ID header Thunderbird and this index read differently
-  makes the whole folder's summary unusable, on the side of caution.
+  stays indexed and is also listed by its headers.
+- A summary with a run of zero bytes between its transactions is read past it
+  only if the run is too short to have held a change to the list (one real
+  summary had an empty transaction's room zeroed); Thunderbird itself refuses
+  such a file the next time it opens it.
 
 `tbmail folders` shows what this came to for each folder:
 

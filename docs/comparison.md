@@ -181,8 +181,9 @@ and the [changelog](../CHANGELOG.md):
 - **Not verified:** real-provider OAuth consent and delivery; flags, folders and
   IDLE on real servers; native Windows desktop use (CI checks installation only);
   Apple Silicon (macOS CI runs on Intel); the optional U-C4N companion's desktop
-  operations; the reading of folder summaries on a real mailbox, on Thunderbird
-  115 or 128 (checked in source only), and on macOS or Windows.
+  operations; the reading of folder summaries on more than one real mailbox
+  (one was checked read-only), on Thunderbird 115 or 128 (checked in source
+  only), and on macOS or Windows.
 - **Independent reports:** no installation or bug reports from users. Two outside
   contributors have supplied code: a fix for accounts stored outside the profile
   ([#5](https://github.com/simonjamescarroll/thunderbirdmcp/pull/5)) and the

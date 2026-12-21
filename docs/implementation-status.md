@@ -173,9 +173,25 @@ step by step as above, without a difference between the index and what
 Thunderbird held (the summary followed new mail by 54 seconds, and a deletion
 by another client only after the next change in the folder).
 
-Not checked: a real mailbox; Thunderbird 115, 128 or a current release, running;
-macOS and Windows; summaries Thunderbird wrote over years, with whatever
-irregularities they hold. One hole is known and accepted: a profile copied
+*On a real mailbox*, read-only, with Thunderbird 140 running on it (21
+December 2026): 29 IMAP folders, 54,309 messages in a copy of the user's
+0.7.2 index. The first run read 24 folders' summaries and refused five, the
+very folders whose counts differed from Thunderbird's. Two summaries named
+values by ids larger than the file (Mork never reuses an id, and a rewritten
+file keeps its ids); one had the room of an empty transaction zeroed between
+two others; one listed a message as downloaded at a place inside another
+message, its body nowhere in the file; and in the Trash and junk folders
+Thunderbird 115 had copied messages in offline without "From " lines
+(`CopyStoreMessage`), so their places checked out against no "From " line.
+After the fixes every folder's summary was used, every folder held exactly
+as many entries as Thunderbird lists, each Message-ID Thunderbird lists had
+an entry with it (but nine whose header the index reads no id from, which
+are indexed without one), and 1,671 messages left the index as deleted (1,491 of them in the
+inbox). The first refresh of the copied index took 6.1 s with a peak of 119
+MB.
+
+Not checked: Thunderbird 115, 128 or a current release, running; macOS and
+Windows; mailboxes other than one. One hole is known and accepted: a profile copied
 within seconds of its last download, without its file times, while its summary
 was behind, can show a summary that looks newer than the mail file and so hide
 the mail after the last listed message until Thunderbird next writes the
