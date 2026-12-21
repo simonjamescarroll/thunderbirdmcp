@@ -109,7 +109,7 @@ November 2026: the PUT was accepted and delivery was reported as unknown;
 whether the attendee was notified is unconfirmed. No invitation reply or
 `invite_by_mail` draft has been sent, and no mail client has processed one.
 
-**Folder summaries (after 0.7.2, not yet released).** For an IMAP folder kept as
+**Folder summaries (0.8.0).** For an IMAP folder kept as
 an mbox the index reads Thunderbird's own list of the folder from its `.msf`
 summary ([`summary.py`](../thunderbird_mcp/summary.py), a Mork reader written
 for this project from the published grammar and from files Thunderbird wrote)
