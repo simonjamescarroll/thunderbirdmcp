@@ -183,19 +183,35 @@ two others; one listed a message as downloaded at a place inside another
 message, its body nowhere in the file; and in the Trash and junk folders
 Thunderbird 115 had copied messages in offline without "From " lines
 (`CopyStoreMessage`), so their places checked out against no "From " line.
-After the fixes every folder's summary was used, every folder held exactly
-as many entries as Thunderbird lists, each Message-ID Thunderbird lists had
-an entry with it (but nine whose header the index reads no id from, which
-are indexed without one), and 1,671 messages left the index as deleted (1,491 of them in the
-inbox). The first refresh of the copied index took 6.1 s with a peak of 119
-MB.
+An independent review of those fixes found that a message whose place is
+right but whose Message-ID the index reads otherwise (two Message-ID headers)
+would now be taken for deleted, and that a summary with a wrong place could
+be an old one restored from a backup; and, older than them, that the rest of
+a message after an unescaped "From " line in its text, which Thunderbird
+before 128 wrote and the mbox parser takes for a new message, was taken for
+a deleted one. The real mailbox held 43 such lines. Now a message a listed
+place leads to always stays, a summary with a wrong place is never taken for
+the newer file, and only a piece that begins with a "From " line as
+Thunderbird writes one can count as deleted.
+
+After the fixes every folder's summary was used. 1,636 messages left the
+index as deleted (1,491 of them in the inbox); 104 of them carry a
+Message-ID that Thunderbird still lists, each beside another copy that stays
+indexed. Each Message-ID Thunderbird lists has an entry with it, but nine
+whose header the index reads no id from, which are indexed without one, and
+every folder holds as many entries as Thunderbird lists, but five that also
+hold the 35 pieces of split messages, counted as not accounted for. 27,522
+entries were made of headers, nearly all in the Trash and junk folders, whose
+mail Thunderbird keeps on the server. The first refresh of the copied index
+took 6.1 s with a peak of 120 MB.
 
 Not checked: Thunderbird 115, 128 or a current release, running; macOS and
 Windows; mailboxes other than one. One hole is known and accepted: a profile copied
 within seconds of its last download, without its file times, while its summary
 was behind, can show a summary that looks newer than the mail file and so hide
 the mail after the last listed message until Thunderbird next writes the
-summary.
+summary. The same holds for a summary restored from a backup by a copy that
+gives it the time of the copy, if all its places still check out.
 
 Pending external verification is explicit: real mailbox-provider consent,
 delivery/flags/folders/IDLE behavior and interactive Thunderbird addon operations

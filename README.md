@@ -729,10 +729,12 @@ list proves it gone:
   Message-ID, but this index cannot read it out of the file, so it too is
   listed by its headers;
 - the message lies before a listed one, or the summary is the newer of the
-  two files, ends with a finished transaction, and the mail file was last
-  modified when its last message was written. (A profile copied without its
-  file times has every file modified at the time of the copy; a summary that
-  is far behind must not look newer.)
+  two files, ends with a finished transaction, has no place that leads
+  elsewhere, and the mail file was last modified when its last message was
+  written. (A profile copied without its file times has every file modified
+  at the time of the copy; a summary that is far behind must not look newer.)
+- no listed message's place leads to it, even under another Message-ID (a
+  message with two Message-ID headers, say);
 - and Thunderbird does not list that very message without a body. If it does,
   the copy in the file is its body: Thunderbird has not noted the download
   yet, or has made the summary anew (after a repair, say) and lost track of
@@ -772,6 +774,11 @@ Limits, plainly:
   timer run; new mail in that folder is indexed at once all the same.
 - A message whose Message-ID header Thunderbird and this index read differently
   stays indexed and is also listed by its headers.
+- Thunderbird before 128 did not escape a line of a message's text that begins
+  with "From ", and the mbox parser takes such a line for the start of a new
+  message. Only a message that begins with a "From " line as Thunderbird
+  writes one, with its time, can count as deleted; the rest of a split message
+  stays indexed and is counted as not accounted for.
 - A summary with a run of zero bytes between its transactions is read past it
   only if the run is too short to have held a change to the list (one real
   summary had an empty transaction's room zeroed); Thunderbird itself refuses

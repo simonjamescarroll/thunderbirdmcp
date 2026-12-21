@@ -24,9 +24,11 @@ Thunderbird's own list of each folder.
   mail file under their own Message-ID (fewer that are not count as listed
   without a body; as many as the rest make the summary unusable), the
   message lies before a listed one
-  or the summary is the newer file, ends with a finished transaction and the
-  mail file was last modified when its last message was written, and
-  Thunderbird does not list that message without a body. Thunderbird writes
+  or the summary is the newer file, ends with a finished transaction, has no
+  place that leads elsewhere and the mail file was last modified when its
+  last message was written, no listed message's place leads to it, it begins
+  with a "From " line as Thunderbird writes one, and Thunderbird does not
+  list that message without a body. Thunderbird writes
   its summary well after the mail (we saw one list 3 messages while the file
   held 30,000), so anything the list does not settle stays indexed and is
   counted as `unsettled`; and if a later summary lists a message with its body
