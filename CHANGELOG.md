@@ -47,8 +47,8 @@ Thunderbird's own list of each folder.
   cannot be exported, and a reply to it is refused because the summary keeps no
   Reply-To. When Thunderbird downloads the message the entry becomes the full
   message and keeps its ID. Not in the trash and junk folders, known by the
-  Trash or Junk flag Thunderbird keeps in the summary (by the usual names
-  only where it keeps none): there only mail with its body in the file is
+  Trash or Junk flag Thunderbird keeps in the summary or folderCache.json
+  (by the usual names only where neither has it): there only mail with its body in the file is
   indexed, as Thunderbird's own global search leaves those folders out, and
   `tbmail folders` and `list_folders` (`left_out`, `kind`) say how many
   messages are listed there without being indexed. A copy of the message

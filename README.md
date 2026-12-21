@@ -709,9 +709,9 @@ the mail file. Three things follow:
   the file is indexed, as before: thousands of headers of junk and deleted
   mail would crowd every search, and Thunderbird's own global search leaves
   those folders out too. A folder counts as one by the Trash or Junk flag
-  Thunderbird keeps in its summary, whatever it is called; only a summary
-  without flags falls back to the usual names (Trash, Deleted Items, Junk,
-  Spam and the like). `tbmail folders` says how many messages such a folder
+  Thunderbird keeps in its summary, or in `folderCache.json` for a summary
+  that keeps none, whatever it is called; only without either do the usual
+  names stand in (Trash, Deleted Items, Junk, Spam and the like). `tbmail folders` says how many messages such a folder
   lists without indexing them, and `list_folders` gives them as `left_out`
   with `kind`. Entries an earlier build made there are removed.
 
