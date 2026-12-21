@@ -43,9 +43,10 @@ INTERRUPTED_BUDGET_SHARE = 0.9
 # A search-time refresh starts a full mbox parse only if it can finish within
 # the budget at this deliberately low rate; larger folders wait for a full refresh.
 SEARCH_PARSE_BYTES_PER_SECOND = 2 * 1024 * 1024
-# Likewise for reading a folder's summary, which takes a few seconds for one of
-# 50,000 messages: a larger one than fits the budget waits for a full refresh.
-SEARCH_SUMMARY_BYTES_PER_SECOND = 4 * 1024 * 1024
+# Likewise for reading a folder's summary and comparing the folder with it,
+# measured at 15 MB of summary a second (some 500 bytes per message): a
+# summary larger than fits the budget waits for a full refresh.
+SEARCH_SUMMARY_BYTES_PER_SECOND = 8 * 1024 * 1024
 # ``body_truncated`` of an entry that has no body at all: Thunderbird lists the
 # message but has not downloaded it, and its headers come from the folder's
 # summary. Not a column of its own, so that code which does not know such

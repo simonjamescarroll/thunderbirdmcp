@@ -373,10 +373,11 @@ def _read(data: bytes) -> tuple[Listed, ...]:
     return tuple(messages)
 
 
-# The last few listings read, by summary path: a refresh and the report after
-# it ask for the same one. Shared by the HTTP server's threads; kept small,
+# The last listings read, by summary path, each for the size and time its file
+# had: a refresh that ran out of time, or found the mail file changing, asks
+# for the same one again. Shared by the HTTP server's threads; kept small,
 # since a listing of 50,000 messages takes some 30 MB.
-_CACHED = 4
+_CACHED = 2
 _cache: dict[str, tuple[tuple[int, int], Listing | None]] = {}
 _cache_lock = threading.Lock()
 

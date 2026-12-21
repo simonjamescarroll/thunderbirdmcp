@@ -6,6 +6,7 @@ here, a mail file the way Thunderbird stores one and a summary to go with it.
 """
 
 import calendar
+import json
 import os
 import re
 import sqlite3
@@ -690,7 +691,7 @@ class ReportTests(ListingFixture):
         # Thunderbird's own counts, which is all there is to go by for the folder without a usable list.
         cache = {str(self.profile / "ImapMail/imap.example.test-1" / name) + ".msf": {"totalMsgs": count}
                  for name, count in (("Listed", 43), ("INBOX", 3))}
-        (self.profile / "folderCache.json").write_text(__import__("json").dumps(cache), encoding="utf-8")
+        (self.profile / "folderCache.json").write_text(json.dumps(cache), encoding="utf-8")
         os.utime(self.profile / "folderCache.json", (time.time() + 3600,) * 2)
 
     def summary(self, deleted=None):
