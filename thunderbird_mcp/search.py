@@ -243,12 +243,19 @@ def embed_missing(progress=print, table: str | None = None, *, db_path: Path | N
         _embedding_schema(conn, table)
         have = {r[0]: (r[1], r[2]) for r in conn.execute(f"SELECT key,doc_hash,model FROM {table}")}
         todo: dict[str, tuple[str, str]] = {}
+        # Entries made of headers alone wait: a copy with its body says more of the message.
+        whole, entries = set(), {}
         for r in conn.execute("SELECT * FROM emails"):
             k = _messages.key_for_row(r)
             doc = _doc(r["subject"], r["sender"], r["body"], r["attachment_text"], r["attachment_names"])
             digest = hashlib.sha256(doc.encode()).hexdigest()
+            if _index.headers_only(r):
+                entries.setdefault(k, (doc, digest))
+                continue
+            whole.add(k)
             if have.get(k) != (digest, MODEL) and k not in todo:
                 todo[k] = (doc, digest)
+        todo.update((k, entry) for k, entry in entries.items() if k not in whole and have.get(k) != (entry[1], MODEL))
         if not todo:
             return 0
         keys = list(todo)
@@ -411,7 +418,8 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
     """The WHERE clause for read/starred filters, and what it has to leave out.
 
     State is trusted only in folders the indexer marked as keeping it in their
-    files, and there only for messages whose status header it could read.
+    files, and in IMAP folders for which it could use Thunderbird's own list
+    of their messages; there only for messages whose state either one gave.
     ``filt`` is the folder and account part of the search alone: the counts
     are of all messages in the searched folders, which the index on (folder,
     unread, starred) gives without reading a row.
@@ -420,33 +428,45 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
         return " AND 0", {"unavailable": True, "note": (
             "This index was built before read/starred state was recorded; run reindex once to add it.")}
     info = {"searched_messages": 0, "unknown_messages": 0, "excluded_messages": 0}
-    stores = set()
-    unvisited = unlisted = 0
+    # Folders whose state comes from Thunderbird's listing; none in an index from before there were any.
+    listed = ("SELECT folder FROM folder_listing WHERE listed IS NOT NULL" if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='folder_listing'").fetchone() else "SELECT NULL WHERE 0")
+    excluded, searched = {}, set()
+    unvisited = unlisted = unsettled = 0
     for row in conn.execute(
-            "SELECT g.folder, s.keeps_state AS kept, s.folder IS NULL AS unlisted, g.messages, g.unknown FROM "
+            "SELECT g.folder, s.keeps_state AS kept, s.folder IS NULL AS unlisted, g.messages, g.unknown, "
+            f"g.folder IN ({listed}) AS listed FROM "
             "(SELECT e.folder AS folder, COUNT(*) AS messages, SUM(e.unread IS NULL OR e.starred IS NULL) AS unknown "
             f"FROM emails e WHERE 1=1{filt} GROUP BY e.folder) g LEFT JOIN folders s ON s.folder=g.folder", params):
-        if row["kept"] == 0:
+        store = row["folder"].split("/", 1)[0]
+        if row["kept"] == 0 and not row["listed"]:
             info["excluded_messages"] += row["messages"]
-            stores.add(row["folder"].split("/", 1)[0])
+            excluded[store] = excluded.get(store, 0) + 1
         else:
             # A folder not yet marked either way is unknown until a refresh visits it.
-            unknown_here = row["unknown"] if row["kept"] else row["messages"]
+            unknown_here = row["unknown"] if row["kept"] or row["listed"] else row["messages"]
             info["unknown_messages"] += unknown_here
             info["searched_messages"] += row["messages"] - unknown_here
-            if row["unlisted"]:
+            searched.add(store)
+            if row["listed"]:
+                unsettled += unknown_here
+            elif row["unlisted"]:
                 unlisted += unknown_here
             elif row["kept"] is None:
                 unvisited += unknown_here
-    if stores:
-        info["excluded_accounts"] = sorted(_account_for(store) for store in stores)
+    if excluded:
+        accounts = {store: _account_for(store) for store in excluded}
+        info["excluded_accounts"] = sorted(accounts.values())
+        # An account some of whose folders were searched is not "not searched".
+        named = sorted(accounts[store] if store not in searched else f"{count} folder(s) of {accounts[store]}"
+                       for store, count in excluded.items())
         # Short: the server repeats it as the response's top-level notice.
         flags = " ".join("--" + (name if value else {"unread": "read", "starred": "unstarred"}[name])
                          for name, value in state.items())
         info["notice"] = (
-            f"Not searched: {', '.join(info['excluded_accounts'])}. Thunderbird keeps the read/starred state of "
-            "IMAP accounts on the server, not in local mail files; use "
-            f"search_live_email({', '.join(f'{name}={value}' for name, value in state.items())}), "
+            f"Not searched: {', '.join(named)}. Thunderbird keeps the read/starred state of "
+            "IMAP accounts on the server, not in local mail files, and its own list of these folders could not be "
+            f"used; use search_live_email({', '.join(f'{name}={value}' for name, value in state.items())}), "
             f"`tbmail search --live {flags}`, for them.")
     if info["unknown_messages"]:
         # Only some of these can get their state: say which, not "reindex fixes it".
@@ -454,14 +474,16 @@ def _state_scope(conn, state: dict[str, bool], filt: str, params: list) -> tuple
             f"{info['unknown_messages']} message(s) whose state could not be read from the mail files were left out.",
             *([f"Reindex reads it for {unvisited} in folders it has not visited yet."] if unvisited else []),
             *([f"{unlisted} are in folders the index has no record of, removed from disk or not refreshed "
-               "since an upgrade; a reindex without a folder removes or reads them."] if unlisted else [])])
-    if (stores or info["unknown_messages"]) and not info["searched_messages"]:
+               "since an upgrade; a reindex without a folder removes or reads them."] if unlisted else []),
+            *([f"{unsettled} are in IMAP folders and not in Thunderbird's own list of them, which it writes some "
+               "time after the mail."] if unsettled else [])])
+    if (excluded or info["unknown_messages"]) and not info["searched_messages"]:
         info["unavailable"] = True
-    # Both columns come from one header, so known state means both are set:
+    # Both columns come from one source, so known state means both are set:
     # naming both lets the index above lead straight to the matches.
     clause = "".join(f" AND e.{name} {'= %d' % state[name] if name in state else 'IN (0,1)'}"
                      for name in ("unread", "starred"))
-    return clause + " AND e.folder IN (SELECT folder FROM folders WHERE keeps_state=1)", info
+    return clause + f" AND e.folder IN (SELECT folder FROM folders WHERE keeps_state=1 UNION {listed})", info
 
 
 def _epoch(value: str) -> int:
@@ -708,18 +730,27 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
         def stale_copy(row) -> bool:
             return bool(re.search(r"-\d+$", row["folder"]))
 
+        def fuller(row, than) -> bool:
+            """Whether ``row`` has the body of a message that ``than`` is only the headers of."""
+            return _index.headers_only(than) and not _index.headers_only(row)
+
         def add(ranked_rows, *, described=True) -> int:
             seen_in_list = set()
             for rank, r in enumerate(ranked_rows):
                 k = _messages.key_for_row(r)
                 if k in seen_in_list:
+                    # A further copy counts once, but stands for the message if
+                    # the one listed is an entry made of its headers alone.
+                    if fuller(r, rows[k]):
+                        rows[k] = r
                     continue
                 seen_in_list.add(k)
                 ranks[k] = ranks.get(k, 0.0) + 1.0 / (RRF_K + rank)
                 # Prefer the copy in a real folder over Thunderbird's stale '-1'
                 # dirs. Rows that are not ``described`` (no snippet, no hit
-                # columns) never replace one already listed.
-                if k not in rows or described and stale_copy(rows[k]) and not stale_copy(r):
+                # columns) never replace one already listed, unless that one
+                # has no body.
+                if k not in rows or fuller(r, rows[k]) or described and stale_copy(rows[k]) and not stale_copy(r):
                     rows[k] = r
             return len(seen_in_list)
 
@@ -855,8 +886,9 @@ def search(raw: str, limit: int = 40, use: tuple = ("fts", "vec", "rerank"), *,
                         chosen = (f"e.stable_key IN ({ph}) OR e.message_id IN ({ph})", [*top, *top]) if eligible is None \
                             else (f"e.id IN ({ph})", [eligible[key] for key in top])
                         for r in conn.execute(f"SELECT {cols},NULL AS snip FROM emails e WHERE {chosen[0]}", chosen[1]):
-                            by_key.setdefault(_messages.key_for_row(r), r)
-                            by_key.setdefault(r["message_id"], r)
+                            for key in (_messages.key_for_row(r), r["message_id"]):
+                                if key not in by_key or fuller(r, by_key[key]):
+                                    by_key[key] = r
                         add([by_key[k] for k in top if k in by_key], described=False)
                     diagnostics["semantic"] = "used"
             except Exception:
@@ -1129,6 +1161,8 @@ def _result(r) -> dict:
         "message_id": r["message_id"],
         "reference": _messages.reference_for(_messages.key_for_row(r)),
         "uri": _messages.reference_for(_messages.key_for_row(r)),
+        # Only on an entry Thunderbird has no body for: it was found by its headers, which are all there is.
+        **({"body_downloaded": False} if _index.headers_only(r) else {}),
     }
 
 

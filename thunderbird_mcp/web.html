@@ -110,6 +110,7 @@ function render() {
         <span class="tag">${esc(r.folder)}</span><span>${esc(r.date)}</span></div>
       <div class="subj">${esc(r.subject)}</div>
       ${r.snippet ? `<div class="snip">${snippet(r.snippet)}</div>` : ""}
+      ${r.body_downloaded === false ? `<div class="snip">Headers only: Thunderbird has not downloaded this message's body</div>` : ""}
     </div>`).join("");
 }
 
@@ -129,7 +130,7 @@ async function show(i) {
     <button id="copy-reference">Copy mail reference</button>
     <input id="mail-reference" aria-label="Mail reference for terminal sessions" readonly
            style="display:none;width:100%;margin:8px 0" value="${esc(m.reference || '')}">
-    <div class="body">${esc(m.body)}</div>`;
+    <div class="body">${esc(m.body_downloaded === false ? m.notice : m.body)}</div>`;
   $("#view").scrollTop = 0;
   $("#open").onclick = openTb;
   $("#copy-reference").onclick = async () => {

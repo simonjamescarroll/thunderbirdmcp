@@ -102,7 +102,8 @@ def parser() -> argparse.ArgumentParser:
     search.add_argument("--live-inbox", action="store_true",
                         help="Also list matching INBOX mail on the server that is newer than the local index")
     search.add_argument("--subject", help="Subject filter (live search only)")
-    # Locally these cover Local Folders and POP3 mail; IMAP state needs --live.
+    # Locally these cover Local Folders, POP3 and IMAP folders whose Thunderbird summary
+    # could be read; the search names what it left out, and --live covers that.
     flags = search.add_mutually_exclusive_group()
     flags.add_argument("--unread", action="store_true", default=None, help="Find unread messages")
     flags.add_argument("--read", action="store_false", dest="unread", help="Find read messages")
@@ -483,11 +484,26 @@ _COUNT_CAUSES = {
                        "Mail that Thunderbird has not downloaded for offline use is not in the folder's file: "
                        "search it with --live."),
 }
+# What the numbers from Thunderbird's own list of a folder mean, and what to do: likewise said once.
+_LISTING_ADVICE = {
+    "header_only": "Mail listed by headers only is on the server: Thunderbird has not downloaded it. It is found by "
+                   "sender, recipients, subject and date, not by its text. Search its text with --live, or let "
+                   "Thunderbird download the folder for offline use and run tbmail reindex.",
+    "left_out": "Mail in a trash or junk folder is indexed only if its body is in the folder's file: Thunderbird's "
+                "own search leaves those folders out, and thousands of headers of junk and deleted mail would "
+                "crowd every search. Search them with --live.",
+    "unsettled": "Mail that Thunderbird's list does not account for is deleted there without the list proving it, "
+                 "or arrived after the list was written, which Thunderbird does some time after the mail. It stays "
+                 "indexed until the list settles it; compacting the folder in Thunderbird (right-click > Compact) "
+                 "removes deleted mail from the file for good.",
+}
 
 
 def _count_advice(folders: list[dict]) -> list[str]:
     causes = {folder.get("cause") for folder in folders}
-    return [advice for cause, (_, advice) in _COUNT_CAUSES.items() if cause in causes]
+    return ([advice for cause, (_, advice) in _COUNT_CAUSES.items() if cause in causes]
+            + [advice for key, advice in _LISTING_ADVICE.items()
+               if any(folder.get("listing", {}).get(key) for folder in folders)])
 
 
 def _folder_line(folder: dict, indexed: int) -> list[str]:
@@ -495,7 +511,13 @@ def _folder_line(folder: dict, indexed: int) -> list[str]:
     line = f"{_safe(folder['folder'])}: {indexed} indexed"
     if "in_file" in folder:
         line += f" of {folder['in_file']} in the file"
-    if "thunderbird" in folder:
+    listing = folder.get("listing")
+    if listing:
+        # Message by message, from Thunderbird's own list: no net difference to explain.
+        if listing["header_only"]:
+            line += f" · {listing['header_only']} more listed by headers only (body not downloaded)"
+        line += f" · Thunderbird lists {listing['listed']}"
+    elif "thunderbird" in folder:
         listed = folder["thunderbird"]["messages"]
         line += f" · Thunderbird lists {listed}"
         if folder.get("cause") in _COUNT_CAUSES:
@@ -504,6 +526,13 @@ def _folder_line(folder: dict, indexed: int) -> list[str]:
     lines = [line]
     for reason, count in folder.get("skipped", {}).items():
         lines.append(f"  {count} not indexed: {_SKIP_REASONS.get(reason, _safe(reason))}")
+        if reason == "deleted" and folder.get("removed"):
+            lines[-1] += f" ({folder['removed']} of them left the index now)"
+    if listing and listing.get("left_out"):
+        lines.append(f"  {listing['left_out']} listed and not indexed: a {listing['kind']} folder is not indexed"
+                     " by headers")
+    if listing and listing["unsettled"]:
+        lines.append(f"  {listing['unsettled']} indexed that Thunderbird's list does not account for")
     for item in folder.get("skipped_at", []):
         where = f"byte {item['offset']}" if item.get("offset") is not None else _safe(item.get("file", "?"))
         lines.append(f"    {_safe(item['reason'])} at {where} ({item.get('bytes', '?')} bytes"
@@ -516,7 +545,9 @@ def _message(message: dict) -> str:
     for key, title in (("subject", "Subject"), ("date", "Date"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("account_id", "Account"), ("folder", "Folder"), ("reference", "Reference"), ("id", "ID")):
         if message.get(key) not in (None, "", []):
             lines.append(f"{title}: {_safe(message[key])}")
-    if "body" in message:
+    if message.get("body_downloaded") is False:
+        lines.extend(("", "[" + _safe(message.get("notice") or "Body not downloaded by Thunderbird.") + "]"))
+    elif "body" in message:
         lines.extend(("", _safe(message["body"])))
     if message.get("body_truncated"):
         lines.append("\n[Body truncated; use tbmail export for the original.]")
@@ -551,6 +582,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
         for row in result.get("results", []):
             lines.append(f"\n{_safe(row.get('id') or '')}  {_safe(row.get('date', ''))}  {_safe(row.get('subject', ''))}")
             lines.append(f"  From: {_safe(row.get('from', row.get('sender', '')))} · {_safe(row.get('folder', ''))}")
+            if row.get("body_downloaded") is False:
+                lines.append("  Headers only: Thunderbird has not downloaded this message's body")
             if row.get("snippet"):
                 lines.append("  " + _safe(row["snippet"]).replace("\n", " "))
             if row.get("reference"):
@@ -596,6 +629,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
                  f"{result['seconds']}s; {result['folders_unchanged']} unchanged"]
         if result.get("folders_state_refreshed"):
             lines[0] += f"; read/starred state re-read in {result['folders_state_refreshed']}"
+        if result.get("folders_listing_applied"):
+            lines[0] += f"; Thunderbird's list of messages applied without a parse in {result['folders_listing_applied']}"
         if result.get("folders_removed"):
             lines.append(f"Removed {result['folders_removed']} folder(s) no longer on disk "
                          f"({result['messages_removed']} messages)")
@@ -620,9 +655,11 @@ def render(result: dict, args: argparse.Namespace) -> str:
                 lines.append(_safe(last["notice"]))
         return "\n".join(lines)
     if args.command == "folders" and "total_messages" in result:
-        lines = [f"{result['folder_count']} folders, {result['total_messages']} messages indexed"]
+        entries = sum(folder.get("listing", {}).get("header_only", 0) for folder in result["folders"])
+        lines = [f"{result['folder_count']} folders, {result['total_messages']} messages indexed"
+                 + (f" ({entries} of them by headers only)" if entries else "")]
         for folder in result["folders"]:
-            lines.extend(_folder_line(folder, folder["messages"]))
+            lines.extend(_folder_line(folder, folder["messages"] - folder.get("listing", {}).get("header_only", 0)))
         return "\n".join(lines + _count_advice(result["folders"]))
     if args.command == "password-import":
         lines = []

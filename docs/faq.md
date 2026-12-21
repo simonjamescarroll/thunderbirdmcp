@@ -71,15 +71,18 @@ tools. Preview a change before applying it.
 
 ## Can it find unread or starred mail?
 
-Yes, with one limit. `search_live_email(unread=true)` or `(starred=true)` asks
-the IMAP server, so it is right for IMAP accounts. `search_email` takes the same
-parameters and `is:unread`, `is:read`, `is:starred`, `is:unstarred`, but only
-for Local Folders and POP3 accounts: Thunderbird writes that state into the
-mail file for those, while for IMAP it stays on the server and in Thunderbird's
-own database. A local state search leaves IMAP accounts out, names them in its
-diagnostics, and returns an error rather than an empty list when nothing it
-searched keeps the state. `search_email(account=...)` accepts a Local Folders or
-POP3 account id to search only that account. With the optional add-on,
+Yes. `search_email` takes `unread` and `starred` and the operators `is:unread`,
+`is:read`, `is:starred`, `is:unstarred`. For Local Folders and POP3 accounts
+Thunderbird writes that state into the mail file. For IMAP it stays on the
+server and in Thunderbird's own summary of each folder, which the index reads
+for IMAP folders kept as mbox: the answer is then the state Thunderbird last
+saved, which with Thunderbird running can be a minute or more behind.
+`search_live_email(unread=true)` or `(starred=true)` asks the IMAP server and
+is always current. A local state search leaves out the folders it has no state
+for (an IMAP folder whose summary could not be used, IMAP Maildir stores,
+Exchange), names them in its notice and diagnostics, and returns an error
+rather than an empty list when nothing it searched has the state. With the
+optional add-on,
 `bridge_search` filters on Thunderbird's own state for every account.
 
 ## Can it send replies, forwards and scheduled email?
@@ -121,17 +124,30 @@ References are identifiers, not public links or permission to access mail.
 ## Why does a folder list more or fewer messages than Thunderbird shows?
 
 Run `tbmail folders`: for each folder it prints what was indexed, what the
-folder's file holds, and Thunderbird's own count, and explains a difference.
+folder's file holds and what Thunderbird lists.
 
-- **More messages**, on an IMAP account: mail you deleted or moved
-  in Thunderbird stays in the folder's local file until the folder is
-  compacted, and the index reads that file. Compact the folder in Thunderbird
-  (right-click > Compact), then run `tbmail reindex`. A search also says when
-  its results come from such a folder. The index cannot tell which messages
-  are the deleted ones; the optional add-on's `bridge_search` asks Thunderbird
-  itself and returns only what the folder shows.
-- **Fewer messages**: Thunderbird has not downloaded them for offline use, so
-  they are not in the file. Use `tbmail search --live`.
+- **Mail you deleted or moved in Thunderbird**, on an IMAP account, stays in
+  the folder's local file until the folder is compacted. For IMAP folders kept
+  as mbox the index reads Thunderbird's own list of the folder (its summary
+  file) and leaves such mail out; `tbmail folders` counts it as "not indexed:
+  deleted in Thunderbird". Two cases remain. Mail the list does not prove
+  deleted stays indexed and is counted as not accounted for: typically the
+  newest messages of a folder, deleted before anything newer arrived, while
+  Thunderbird has not yet saved its list. And a folder whose summary cannot be
+  used is indexed with everything its file holds: compact it in Thunderbird
+  (right-click > Compact), then run `tbmail reindex`; a search says when its
+  results come from such a folder.
+- **Mail Thunderbird has not downloaded** for offline use is not in the file.
+  In those IMAP folders it is listed by its headers: you find it by sender,
+  recipients, subject and date, the result is marked "Headers only", and its
+  text is not searchable until Thunderbird downloads it. `tbmail search --live`
+  searches the server.
+- **A deletion made a moment ago** may still show: Thunderbird saves its list
+  some time after a change, and immediately when it exits.
+
+The [README](../README.md#when-a-folders-count-does-not-match-thunderbird)
+has the rules and the limits. Other reasons for a different count:
+
 - **Fewer rows than messages in a search**: a search with words returns one
   result per conversation and says how many messages that folds; add
   `--all-messages` (`deduplicate_threads=false`). A listing without search

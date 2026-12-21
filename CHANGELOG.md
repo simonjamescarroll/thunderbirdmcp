@@ -1,5 +1,104 @@
 # Changelog
 
+## Unreleased
+
+Mail deleted in Thunderbird leaves the search without compacting the folder,
+read and starred filters work for IMAP, and mail Thunderbird has not downloaded
+is found by its headers: for IMAP folders kept as mbox the index now reads
+Thunderbird's own list of each folder.
+
+### Added
+
+- **Thunderbird's folder summaries are read** (#12). An IMAP account's mail file
+  keeps mail deleted or moved in Thunderbird, unmarked, until the folder is
+  compacted, says "read" for every message, and holds nothing of mail that was
+  not downloaded. The summary beside it (`INBOX.msf`) lists what the folder
+  really shows. A new reader for that format (`summary.py`, behind one
+  `folder_listing()` call that a reader for Thunderbird's planned global
+  database can also answer) gives the index, per message, its flags, its
+  headers and its place in the mail file.
+- **Deleted and moved IMAP mail is no longer indexed.** A message the list
+  proves deleted is left out and counted as `deleted` in the folder's tally,
+  without compacting. It counts as deleted only if the summary reads to its end
+  and agrees with itself, the messages it lists as downloaded are found in the
+  mail file under their own Message-ID (fewer that are not count as listed
+  without a body; as many as the rest make the summary unusable), the
+  message lies before a listed one
+  or the summary is the newer file, ends with a finished transaction, has no
+  place that leads elsewhere and the mail file was last modified when its
+  last message was written, no listed message's place leads to it, it begins
+  with a "From " line as Thunderbird writes one, and Thunderbird does not
+  list that message without a body. Thunderbird writes
+  its summary well after the mail (we saw one list 3 messages while the file
+  held 30,000), so anything the list does not settle stays indexed and is
+  counted as `unsettled`; and if a later summary lists a message with its body
+  that an earlier one had left out, the folder is parsed again.
+- **Read and starred state for IMAP.** `unread`/`starred`, the `is:` operators
+  and `tbmail search --unread/--starred` now cover IMAP folders that have a
+  usable list, with the state Thunderbird last saved. The notice that points to
+  live search remains for folders without one and names them as part of an
+  account when the rest of it was searched.
+- **Mail that is listed but not downloaded is findable.** It gets an entry made
+  of the headers Thunderbird keeps (sender, recipients, subject with encoded
+  words read, date, references, state), found by those and marked
+  `body_downloaded: false` in `search_email`, `search_page`, `get_email`,
+  `get_thread` and the reference; `tbmail search` prints "Headers only" and the
+  web page says so. Its body and attachments are not searchable locally and
+  cannot be exported, and a reply to it is refused because the summary keeps no
+  Reply-To. When Thunderbird downloads the message the entry becomes the full
+  message and keeps its ID. Not in the trash and junk folders, known by the
+  Trash or Junk flag Thunderbird keeps in the summary or folderCache.json
+  (by the usual names only where neither has it): there only mail with its body in the file is
+  indexed, as Thunderbird's own global search leaves those folders out, and
+  `tbmail folders` and `list_folders` (`left_out`, `kind`) say how many
+  messages are listed there without being indexed. A copy of the message
+  that has its body, in any folder, stands for it in results, by reference, in a conversation and for its
+  embedding.
+- **A change to the summary alone is picked up** (a deletion, a flag, new mail
+  on the server) by full and search-time refreshes without parsing the mail
+  file again, the way read/starred state of local folders already is. A summary
+  too large for a search's budget waits for the next full refresh; new mail in
+  that folder is indexed at once all the same.
+
+### Changed
+
+- **Folder reports say what the list yields instead of a net difference.**
+  `tbmail folders`, `tbmail reindex` and `list_folders` show, for such a folder,
+  `34 indexed of 42 in the file · 9 more listed by headers only (body not
+  downloaded) · Thunderbird lists 43` with `8 not indexed: deleted in
+  Thunderbird` below, where 0.7.2 said "Thunderbird lists 43 (1 more: not
+  downloaded)". `list_folders` returns `listing` (`listed`, `header_only`,
+  `unsettled`, and `left_out` and `kind` for a trash or junk folder); `messages` includes the entries made of headers. `reindex`
+  also reports folders whose list alone changed (`folders_listing_applied`,
+  `removed`), and `tbmail status` has `index.thunderbird_listing`. Folders
+  without a usable list keep the comparison with Thunderbird's count
+  (`thunderbird`, `cause`) and `diagnostics.uncompacted`, unchanged.
+- The index gains a `folder_listing` table and an index over the message table,
+  both added in place by the first refresh; there is no schema migration and
+  message IDs and references are kept. An entry without a body is stored with
+  `body_truncated = 2`, so that a 0.7.2 process sharing the index reports its
+  body as incomplete rather than empty; a folder such a process parses again
+  gets its list applied again by the next refresh of this version.
+
+### Limits
+
+- Verified against a running Thunderbird 140.7.1 ESR on Linux with generated
+  mail, and read-only on one real mailbox of 29 IMAP folders (54,309
+  messages) with Thunderbird 140 running; Thunderbird 115 and 128 in source
+  only; no macOS or Windows yet.
+- A message Thunderbird 115 or older copied into a folder offline has no
+  "From " line. In the trash and junk folders it is not indexed, as before;
+  elsewhere it is indexed by its headers only and said to have no body
+  downloaded, though its body is in the file.
+- IMAP accounts kept as mbox only. Maildir stores, Exchange and news are
+  indexed as before, and so is any folder whose summary cannot be used.
+- The list is as current as Thunderbird's last save of it: with Thunderbird
+  running, new mail has unknown state and a deletion is not seen until it
+  writes the summary, which took 55 seconds in one case and more than two
+  minutes in another. With Thunderbird closed it is complete.
+- A folder none of whose mail is downloaded has no mail file and is not
+  indexed, also not by headers.
+
 ## 0.7.2 — 2026-12-18
 
 Thunderbird profiles are found wherever a Snap, Flatpak or classic install keeps them;

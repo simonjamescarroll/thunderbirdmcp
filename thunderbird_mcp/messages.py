@@ -53,9 +53,11 @@ def _resolve(conn, value: int | str):
         row = conn.execute("SELECT * FROM emails WHERE id=?", (int(value),)).fetchone()
     elif isinstance(value, str):
         key = _key(value)
+        # A copy with its body before an entry made of headers alone.
         row = conn.execute(
-            "SELECT * FROM emails WHERE stable_key=? ORDER BY "
-            "CASE WHEN folder GLOB '*-[0-9]*/*' THEN 1 ELSE 0 END,id LIMIT 1", (key,)).fetchone()
+            "SELECT * FROM emails WHERE stable_key=? ORDER BY body_truncated=?,"
+            "CASE WHEN folder GLOB '*-[0-9]*/*' THEN 1 ELSE 0 END,id LIMIT 1",
+            (key, index.BODY_NOT_DOWNLOADED)).fetchone()
     else:
         raise ValueError("Supply a message ID or reference")
     if row is None:
@@ -85,6 +87,8 @@ def _summary(row) -> dict:
         "date": dt.datetime.fromtimestamp(row["date_ts"], dt.timezone.utc).isoformat() if row["date_ts"] else "",
         "attachment_count": row["attachment_count"] or 0,
         "thunderbird_uri": "mid:" + quote(mid.strip("<>"), safe="@") if mid else None,
+        # Only on an entry Thunderbird has no body for: the headers are all there is.
+        **({"body_downloaded": False} if index.headers_only(row) else {}),
     }
 
 
@@ -112,10 +116,13 @@ def get_email(id: int | str | None = None, reference: str | None = None, *,
         result = _summary(row)
         body = row["body"] or ""
         result.update(body=body[:max_body_chars],
-                      body_truncated=bool(row["body_truncated"] or len(body) > max_body_chars))
+                      body_truncated=bool(row["body_truncated"] == 1 or len(body) > max_body_chars))
         result["copies"] = [r["folder"] for r in conn.execute(
             "SELECT DISTINCT folder FROM emails WHERE stable_key=? ORDER BY folder", (key_for_row(row),)) if _row_allowed(r)]
-        if row["to_header"] is None:
+        if index.headers_only(row):
+            # Thunderbird's summary keeps no Reply-To and no In-Reply-To: not enough to answer by.
+            result.update(headers_complete=False, notice=index.NOT_DOWNLOADED_NOTICE)
+        elif row["to_header"] is None:
             try:
                 raw = _source_bytes(conn, row)
             except (OSError, LookupError, ValueError):
@@ -190,7 +197,10 @@ def get_thread(reference: str | int, *, limit: int = 50, include_bodies: bool = 
                 f"OR e.id IN (SELECT email_id FROM message_links WHERE message_id IN ({marks}))", batch + batch):
                 if not _row_allowed(row):
                     continue
-                found.setdefault(key_for_row(row), row)
+                key = key_for_row(row)
+                # A copy with its body takes the place of an entry made of headers alone.
+                if key not in found or index.headers_only(found[key]) and not index.headers_only(row):
+                    found[key] = row
                 pending.update(index.message_ids(row["message_id"]) + index.message_ids(row["in_reply_to"]) +
                                json.loads(row["references_json"] or "[]"))
             pending.difference_update(visited)
@@ -201,7 +211,7 @@ def get_thread(reference: str | int, *, limit: int = 50, include_bodies: bool = 
         for row in ordered[:limit]:
             value = _summary(row)
             if include_bodies:
-                value.update(body=row["body"] or "", body_truncated=bool(row["body_truncated"]))
+                value.update(body=row["body"] or "", body_truncated=row["body_truncated"] == 1)
             messages.append(value)
         return {"reference": reference_for(key_for_row(first)), "count": len(messages),
                 "total": len(found), "truncated": capped or len(found) > limit,
@@ -227,7 +237,8 @@ def _source_bytes(conn, row) -> bytes:
         "FROM emails e JOIN folders f ON f.folder=e.folder WHERE e.stable_key=? "
         "ORDER BY CASE WHEN e.id=? THEN 0 ELSE 1 END", (key, row["id"])).fetchall()
     for copy in copies:
-        if not _row_allowed(copy):
+        # An entry made of headers alone has no source: Thunderbird did not download the message.
+        if not _row_allowed(copy) or index.headers_only(copy):
             continue
         path = Path(copy["path"])
         if path.is_dir():
@@ -263,6 +274,8 @@ def _source_bytes(conn, row) -> bytes:
                 box.close()
         except (OSError, KeyError):
             continue
+    if copies and all(index.headers_only(copy) for copy in copies):
+        raise LookupError(index.NOT_DOWNLOADED_NOTICE)
     raise LookupError("Original message is unavailable in local Thunderbird mail; synchronize Thunderbird and refresh the index")
 
 

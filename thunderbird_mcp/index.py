@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import calendar
 import email
 import email.parser
 import email.policy
+import functools
 import hashlib
 import json
 import mailbox
@@ -17,14 +19,15 @@ import time
 from dataclasses import dataclass, field
 from collections import defaultdict, deque
 from datetime import timezone
-from email.utils import parsedate_to_datetime
+from email.utils import parsedate, parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
-from .profile import (Folder, _folder_name, claimed_directories, discover_folders, find_profile, is_directory,
-                      locate_profile, mail_directories, mail_stores)
+from .profile import (Folder, _folder_name, claimed_directories, discover_folders, find_profile, folder_flags,
+                      is_directory, locate_profile, mail_directories, mail_stores)
+from .summary import Listed, decoded, folder_listing, subject as listed_subject
 
 # Cap stored body length so the index stays manageable on huge newsletters.
 MAX_BODY_CHARS = 50_000
@@ -41,6 +44,16 @@ INTERRUPTED_BUDGET_SHARE = 0.9
 # A search-time refresh starts a full mbox parse only if it can finish within
 # the budget at this deliberately low rate; larger folders wait for a full refresh.
 SEARCH_PARSE_BYTES_PER_SECOND = 2 * 1024 * 1024
+# Likewise for reading a folder's summary and comparing the folder with it,
+# measured at 15 MB of summary a second (some 500 bytes per message): a
+# summary larger than fits the budget waits for a full refresh.
+SEARCH_SUMMARY_BYTES_PER_SECOND = 8 * 1024 * 1024
+# ``body_truncated`` of an entry that has no body at all: Thunderbird lists the
+# message but has not downloaded it, and its headers come from the folder's
+# summary. Not a column of its own, so that code which does not know such
+# entries, an older version sharing the index included, still says of one that
+# its body is not all there.
+BODY_NOT_DOWNLOADED = 2
 # Headers Thunderbird patches in place (read/flag status and tags) without
 # moving any other byte; they must not invalidate the anchor.
 _MUTABLE_HEADERS = re.compile(rb"(?im)^X-Mozilla-(?:Status2?|Keys):[^\r\n]*")
@@ -61,11 +74,22 @@ _HEADERS_END = re.compile(rb"\n\r?\n")
 _HEADER_VALUE = re.compile(rb"(?:[^\r\n]*\r?\n[ \t])*[^\r\n]*")  # Folded lines included.
 # How many skipped messages a folder's record locates (all of them are counted).
 SKIP_EXAMPLES = 20
+# An mbox counts as last modified by the writing of its last message if its
+# modification time is at most this long after the time in that message's
+# "From " line, and the line is within this many bytes of the file's end.
+LAST_WRITE_SECONDS = 5
+_LAST_MESSAGE_BYTES = 1024 * 1024
+_FROM_LINE_MAX_BYTES = 1024
 SCHEMA_VERSION = 6
 # Lets a search by read/starred state count each folder's messages of unknown
 # state and find the few unread or starred ones without reading every row.
 # Building it reads the whole table, so a search-time refresh never does.
 _STATE_INDEX = "CREATE INDEX IF NOT EXISTS idx_emails_state ON emails(folder, unread, starred)"
+# Lets a folder's rows be compared with Thunderbird's listing, which a search
+# does whenever Thunderbird has written the folder's summary, without reading
+# the messages themselves. Built like the index above, and when it is.
+_LISTING_INDEX = ("CREATE INDEX IF NOT EXISTS idx_emails_listing"
+                  " ON emails(folder, source_offset, body_truncated, stable_key)")
 # Search needs this version's full-text schema; later versions only add or
 # change refresh state, which a search-time refresh migrates within its budget.
 SEARCHABLE_SCHEMA_VERSION = 3
@@ -93,7 +117,7 @@ CREATE TABLE IF NOT EXISTS emails (
     in_reply_to TEXT,
     references_json TEXT DEFAULT '[]',
     attachment_count INTEGER DEFAULT 0,
-    body_truncated INTEGER DEFAULT 0,
+    body_truncated INTEGER DEFAULT 0,   -- 1: cut at MAX_BODY_CHARS; 2: no body, see BODY_NOT_DOWNLOADED
     attachment_text TEXT DEFAULT '',
     attachment_names TEXT DEFAULT '',
     attachments_json TEXT DEFAULT '[]',
@@ -283,6 +307,7 @@ def _migrate(conn: sqlite3.Connection, deadline: float | None = None) -> None:
             conn.execute(f"ALTER TABLE emails ADD COLUMN {name} {definition}")
     if deadline is None:
         conn.execute(_STATE_INDEX)
+        conn.execute(_LISTING_INDEX)
     folder_columns = {r[1] for r in conn.execute("PRAGMA table_info(folders)")}
     for name, definition in {"schema_version": "INTEGER DEFAULT 0", "tail_size": "INTEGER",
                              "dir_mtime": "REAL", "anchor_id": "INTEGER", "anchor_offset": "INTEGER",
@@ -601,13 +626,350 @@ def _toc_from(file, start: int, first_key: int, deadline: float | None) -> dict:
     return {first_key + i: bounds for i, bounds in enumerate(zip(starts, stops))}
 
 
+# --- Thunderbird's own listing ------------------------------------------------
+
+
+def ensure_listing_schema(conn: sqlite3.Connection) -> None:
+    """Add the per-folder record of what was taken from Thunderbird's listing; no existing row changes.
+
+    ``summary_size`` and ``summary_mtime`` are those of the folder summary last
+    read for the folder. ``size`` and ``mtime`` are those of the mail file its
+    listing was applied to and ``indexed_at`` that of the folders row then: a
+    writer that does not know this table (an older version still running)
+    parses a folder again without updating it, and the listing is then applied
+    again. ``listed`` is the number of messages Thunderbird lists, NULL when
+    the summary could not be used: the folder is then indexed as if it had
+    none. ``header_only`` counts its entries that have no body and
+    ``unsettled`` the messages in its file that the listing does not account
+    for and that stay indexed. In a trash or junk folder, ``kind`` says which
+    and ``left_out`` counts the messages it lists that get no entry (see
+    _left_out); ``left_out`` is NULL in a record written before there was
+    such a rule, whose folder is then due again.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS folder_listing(folder TEXT PRIMARY KEY, summary_size INTEGER NOT NULL,"
+                 " summary_mtime REAL NOT NULL, size INTEGER, mtime REAL, indexed_at INTEGER, listed INTEGER,"
+                 " header_only INTEGER NOT NULL DEFAULT 0, unsettled INTEGER NOT NULL DEFAULT 0)")
+    if "left_out" not in {row[1] for row in conn.execute("PRAGMA table_info(folder_listing)")}:
+        conn.execute("ALTER TABLE folder_listing ADD COLUMN left_out INTEGER")
+        conn.execute("ALTER TABLE folder_listing ADD COLUMN kind TEXT")
+
+
+def listing_records(conn: sqlite3.Connection) -> dict:
+    """Each folder's record of the listing applied to it; none in an index from before there were any."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='folder_listing'").fetchone():
+        return {}
+    return {row["folder"]: row for row in conn.execute("SELECT * FROM folder_listing")}
+
+
+def _listing_due(record, prior, folder: Folder) -> bool:
+    """Whether an indexed folder's rows predate its summary, or were written by something else since.
+
+    Only an mbox of an IMAP account has a summary to go by (``folder.summary``).
+    """
+    if folder.summary is None or prior is None:
+        return False
+    return record is None or "left_out" not in record.keys() or record["left_out"] is None or (
+        (record["summary_size"], record["summary_mtime"], record["size"], record["mtime"], record["indexed_at"])
+        != (*folder.summary, folder.size, folder.mtime, prior["indexed_at"]))
+
+
+@dataclass
+class _Placement:
+    """Thunderbird's listing of a folder, with each downloaded message found in the folder's mbox.
+
+    ``at`` maps the offset at which a listed message's headers begin to that
+    message. A message in the file that is not among them was deleted or moved
+    in Thunderbird (an IMAP account's file keeps it, unmarked, until the
+    folder is compacted), or Thunderbird has not written it into the summary
+    yet: it does that well after the mail, in bulk downloads minutes after.
+    ``dead`` tells the two apart and calls a message deleted only where the
+    summary proves it.
+    """
+    at: dict[int, Listed]
+    # Listed without a body in the file.
+    headers: list[Listed]
+    listed: int
+    # The last listed message in the file, -1 without any.
+    top: int
+    # Whether the summary was written after the last message of the mail file.
+    settled: bool
+    # Size and modification time of the summary read.
+    summary: tuple[int, float]
+    # Stable keys of the messages listed without a body and nowhere with one,
+    # and of those listed with a body that is not where the summary says; ""
+    # for one without a Message-ID. A message in the file that has such a key
+    # is the body of a message Thunderbird lists, whatever its place says:
+    # Thunderbird has not noted the download yet, has made the summary anew
+    # and lost track of it, or kept a place the file no longer has.
+    awaited: set[str] = field(default_factory=set)
+    # Where the headers begin of messages that a listed message's place leads
+    # to, under another Message-ID than the listed one: Thunderbird may have
+    # read the id otherwise (from a second Message-ID header, say).
+    pointed: set[int] = field(default_factory=set)
+    # "trash" or "junk" for a folder whose messages without a body get no entry (see _left_out).
+    kind: str | None = None
+
+    def dead(self, offset: int | None) -> bool:
+        """Whether the message whose headers begin at ``offset`` lies where one Thunderbird no longer lists would.
+
+        Thunderbird appends to the file and writes every message it has
+        finished into the summary at once. So a message before a listed one
+        was in the file when the summary was written and was left out because
+        it had been removed. One after the last listed message is newer than
+        the summary unless the summary is known to be the newer of the two.
+        A message in such a place is deleted unless a listed message's place
+        leads to it (``pointed``) or ``awaits`` its key.
+        """
+        return (offset is not None and offset not in self.at and offset not in self.pointed
+                and (offset < self.top or self.settled))
+
+    def awaits(self, key: str) -> bool:
+        """Whether a message of the file whose stable key is ``key`` may be one Thunderbird lists elsewhere.
+
+        Without a Message-ID the file's copy cannot be told from the one
+        awaited, nor can one whose header Thunderbird reads otherwise (an id
+        without angle brackets): such a message is kept while any is awaited.
+        """
+        return bool(self.awaited) and (key in self.awaited or not key.startswith("mid:"))
+
+    def state(self, offset: int | None) -> dict:
+        """Read/starred state of the message at ``offset``: Thunderbird's, or unknown if it lists none there."""
+        message = self.at.get(offset)
+        return dict.fromkeys(_STATE_FIELDS) if message is None else {"unread": message.unread,
+                                                                    "starred": message.starred}
+
+
+def _is_listed(headers: bytes, listed_id: str) -> bool:
+    """Whether a header block, from the line break before it, is that of the message listed as ``listed_id``."""
+    expected = normalize_message_id(f"<{listed_id}>")
+    if expected and _has_message_id(headers, expected):
+        return True
+    # Not at a glance. Thunderbird keeps the header's value without one "<" and
+    # ">" around it, whatever it holds (nsParseMailMessageState::FinalizeHeaders).
+    value = _header(email.message_from_bytes(headers[1:], policy=_POLICY), "message-id")
+    if not value:
+        # For a message without the header Thunderbird makes an id up.
+        return listed_id.startswith("md5:")
+    return value.removeprefix("<").removesuffix(">") == listed_id
+
+
+def _message_at(source, message: Listed) -> tuple[int, bool] | None:
+    """Where the headers of the message at a listed message's place begin in the open mbox ``source``,
+    and whether they are those of the listed message; None if no message begins there.
+
+    The summary gives the offset of the message's "From " line. A summary that
+    belongs to another state of the file (written before a compaction, or
+    restored from a backup) gives offsets that lead elsewhere, so the headers
+    there must name the listed Message-ID; headers that run past
+    _IDENTITY_MAX_BYTES unchecked do not show it. A message that Thunderbird
+    before 128 copied into the folder offline (moved to the Trash or marked
+    as junk) was written without a "From " line (CopyStoreMessage): its
+    headers begin at the offset itself, and only its Message-ID says so.
+    """
+    source.seek(max(message.token - 1, 0))
+    # From the line break before the message, made up at the file's start.
+    data = (b"" if message.token else b"\n") + source.read(1 + _IDENTITY_CHUNK)
+    if data[:1] != b"\n":
+        return None
+    if data.startswith(b"From ", 1):
+        line = data.find(b"\n", 1)
+    else:
+        # Without a "From " line only the Message-ID itself, not a made-up one, says a message begins here.
+        line = -1 if message.message_id.startswith("md5:") else 0
+    if line < 0:
+        return None
+    # From the line break that ends the "From " line: a message without
+    # headers has its blank line right there.
+    while not (end := _HEADERS_END.search(data, line)) and len(data) < _IDENTITY_MAX_BYTES:
+        more = source.read(_IDENTITY_CHUNK)
+        if not more:
+            break  # The file ends inside the headers: they are all there is.
+        data += more
+    listed = not (end is None and len(data) >= _IDENTITY_MAX_BYTES) and _is_listed(
+        data[line:end.end() if end else len(data)], message.message_id)
+    return (message.token + line, listed) if listed or line else None
+
+
+def _from_time(line: bytes) -> tuple | None:
+    """The time in a "From " line as Thunderbird writes one, "From - Mon Dec 21 08:31:33 2026"; None without one."""
+    return parsedate(b" ".join(line.split()[2:]).decode("ascii", "replace"))
+
+
+def _written_by_thunderbird(source, offset: int | None) -> bool:
+    """Whether the "From " line before the headers at ``offset`` of the open mbox ``source`` is one Thunderbird wrote.
+
+    Before 128 Thunderbird did not escape a line of a message's text that
+    begins with "From " (one real mailbox held 43 such lines). The mbox parser
+    takes one for the start of a message, and what follows it for a message
+    Thunderbird does not list: it is the rest of a listed one.
+    """
+    if source is None or not offset:
+        return False
+    begin = max(0, offset - _FROM_LINE_MAX_BYTES)
+    source.seek(begin)
+    data = source.read(offset - begin)
+    start = data.rfind(b"\n", 0, len(data) - 1) + 1
+    return (start > 0 or not begin) and data.startswith(b"From ", start) and _from_time(data[start:]) is not None
+
+
+def _written_last(path: Path, mtime: float) -> bool:
+    """Whether an mbox modified at ``mtime`` was last modified by the writing of its last message.
+
+    A profile copied without its file times has every file modified when it
+    was copied, in no order: a summary can then look newer than a mail file
+    it is far behind. Thunderbird begins each message with a "From " line
+    that carries the time of writing (UTC since Thunderbird 128, local time
+    before: nsMsgDBFolder::StartNewOfflineMessage, MboxMsgOutputStream), and
+    in an IMAP account writes nothing else into the file, so there the file's
+    own time is that of its last message unless something else set it. One
+    that took longer than LAST_WRITE_SECONDS to arrive does not pass either.
+    """
+    try:
+        with open(path, "rb") as source:
+            begin = max(0, source.seek(0, os.SEEK_END) - _LAST_MESSAGE_BYTES)
+            source.seek(begin)
+            tail = source.read()
+    except OSError:
+        return False
+    at = tail.rfind(b"\nFrom ") + 1
+    if not at and (begin or not tail.startswith(b"From ")):
+        return False
+    written = _from_time(tail[at:tail.find(b"\n", at)])
+    try:
+        return written is not None and any(
+            -1 <= mtime - moment <= LAST_WRITE_SECONDS for moment in (calendar.timegm(written), time.mktime(written)))
+    except (OverflowError, ValueError):
+        return False
+
+
+def _placement(folder: Folder, deadline: float | None, cached_flags=dict) -> _Placement | None:
+    """Thunderbird's listing of an mbox folder, checked against the mail file; None if there is none to go by.
+
+    That is the case without a usable summary (see ``folder_listing``) and
+    when as many listed messages are not where the summary says as are: the
+    summary is then of another state of the file, and none of it is trusted.
+    Fewer such places are those of bodies Thunderbird no longer has, with the
+    flag that says it has them left behind: those messages are taken as
+    listed without a body, so that any copy of them in the file stays.
+    """
+    listing = folder_listing(folder.path)
+    if listing is None:
+        return None
+    at, headers, stale, pointed = {}, [], [], set()
+    try:
+        with open(folder.path, "rb") as source:
+            for message in listing.messages:
+                _in_time(deadline)
+                if message.token is None:
+                    headers.append(message)
+                    continue
+                offset, listed = _message_at(source, message) or (None, False)
+                if not listed:
+                    stale.append(message)
+                    if offset is not None:
+                        pointed.add(offset)
+                elif offset == message.token:
+                    # No "From " line: the mbox parser takes it for part of the message before it.
+                    headers.append(message)
+                else:
+                    at[offset] = message
+    except (OSError, ValueError, OverflowError):
+        # Also a place no file can have: the summary is damaged, and is not used.
+        return None
+    if stale and len(stale) >= sum(message.token is not None for message in listing.messages) - len(stale):
+        return None
+    # Strictly later: two writes within one tick of the file system's clock say
+    # nothing. A summary that ends in an unfinished transaction has the time
+    # of that write, and lists what it listed before. One with a wrong place
+    # may be of another state of the file, restored from a backup say.
+    settled = (not stale and listing.complete and listing.mtime > folder.mtime
+               and _written_last(folder.path, folder.mtime))
+    def key(message: Listed) -> str:
+        return "mid:" + _listed_id(message) if _listed_id(message) else ""
+    # A body whose place is wrong is awaited even beside a copy in its place: which of them it is cannot be told.
+    awaited = ({key(message) for message in headers} - {key(message) for message in at.values() if key(message)}
+               | {key(message) for message in stale})
+    return _Placement(at, headers + stale, len(listing.messages), max(at, default=-1), settled,
+                      (listing.size, listing.mtime), awaited, pointed,
+                      _left_out(folder, listing.folder_flags if listing.folder_flags is not None
+                                else cached_flags().get(os.path.normcase(str(folder.path)))))
+
+
+# nsMsgFolderFlags::Trash and ::Junk.
+_TRASH, _JUNK = 0x100, 0x40000000
+# The names Thunderbird and the common servers give those folders.
+_TRASH_NAMES = {"trash", "deleted items", "deleted messages", "bin"}
+_JUNK_NAMES = {"junk", "spam", "junk e-mail", "junk email", "bulk mail"}
+
+
+def _left_out(folder: Folder, flags: int | None) -> str | None:
+    """"trash" or "junk" for a folder whose listed messages get no entry made of their headers; None for others.
+
+    Thousands of headers of junk and of deleted mail would crowd every search,
+    and Thunderbird's own global search leaves those folders out too. Mail
+    with its body in their file is indexed all the same. The folder's flags
+    are the ones Thunderbird set, whatever the folder is called: as its
+    summary keeps them or, where it keeps none (one real profile had five
+    such summaries), as folderCache.json does. Only without either do the
+    usual names stand in.
+    """
+    if flags is not None:
+        return "trash" if flags & _TRASH else "junk" if flags & _JUNK else None
+    name = folder.path.name.lower()
+    return "trash" if name in _TRASH_NAMES else "junk" if name in _JUNK_NAMES else None
+
+
+def headers_only(row) -> bool:
+    """Whether an indexed row is the entry of a message Thunderbird lists without a body."""
+    return row["body_truncated"] == BODY_NOT_DOWNLOADED
+
+
+NOT_DOWNLOADED_NOTICE = (
+    "Thunderbird lists this message but has not downloaded its body, so only its sender, recipients, subject and "
+    "date are in the local index. Open it in Thunderbird, or let Thunderbird download the folder for offline "
+    "use, and refresh; live search (search_live_email, `tbmail search --live`) reads it from the server.")
+
+
+def _listed_id(message: Listed) -> str:
+    """The Message-ID of a listed message as the index writes one; none for an id Thunderbird made up."""
+    return "" if message.message_id.startswith("md5:") else normalize_message_id(f"<{message.message_id}>")
+
+
+def _key_at(box: mailbox.mbox, key: int) -> str:
+    """The stable key of a message of an open mbox, from its headers alone; '' if they give no Message-ID."""
+    with box.get_file(key) as source:
+        head = source.read(_IDENTITY_MAX_BYTES)
+    end = _HEADERS_END.search(b"\n" + head)
+    try:
+        found = _header(email.message_from_bytes(head[:end.end() - 1] if end else head, policy=_POLICY), "message-id")
+    except PARSER_ERRORS:
+        return ""
+    return "mid:" + normalize_message_id(found) if normalize_message_id(found) else ""
+
+
+def _header_entry(message: Listed) -> ParsedMessage:
+    """What is indexed of a message Thunderbird lists without a body: the headers its summary keeps."""
+    sender, to, cc = decoded(message.sender), decoded(message.recipients), decoded(message.cc)
+    message_id = _listed_id(message)
+    item = ParsedMessage(
+        sender=sender, recipients=to + " " + cc, subject=listed_subject(message), date_ts=message.date_ts,
+        message_id=message_id, body="", to_header=to, cc=cc,
+        references_json=json.dumps(message_ids(message.references)), body_truncated=BODY_NOT_DOWNLOADED,
+        unread=message.unread, starred=message.starred)
+    item.stable_key = stable_key(item.message_id, item.sender, item.recipients, item.subject, item.date_ts, "")
+    return item
+
+
 def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0, *,
                    deadline: float | None = None, extract_attachments: bool = True,
-                   state: bool = False, audit: FolderAudit | None = None) -> Iterable[ParsedMessage]:
+                   state: bool = False, audit: FolderAudit | None = None,
+                   listing: _Placement | None = None) -> Iterable[ParsedMessage]:
     """Parse an mbox; ``state`` also reads read/starred state, for folders that keep it.
 
-    Every message of the file (from ``start``) is counted in ``audit``, and one
-    that is not yielded is recorded there with the reason.
+    With a ``listing``, a message it shows to be deleted is not parsed, and the
+    others take their state from it. Every message of the file (from
+    ``start``) is counted in ``audit``, and one that is not yielded is recorded
+    there with the reason.
     """
     audit = FolderAudit() if audit is None else audit
     box = mailbox.mbox(
@@ -615,10 +977,12 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
         factory=lambda f: email.message_from_binary_file(f, policy=_POLICY),
         create=False,
     )
-    states = None
+    states = lines = None
     try:
         if state:
             states = open(mbox_path, "rb")
+        if listing is not None:
+            lines = open(mbox_path, "rb")
         if start is not None:
             # Appended mail: index the tail without scanning the whole file.
             box._toc = _toc_from(box._file, start, first_key, deadline)
@@ -631,6 +995,11 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
                 offset = getattr(source, "_start", None)
                 stop = getattr(source, "_stop", None)
             length = stop - offset if offset is not None and stop is not None else None
+            if listing is not None and listing.dead(offset) and _written_by_thunderbird(lines, offset) and not (
+                    listing.awaited and listing.awaits(_key_at(box, key))):
+                audit.skip("deleted")
+                _in_time(deadline)
+                continue
             try:
                 msg = box[key]
                 try:
@@ -643,7 +1012,8 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
                     continue
                 parsed = parse_message(msg, extract_attachments=extract_attachments, source_key=key,
                                        source_offset=offset, source_length=length,
-                                       **(_state_at(states, offset) if states else {}))
+                                       **(listing.state(offset) if listing is not None
+                                          else _state_at(states, offset) if states else {}))
             except PARSER_ERRORS as error:
                 # The email parser raises on some malformed headers. One such
                 # message must not stop the folder and every folder after it.
@@ -654,8 +1024,9 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
             yield parsed
     finally:
         box.close()
-        if states:
-            states.close()
+        for handle in (states, lines):
+            if handle:
+                handle.close()
 
 
 # --- indexing ---------------------------------------------------------------
@@ -672,7 +1043,8 @@ class IndexStats:
     unrefreshed: list[str] = field(default_factory=list)
     interrupted: str | None = None
     index_busy: bool = False
-    # Folders a deadline run would have to parse in full but could not finish.
+    # Folders a deadline run would have to parse in full but could not finish,
+    # or whose summary it could not read in the time left.
     too_large: list[str] = field(default_factory=list)
     # New messages whose attachment text waits for the next full refresh.
     attachments_deferred: int = 0
@@ -681,6 +1053,9 @@ class IndexStats:
     state_unrefreshed: list[str] = field(default_factory=list)
     # Folders that needed nothing but their read/starred state re-read.
     state_refreshed: int = 0
+    # Folders whose rows were brought in line with Thunderbird's listing, in a
+    # parse or without one: what each then held (see ensure_listing_schema).
+    listings: dict[str, dict] = field(default_factory=dict)
     # Folders no longer on disk, and their messages, dropped by a run without a deadline.
     folders_removed: int = 0
     messages_removed: int = 0
@@ -858,6 +1233,137 @@ def profile_changed(origin: Path | None, profile: Path, example: Path | None = N
     return refusal
 
 
+def _store(conn: sqlite3.Connection, row_id: int, folder: str, m: ParsedMessage, extract: bool = True) -> int:
+    """Write message ``m`` of ``folder`` as row ``row_id``; return 1 if the row was added or changed, else 0.
+
+    Without ``extract`` the attachment text already indexed is kept. State is
+    written apart: a flag change alone is no reason to extract a message's
+    attachments again, and does not count as a change.
+    """
+    fields = ("folder", *m.__dataclass_fields__)
+    values = (folder, *(getattr(m, f) for f in m.__dataclass_fields__))
+    updated = [f for f in fields if f not in _STATE_FIELDS and (extract or f not in _ATTACHMENT_FIELDS)]
+    assignments = ",".join(f"{f}=excluded.{f}" for f in updated)
+    changed = " OR ".join(f"emails.{f} IS NOT excluded.{f}" for f in updated)
+    written = conn.execute(
+        f"INSERT INTO emails(id,{','.join(fields)}) VALUES ({','.join('?' for _ in range(len(values)+1))}) "
+        f"ON CONFLICT(id) DO UPDATE SET {assignments} WHERE {changed}", (row_id, *values)).rowcount
+    conn.execute("UPDATE emails SET unread=?1, starred=?2 WHERE id=?3"
+                 " AND (unread IS NOT ?1 OR starred IS NOT ?2)", (m.unread, m.starred, row_id))
+    links = message_ids(m.in_reply_to) + json.loads(m.references_json)
+    conn.execute("DELETE FROM message_links WHERE email_id=?", (row_id,))
+    conn.executemany("INSERT OR IGNORE INTO message_links(email_id,message_id) VALUES (?,?)",
+                     [(row_id, link) for link in links])
+    return written
+
+
+class _Unindexed(Exception):
+    """A message Thunderbird lists with its body is in the file and not in the index: only a parse adds it."""
+
+
+def _apply_listing(conn: sqlite3.Connection, folder: Folder, placement: _Placement, deadline: float | None,
+                   next_id: int, parsed: bool = True) -> tuple[dict, int]:
+    """Bring a folder's rows in line with Thunderbird's listing; return what it comes to and the next free id.
+
+    A message Thunderbird no longer lists leaves the index, the others take
+    Thunderbird's read/starred state, and each message it lists without a body
+    gets an entry made of its headers, unless the folder's file holds that
+    message already (its body has arrived and the summary does not say so
+    yet). Nothing is written if the deadline arrives first.
+
+    Without a parse just before (``parsed`` false), a listed message that has
+    no row raises _Unindexed: an earlier listing had it left out, and this one
+    says it is there after all. Messages the parser could not read are the
+    exception, as many as the folder's parse record counts.
+    """
+    gone, states, held, bodies, unsettled, placed = [], [], defaultdict(deque), set(), 0, set()
+    # Two queries, each answered from an index: one over every column would read each message.
+    stored = {row[0]: (row[1], row[2]) for row in conn.execute(
+        "SELECT id, unread, starred FROM emails WHERE folder=?", (folder.name,))}
+    try:
+        lines = open(folder.path, "rb")
+    except OSError:
+        lines = None  # Nothing can be checked, so nothing is deleted.
+    try:
+        for row in conn.execute("SELECT id, source_offset, body_truncated, stable_key FROM emails WHERE folder=?",
+                                (folder.name,)).fetchall():
+            _in_time(deadline)
+            if row["body_truncated"] == BODY_NOT_DOWNLOADED:
+                held[row["stable_key"]].append(row["id"])
+            elif (placement.dead(row["source_offset"]) and not placement.awaits(row["stable_key"])
+                  and _written_by_thunderbird(lines, row["source_offset"])):
+                gone.append(row["id"])
+            else:
+                bodies.add(row["stable_key"])
+                placed.add(row["source_offset"])
+                unsettled += row["source_offset"] not in placement.at
+                state = tuple(placement.state(row["source_offset"]).values())
+                if state != stored[row["id"]]:
+                    states.append((*state, row["id"]))
+    finally:
+        if lines:
+            lines.close()
+    if not parsed and len(placement.at.keys() - placed) > _unreadable(conn, folder):
+        raise _Unindexed
+    entries, left_out = [], 0
+    for message in placement.headers:
+        _in_time(deadline)
+        entry = _header_entry(message)
+        if entry.stable_key in bodies:
+            continue
+        if placement.kind:
+            left_out += 1  # Counted, not made: one an earlier version made goes with the rest of ``held``.
+        else:
+            entries.append((held[entry.stable_key].popleft() if held[entry.stable_key] else None, entry))
+    gone.extend(row_id for ids in held.values() for row_id in ids)
+    conn.executemany("DELETE FROM emails WHERE id=?", [(row_id,) for row_id in gone])
+    conn.executemany("UPDATE emails SET unread=?, starred=? WHERE id=?", states)
+    for row_id, entry in entries:
+        if row_id is None:
+            row_id, next_id = next_id, next_id + 1
+        _store(conn, row_id, folder.name, entry)
+    return {"listed": placement.listed, "header_only": len(entries), "unsettled": unsettled,
+            "hidden": len(gone) - sum(len(ids) for ids in held.values()),
+            **({"left_out": left_out, "kind": placement.kind} if placement.kind else {})}, next_id
+
+
+def _unreadable(conn: sqlite3.Connection, folder: Folder) -> int:
+    """How many messages of a folder's file its last full parse could not index, deleted ones apart; 0 if unknown."""
+    row = conn.execute("SELECT a.skipped FROM folder_audit a JOIN folders f ON f.folder=a.folder AND f.size IS a.size"
+                       " AND f.mtime IS a.mtime WHERE a.folder=?", (folder.name,)).fetchone()
+    return sum(count for reason, count in json.loads(row[0])["counts"].items() if reason != "deleted") if row else 0
+
+
+def _record_listing(conn: sqlite3.Connection, folder: Folder, summary: tuple[int, float], indexed_at: int | None,
+                    applied: dict | None) -> None:
+    """Note which summary a folder's rows were compared with, and what came of it (see ensure_listing_schema)."""
+    if applied is None:
+        # No listing to go by: its entries without a body stay as the last one left them.
+        applied = {"listed": None, "unsettled": 0, "header_only": conn.execute(
+            "SELECT count(*) FROM emails WHERE folder=? AND body_truncated=?",
+            (folder.name, BODY_NOT_DOWNLOADED)).fetchone()[0]}
+    conn.execute("INSERT OR REPLACE INTO folder_listing(folder, summary_size, summary_mtime, size, mtime, indexed_at,"
+                 " listed, header_only, unsettled, left_out, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                 (folder.name, *summary, folder.size, folder.mtime, indexed_at, applied["listed"],
+                  applied["header_only"], applied["unsettled"], applied.get("left_out", 0), applied.get("kind")))
+
+
+def _note_hidden(conn: sqlite3.Connection, folder: Folder, prior, hidden: int) -> None:
+    """Keep a folder's parse record and tail anchor true after ``hidden`` of its messages left without a parse."""
+    if not hidden:
+        return
+    row = conn.execute("SELECT skipped FROM folder_audit WHERE folder=?", (folder.name,)).fetchone()
+    if row:
+        skipped = json.loads(row["skipped"])
+        skipped["counts"]["deleted"] = skipped["counts"].get("deleted", 0) + hidden
+        conn.execute("UPDATE folder_audit SET skipped=? WHERE folder=?", (json.dumps(skipped), folder.name))
+    # A tail refresh starts from the last indexed message: if that one left, the last that is still there.
+    if prior["anchor_id"] is not None and not conn.execute(
+            "SELECT 1 FROM emails WHERE id=?", (prior["anchor_id"],)).fetchone():
+        conn.execute("UPDATE folders SET anchor_id=?, anchor_offset=?, anchor_length=?, anchor_digest=?"
+                     " WHERE folder=?", (*_anchor_state(conn, folder), folder.name))
+
+
 def is_busy(error: sqlite3.OperationalError) -> bool:
     return getattr(error, "sqlite_errorcode", None) in (5, 6) or "locked" in str(error)
 
@@ -884,10 +1390,13 @@ def folder_changes(conn: sqlite3.Connection, folders: Iterable[Folder]) -> tuple
     status flags in place, so such an mbox whose last indexed message is intact
     holds no unindexed mail: it waits only for a full refresh. Anything else
     (another size, a moved anchor, a new folder, a changed Maildir directory)
-    may hold unindexed mail.
+    may hold unindexed mail. So does, in this sense, an IMAP folder whose
+    summary Thunderbird has written since: what it lists there may have been
+    deleted, flagged or added without a byte of the mail file changing.
     """
     from . import maildir
     seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
+    records = listing_records(conn)
     unindexed, reconcile = [], []
     for folder in folders:
         prior = seen.get(folder.name)
@@ -898,6 +1407,9 @@ def folder_changes(conn: sqlite3.Connection, folders: Iterable[Folder]) -> tuple
         elif isinstance(folder, maildir.MaildirFolder):
             if "dir_mtime" not in keys or prior["dir_mtime"] != folder.dir_mtime:
                 unindexed.append(folder)
+        elif _listing_due(records.get(folder.name), prior, folder):
+            # Its file may be as indexed: Thunderbird's own list of it is not.
+            unindexed.append(folder)
         elif prior["size"] == folder.size and prior["mtime"] == folder.mtime:
             continue
         elif _patched_in_place(prior, folder):
@@ -1136,6 +1648,16 @@ def reindex(
     ``state=False`` (a search that does not filter by state) does no work for
     state alone: messages it parses anyway get theirs, and a folder whose
     other messages may have changed state keeps a baseline that says so.
+
+    An mbox of an IMAP account says none of this in its file, and keeps mail
+    deleted in Thunderbird until the folder is compacted. Thunderbird's own
+    listing of the folder (``summary.folder_listing``) does: a message it
+    proves deleted is not indexed, the others take its read/starred state,
+    and each message it lists without a body gets an entry made of its
+    headers (``BODY_NOT_DOWNLOADED``). The listing is applied in every parse
+    of such a folder and, when the summary alone changed, in a pass like the
+    one for state, whatever ``state`` says. Where it cannot be used the
+    folder is indexed as before.
     """
     from . import maildir, policy
     policy.require("index", tool="reindex")
@@ -1185,8 +1707,10 @@ def reindex(
         maildir.ensure_schema(conn)
         ensure_audit_schema(conn)
         ensure_origin_schema(conn)
+        ensure_listing_schema(conn)
         if deadline is None:
             conn.execute(_STATE_INDEX)  # An index migrated by a search has none yet.
+            conn.execute(_LISTING_INDEX)
         if fresh:
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
         seen = {row["folder"]: row for row in conn.execute("SELECT * FROM folders")}
@@ -1212,7 +1736,7 @@ def reindex(
             # search and pruned by the next embedding run.
             stats.folders_removed = len(seen)
             stats.messages_removed = conn.execute("DELETE FROM emails").rowcount
-            for table in ("folders", "folder_audit", "maildir_entries", "maildir_folders"):
+            for table in ("folders", "folder_audit", "folder_listing", "maildir_entries", "maildir_folders"):
                 conn.execute(f"DELETE FROM {table}")
             conn.execute("INSERT OR REPLACE INTO index_meta(key,value) VALUES ('build_incomplete',1)")
             seen = {}
@@ -1236,8 +1760,24 @@ def reindex(
                 wanted == row["folder"] or str(wanted_path) == row["path"] for row in seen.values()):
             raise unknown
 
+        records = listing_records(conn)
+        # Read once, and only for a summary that does not keep the folder's flags.
+        cached_flags = functools.cache(lambda: folder_flags(profile))
+
         def due(prior, folder) -> bool:
-            return state and _state_due(prior, folder)
+            # Thunderbird's listing says which messages are still there, so it is
+            # applied whether or not the caller asked for state.
+            return state and _state_due(prior, folder) or _listing_due(records.get(folder.name), prior, folder)
+
+        def same(first, second) -> bool:
+            return (tuple(first) if first else None) == (tuple(second) if second else None)
+
+        def next_free_id() -> int:
+            return max(conn.execute("SELECT value FROM index_meta WHERE key='next_message_id'").fetchone()[0],
+                       conn.execute("SELECT COALESCE(MAX(id),0)+1 FROM emails").fetchone()[0])
+
+        def summary_in_time(folder) -> bool:
+            return deadline is None or folder.summary[0] <= (deadline - time.monotonic()) * SEARCH_SUMMARY_BYTES_PER_SECOND
 
         def state_only(prior, folder, unchanged: bool) -> bool:
             return (not full and not isinstance(folder, maildir.MaildirFolder) and due(prior, folder)
@@ -1310,13 +1850,18 @@ def reindex(
                         stats.too_large.append(folder.name)
                         stats.unrefreshed.append(folder.name)
                         continue
+                if only_state and folder.summary is not None and not summary_in_time(folder):
+                    stats.too_large.append(folder.name)
+                    stats.unrefreshed.append(folder.name)
+                    continue
                 # Another refresh (timer, tbmail, MCP server) may hold the write
                 # lock for a whole folder; wait no longer than the budget.
                 conn.execute(f"PRAGMA busy_timeout={int(remaining * 1000)}")
 
             if progress:
-                progress(f"{'reading read/starred state of' if only_state else 'indexing'} {folder.name}"
-                         f" ({folder.size // (1024*1024)} MB)")
+                doing = ("indexing" if not only_state else "reading read/starred state of" if folder.summary is None
+                         else "reading Thunderbird's list of")
+                progress(f"{doing} {folder.name} ({folder.size // (1024*1024)} MB)")
 
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -1330,8 +1875,9 @@ def reindex(
             # Another process may have refreshed this folder since ``seen`` was
             # read; every decision and write below must use its current row.
             current = conn.execute("SELECT * FROM folders WHERE folder=?", (folder.name,)).fetchone()
-            if (tuple(current) if current else None) != (tuple(prior) if prior else None):
-                prior = current
+            record = conn.execute("SELECT * FROM folder_listing WHERE folder=?", (folder.name,)).fetchone()
+            if not (same(current, prior) and same(record, records.get(folder.name))):
+                prior, records[folder.name] = current, record
                 unchanged = not full and _unchanged(conn, prior, folder)
                 if unchanged and not due(prior, folder):
                     conn.rollback()
@@ -1359,11 +1905,17 @@ def reindex(
                     stats.unrefreshed.append(folder.name)
                     continue
             if only_state:
-                # No row is added, removed or moved, so the folder stays as
-                # unreconciled as it was: only its state baseline advances.
+                # No message is parsed, so the folder stays as unreconciled as it
+                # was: only what its state, or Thunderbird's listing, was read for
+                # advances.
                 pass_started = time.monotonic()
+                placement = applied = None
                 try:
-                    _refresh_state(conn, folder, deadline)
+                    if folder.summary is None:
+                        _refresh_state(conn, folder, deadline)
+                    elif (placement := _placement(folder, deadline, cached_flags)) is not None:
+                        applied, next_id = _apply_listing(conn, folder, placement, deadline, next_free_id(),
+                                                          parsed=False)
                 except _DeadlineReached:
                     conn.rollback()
                     # Like a parse below: a pass that had (nearly) the whole
@@ -1372,16 +1924,37 @@ def reindex(
                         stats.interrupted = folder.name
                     stats.unrefreshed.append(folder.name)
                     continue
+                except _Unindexed:
+                    # Mail that is in the file and in Thunderbird's list is not in
+                    # the index. The folder is parsed in full after all, at search
+                    # time under the limit that holds for any full parse there.
+                    conn.rollback()
+                    if deadline is not None and folder.size > (deadline - time.monotonic()) * SEARCH_PARSE_BYTES_PER_SECOND:
+                        stats.too_large.append(folder.name)
+                        stats.unrefreshed.append(folder.name)
+                        continue
+                    conn.execute("BEGIN IMMEDIATE")
+                    still_ours()
+                    only_state, anchor = False, None
+            if only_state:
                 after = folder.path.stat()
                 if after.st_size != folder.size or after.st_mtime != folder.mtime:
                     conn.rollback()
                     stats.folders_deferred += 1
                     stats.deferred.append(folder.name)
                     continue
-                conn.execute("UPDATE folders SET keeps_state=1, state_size=?, state_mtime=? WHERE folder=?",
-                             (folder.size, folder.mtime, folder.name))
+                if folder.summary is None:
+                    conn.execute("UPDATE folders SET keeps_state=1, state_size=?, state_mtime=? WHERE folder=?",
+                                 (folder.size, folder.mtime, folder.name))
+                    stats.state_refreshed += 1
+                else:
+                    if applied is not None:
+                        conn.execute("UPDATE index_meta SET value=? WHERE key='next_message_id'", (next_id,))
+                        _note_hidden(conn, folder, prior, applied["hidden"])
+                        stats.listings[folder.name] = applied
+                    _record_listing(conn, folder, placement.summary if placement else folder.summary,
+                                    prior["indexed_at"], applied)
                 conn.commit()
-                stats.state_refreshed += 1
                 if unchanged and _tail_state(prior) is None:
                     repairs.append(folder)
                 continue
@@ -1390,13 +1963,33 @@ def reindex(
             # Attachment extraction can take seconds per document; at search time
             # it waits for the next full refresh, which runs it for these messages.
             extract = deadline is None or is_maildir
-            existing = defaultdict(deque)
-            for row in conn.execute("SELECT id,stable_key FROM emails WHERE folder=? AND source_offset >= ? ORDER BY id"
-                                    if anchor else "SELECT id,stable_key FROM emails WHERE folder=? ORDER BY id",
-                                    (folder.name, anchor["source_offset"]) if anchor else (folder.name,)):
+            # Thunderbird's listing, where the folder has one and there is time to
+            # read it. A summary too large for a search's budget is left for the
+            # next full refresh: the folder's new mail is indexed as before.
+            placement, examined, summary_waits = None, False, False
+            if folder.summary is not None:
+                summary_waits = not summary_in_time(folder)
+                if not summary_waits:
+                    try:
+                        placement, examined = _placement(folder, deadline, cached_flags), True
+                    except _DeadlineReached:
+                        parse_interrupted(folder, parse_started)
+                        continue
+            # Entries without a body are in no file. They are offered to the parse
+            # all the same, after the rest: a message whose body has arrived takes
+            # over the entry made of its headers, and with it that entry's id.
+            # Otherwise they are left to the listing, unless a full rebuild finds none.
+            keep_entries = folder.summary is not None and not (full and examined and placement is None)
+            existing, entries = defaultdict(deque), set()
+            for row in conn.execute(
+                    "SELECT id, stable_key, body_truncated FROM emails WHERE folder=?1"
+                    + (" AND (source_offset >= ?3 OR body_truncated = ?2)" if anchor else "")
+                    + " ORDER BY body_truncated = ?2, id",
+                    (folder.name, BODY_NOT_DOWNLOADED, *([anchor["source_offset"]] if anchor else []))):
                 existing[row["stable_key"]].append(row["id"])
-            next_id = max(conn.execute("SELECT value FROM index_meta WHERE key='next_message_id'").fetchone()[0],
-                          conn.execute("SELECT COALESCE(MAX(id),0)+1 FROM emails").fetchone()[0])
+                if keep_entries and row["body_truncated"] == BODY_NOT_DOWNLOADED:
+                    entries.add(row["id"])
+            next_id = next_free_id()
             count = 0
             last = None
             changed_during_read = False
@@ -1410,9 +2003,10 @@ def reindex(
                                                  or prior["schema_version"] != FOLDER_SCHEMA_VERSION)
             elif anchor:
                 iterator = _iter_messages(folder.path, anchor["from_offset"], anchor["source_key"], audit=audit,
-                                          deadline=deadline, extract_attachments=False, state=folder.keeps_state)
+                                          deadline=deadline, extract_attachments=False, state=folder.keeps_state,
+                                          listing=placement)
             else:
-                iterator = _iter_messages(folder.path, audit=audit, deadline=deadline,
+                iterator = _iter_messages(folder.path, audit=audit, deadline=deadline, listing=placement,
                                           **({} if extract else {"extract_attachments": False}),
                                           **({"state": True} if folder.keeps_state else {}))
             try:
@@ -1435,25 +2029,9 @@ def reindex(
                         next_id += 1
                         if not extract and m.attachment_count:
                             stats.attachments_deferred += 1
-                    fields = ("folder", *m.__dataclass_fields__)
-                    values = (folder.name, *(getattr(m, f) for f in m.__dataclass_fields__))
-                    # Without extraction, keep the attachment text already indexed.
-                    # State is written apart: a flag change alone is no reason
-                    # to extract this message's attachments again.
-                    updated = [f for f in fields if f not in _STATE_FIELDS and (extract or f not in _ATTACHMENT_FIELDS)]
-                    assignments = ",".join(f"{f}=excluded.{f}" for f in updated)
-                    changed = " OR ".join(f"emails.{f} IS NOT excluded.{f}" for f in updated)
-                    written = conn.execute(
-                        f"INSERT INTO emails(id,{','.join(fields)}) VALUES ({','.join('?' for _ in range(len(values)+1))}) "
-                        f"ON CONFLICT(id) DO UPDATE SET {assignments} WHERE {changed}", (row_id, *values)).rowcount
-                    conn.execute("UPDATE emails SET unread=?1, starred=?2 WHERE id=?3"
-                                 " AND (unread IS NOT ?1 OR starred IS NOT ?2)", (m.unread, m.starred, row_id))
+                    written = _store(conn, row_id, folder.name, m, extract)
                     if not extract:
                         unextracted += written
-                    links = message_ids(m.in_reply_to) + json.loads(m.references_json)
-                    conn.execute("DELETE FROM message_links WHERE email_id=?", (row_id,))
-                    conn.executemany("INSERT OR IGNORE INTO message_links(email_id,message_id) VALUES (?,?)",
-                                     [(row_id, link) for link in links])
                     if is_maildir:
                         maildir.record_entry(conn, folder, m, row_id)
                     count += 1
@@ -1481,7 +2059,15 @@ def reindex(
                 after = folder.path.stat()
                 changed_during_read = after.st_size != folder.size or after.st_mtime != folder.mtime
             for ids in existing.values():
-                conn.executemany("DELETE FROM emails WHERE id=?", [(i,) for i in ids])
+                conn.executemany("DELETE FROM emails WHERE id=?", [(i,) for i in ids if i not in entries])
+            applied = None
+            if placement is not None:
+                try:
+                    applied, next_id = _apply_listing(conn, folder, placement, deadline, next_id)
+                except _DeadlineReached:
+                    # The mail is indexed all the same; the next refresh applies the listing.
+                    examined = False
+                    stats.state_unrefreshed.append(folder.name)
             if is_maildir and not changed_during_read:
                 try:
                     changed_during_read = not maildir.finish_folder(conn, folder, deadline)
@@ -1506,6 +2092,9 @@ def reindex(
             elif anchor and last is None:
                 kept = _tail_state(prior)
                 new_anchor = (kept["anchor_id"], kept["anchor_offset"], kept["anchor_length"], kept["anchor_digest"])
+                if placement is not None:
+                    # The listing can have taken that very message out: the last one left anchors the next tail.
+                    new_anchor = _anchor_state(conn, folder)
             # A tail pass leaves the file before its anchor unreconciled. A full
             # parse at search time is complete except for attachment text, so
             # it counts as reconciled unless it wrote rows without extracting.
@@ -1525,6 +2114,7 @@ def reindex(
                 state_baseline = (prior["state_size"], prior["state_mtime"])
             else:
                 state_baseline = (None, None)
+            indexed_at = int(time.time())
             conn.execute(
                 "INSERT INTO folders(folder, path, size, mtime, count, indexed_at, schema_version, dir_mtime,"
                 " tail_size, anchor_id, anchor_offset, anchor_length, anchor_digest, tail_base_size, tail_base_mtime,"
@@ -1538,9 +2128,15 @@ def reindex(
                 " anchor_digest=excluded.anchor_digest, tail_base_size=excluded.tail_base_size,"
                 " tail_base_mtime=excluded.tail_base_mtime, keeps_state=excluded.keeps_state,"
                 " state_size=excluded.state_size, state_mtime=excluded.state_mtime",
-                (folder.name, str(folder.path), size, mtime, count, int(time.time()), FOLDER_SCHEMA_VERSION,
+                (folder.name, str(folder.path), size, mtime, count, indexed_at, FOLDER_SCHEMA_VERSION,
                  getattr(folder, "dir_mtime", None), *tail, int(folder.keeps_state), *state_baseline),
             )
+            if examined:
+                _record_listing(conn, folder, placement.summary if placement else folder.summary, indexed_at, applied)
+            if applied is not None:
+                stats.listings[folder.name] = applied
+            if summary_waits:
+                stats.too_large.append(folder.name)
             if reconciled:
                 conn.execute("INSERT OR REPLACE INTO folder_audit(folder,size,mtime,found,skipped) VALUES (?,?,?,?,?)",
                              (folder.name, size, mtime, audit.found,
@@ -1576,6 +2172,7 @@ def reindex(
                 stats.messages_removed += conn.execute("DELETE FROM emails WHERE folder = ?", (name,)).rowcount
                 conn.execute("DELETE FROM folders WHERE folder = ?", (name,))
                 conn.execute("DELETE FROM folder_audit WHERE folder = ?", (name,))
+                conn.execute("DELETE FROM folder_listing WHERE folder = ?", (name,))
             stats.folders_kept = len(kept)
             stats.folders_removed += len(stale) - len(kept)
             maildir_names = {folder.name for folder in folders if isinstance(folder, maildir.MaildirFolder)}

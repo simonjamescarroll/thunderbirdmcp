@@ -109,6 +109,117 @@ November 2026: the PUT was accepted and delivery was reported as unknown;
 whether the attendee was notified is unconfirmed. No invitation reply or
 `invite_by_mail` draft has been sent, and no mail client has processed one.
 
+**Folder summaries (after 0.7.2, not yet released).** For an IMAP folder kept as
+an mbox the index reads Thunderbird's own list of the folder from its `.msf`
+summary ([`summary.py`](../thunderbird_mcp/summary.py), a Mork reader written
+for this project from the published grammar and from files Thunderbird wrote)
+and takes from it which messages are deleted, their read/starred state, and
+the headers of mail that is not downloaded
+([README](../README.md#when-a-folders-count-does-not-match-thunderbird),
+[#12](https://github.com/simonjamescarroll/thunderbirdmcp/issues/12)).
+
+What was checked, and how:
+
+- *In Thunderbird's source* (comm-esr115, comm-esr128, comm-esr140 and
+  comm-central): a downloaded message's summary row carries `storeToken`, the
+  decimal offset of its "From " line (`nsMsgBrkMBoxStore`, `nsMsgHdr`;
+  Thunderbird 115 also writes the older `msgOffset`); a message without a
+  Message-ID gets a made-up `md5:` id (`nsParseMailMessageState`); the "From "
+  line carries the time of writing, in UTC since 128 and local time in 115
+  (`MboxMsgOutputStream`, `nsMsgDBFolder::StartNewOfflineMessage`); a full
+  rewrite of a summary truncates the file in place (`morkFile`), and a clean
+  exit commits every open summary (`nsMsgDatabase::ForceClosed`).
+- *Against a running Thunderbird 140.7.1 ESR* on Linux, with a scratch profile,
+  a throwaway local IMAP server and generated mail (21 December 2026). After
+  Thunderbird had downloaded 3,000 messages its summary on disk listed 3 of
+  them, and still did three and a half minutes later; the refreshes in that
+  time, sixteen in the first twenty seconds, indexed all 3,000 and hid none
+  (in an earlier run of 30,000 messages the summary still listed 3 when the
+  machine went down minutes later). Thunderbird wrote the summary 55
+  seconds after new mail arrived, and not within two minutes of a deletion made
+  by another client, until the next change in the folder. After each write the
+  index held exactly the messages, bodies and read/starred state Thunderbird
+  held, and again after Thunderbird had quit: 30 messages in one folder, 3,000
+  in the other. Deletions made in Thunderbird and by another client, flag
+  changes, new mail, five messages downloaded after having been listed by
+  headers only (each kept its ID), the deletion of a folder's last message
+  with nothing following it, and a compaction were each followed this way.
+  Emptying the Trash removed its mail file; the folder then leaves the index
+  at the next full refresh.
+- *On files*: the test fixtures are summaries and mail files from that
+  Thunderbird. Cut at every byte (62,000 prefixes of three summaries), a
+  summary was either refused or read as a state Thunderbird had committed;
+  12,000 randomly damaged copies were each answered within 3 ms, none with an
+  unexpected error. The first version of the reader hung on a file cut inside a
+  long value; the patterns were made linear and a test holds them to it.
+- *At size*, on generated data: a summary of 50,000 messages (25 MB) is read in
+  1.1 s with a peak of 110 MB for the whole process, and a real one of 3,000
+  (1.5 MB) in 0.06 s. On an index of 55,000 messages built as 0.7.2 builds it,
+  with generated summaries a third the size of Thunderbird's, the first
+  refresh after the upgrade took 1.6 s (a new index over the message table,
+  5,500 messages left out as deleted, 2,200 entries made of headers), and a
+  refresh after the summaries alone changed 0.9 s, at search time too.
+
+An independent review of the branch found one way to lose mail and one
+crash, both fixed with tests: a summary read while Thunderbird was appending a
+transaction was taken for newer than it was, so that mail which had just
+arrived counted as deleted, and stayed out when the transaction was complete;
+and a damaged summary naming a place beyond any file stopped the whole
+refresh. Since then a summary that ends in an unfinished transaction settles
+nothing, a message Thunderbird lists without a body is never taken for a
+deleted one, and a listed message that has no row has its folder parsed again.
+The run against Thunderbird 140.7.1 was then repeated from a fresh profile,
+step by step as above, without a difference between the index and what
+Thunderbird held (the summary followed new mail by 54 seconds, and a deletion
+by another client only after the next change in the folder).
+
+*On a real mailbox*, read-only, with Thunderbird 140 running on it (21
+December 2026): 29 IMAP folders, 54,309 messages in a copy of the user's
+0.7.2 index. The first run read 24 folders' summaries and refused five, the
+very folders whose counts differed from Thunderbird's. Two summaries named
+values by ids larger than the file (Mork never reuses an id, and a rewritten
+file keeps its ids); one had the room of an empty transaction zeroed between
+two others; one listed a message as downloaded at a place inside another
+message, its body nowhere in the file; and in the Trash and junk folders
+Thunderbird 115 had copied messages in offline without "From " lines
+(`CopyStoreMessage`), so their places checked out against no "From " line.
+An independent review of those fixes found that a message whose place is
+right but whose Message-ID the index reads otherwise (two Message-ID headers)
+would now be taken for deleted, and that a summary with a wrong place could
+be an old one restored from a backup; and, older than them, that the rest of
+a message after an unescaped "From " line in its text, which Thunderbird
+before 128 wrote and the mbox parser takes for a new message, was taken for
+a deleted one. The real mailbox held 43 such lines. Now a message a listed
+place leads to always stays, a summary with a wrong place is never taken for
+the newer file, and only a piece that begins with a "From " line as
+Thunderbird writes one can count as deleted.
+
+After the fixes every folder's summary was used. 1,636 messages left the
+index as deleted (1,491 of them in the inbox); 104 of them carry a
+Message-ID that Thunderbird still lists, each beside another copy that stays
+indexed. Each Message-ID Thunderbird lists has an entry with it, but nine
+whose header the index reads no id from, which are indexed without one, and
+every folder holds as many entries as Thunderbird lists, but five that also
+hold the 35 pieces of split messages, counted as not accounted for. That run
+made 27,522 entries of headers, all but one in the trash and junk folders,
+whose mail Thunderbird keeps on the server; they crowded ordinary searches
+(for one word 18 of the first 20 results were such entries from the trash).
+Those two folders now get no entries made of headers, as Thunderbird's own
+global search leaves them out: a refresh of the same copy left 52,674
+messages indexed, one of them by its headers, with 27,521 messages listed in
+the trash and junk folders reported as not indexed, and none of the first 20
+results of six ordinary queries came from those folders. A refresh of an
+index the earlier build had made removed its 27,521 entries there. The first
+refresh of the copied 0.7.2 index took 7 s with a peak of 119 MB.
+
+Not checked: Thunderbird 115, 128 or a current release, running; macOS and
+Windows; mailboxes other than one. One hole is known and accepted: a profile copied
+within seconds of its last download, without its file times, while its summary
+was behind, can show a summary that looks newer than the mail file and so hide
+the mail after the last listed message until Thunderbird next writes the
+summary. The same holds for a summary restored from a backup by a copy that
+gives it the time of the copy, if all its places still check out.
+
 Pending external verification is explicit: real mailbox-provider consent,
 delivery/flags/folders/IDLE behavior and interactive Thunderbird addon operations
 have not been exercised with the user's mail. Application approval/tenant
