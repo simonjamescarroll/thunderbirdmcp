@@ -6,6 +6,7 @@ import calendar
 import email
 import email.parser
 import email.policy
+import functools
 import hashlib
 import json
 import mailbox
@@ -24,8 +25,8 @@ from pathlib import Path
 from typing import Callable, Collection, Iterable
 
 from .attachments import summarise_message
-from .profile import (Folder, _folder_name, claimed_directories, discover_folders, find_profile, is_directory,
-                      locate_profile, mail_directories, mail_stores)
+from .profile import (Folder, _folder_name, claimed_directories, discover_folders, find_profile, folder_flags,
+                      is_directory, locate_profile, mail_directories, mail_stores)
 from .summary import Listed, decoded, folder_listing, subject as listed_subject
 
 # Cap stored body length so the index stays manageable on huge newsletters.
@@ -841,7 +842,7 @@ def _written_last(path: Path, mtime: float) -> bool:
         return False
 
 
-def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
+def _placement(folder: Folder, deadline: float | None, cached_flags=dict) -> _Placement | None:
     """Thunderbird's listing of an mbox folder, checked against the mail file; None if there is none to go by.
 
     That is the case without a usable summary (see ``folder_listing``) and
@@ -889,7 +890,9 @@ def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
     awaited = ({key(message) for message in headers} - {key(message) for message in at.values() if key(message)}
                | {key(message) for message in stale})
     return _Placement(at, headers + stale, len(listing.messages), max(at, default=-1), settled,
-                      (listing.size, listing.mtime), awaited, pointed, _left_out(folder, listing.folder_flags))
+                      (listing.size, listing.mtime), awaited, pointed,
+                      _left_out(folder, listing.folder_flags if listing.folder_flags is not None
+                                else cached_flags().get(os.path.normcase(str(folder.path)))))
 
 
 # nsMsgFolderFlags::Trash and ::Junk.
@@ -905,9 +908,10 @@ def _left_out(folder: Folder, flags: int | None) -> str | None:
     Thousands of headers of junk and of deleted mail would crowd every search,
     and Thunderbird's own global search leaves those folders out too. Mail
     with its body in their file is indexed all the same. The folder's flags
-    are the ones Thunderbird set, whatever the folder is called, as its
-    summary keeps them. Every summary seen keeps them; for one that does not,
-    the usual names stand in.
+    are the ones Thunderbird set, whatever the folder is called: as its
+    summary keeps them or, where it keeps none (one real profile had five
+    such summaries), as folderCache.json does. Only without either do the
+    usual names stand in.
     """
     if flags is not None:
         return "trash" if flags & _TRASH else "junk" if flags & _JUNK else None
@@ -1757,6 +1761,8 @@ def reindex(
             raise unknown
 
         records = listing_records(conn)
+        # Read once, and only for a summary that does not keep the folder's flags.
+        cached_flags = functools.cache(lambda: folder_flags(profile))
 
         def due(prior, folder) -> bool:
             # Thunderbird's listing says which messages are still there, so it is
@@ -1907,7 +1913,7 @@ def reindex(
                 try:
                     if folder.summary is None:
                         _refresh_state(conn, folder, deadline)
-                    elif (placement := _placement(folder, deadline)) is not None:
+                    elif (placement := _placement(folder, deadline, cached_flags)) is not None:
                         applied, next_id = _apply_listing(conn, folder, placement, deadline, next_free_id(),
                                                           parsed=False)
                 except _DeadlineReached:
@@ -1965,7 +1971,7 @@ def reindex(
                 summary_waits = not summary_in_time(folder)
                 if not summary_waits:
                     try:
-                        placement, examined = _placement(folder, deadline), True
+                        placement, examined = _placement(folder, deadline, cached_flags), True
                     except _DeadlineReached:
                         parse_interrupted(folder, parse_started)
                         continue

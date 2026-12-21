@@ -617,6 +617,16 @@ class TrashAndJunkTests(ListingFixture):
                 self.assertEqual(self.subjects(self.entries(name)), ["On the server 1", "On the server 2"])
                 self.assertEqual((self.record(name)["left_out"], self.record(name)["kind"]), (0, None))
 
+    def test_a_summary_without_the_folders_flags_takes_them_from_thunderbirds_folder_cache(self):
+        for name, flags, entries in (("Listed", JUNK, 0), ("Spam", INBOX, 2)):
+            with self.subTest(name):
+                self.db.unlink(missing_ok=True)
+                folder = self.folder(None, name)
+                path = self.profile / "ImapMail" / "imap.example.test-1" / name
+                (self.profile / "folderCache.json").write_text(json.dumps({str(path) + ".msf": {"flags": flags}}))
+                self.refresh()
+                self.assertEqual((len(self.bodies(folder)), len(self.entries(folder))), (2, entries))
+
     def test_without_the_folders_flags_the_usual_names_stand_in(self):
         for name in ("Trash", "Deleted Items", "Spam", "Junk"):
             with self.subTest(name):

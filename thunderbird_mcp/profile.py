@@ -529,6 +529,25 @@ def thunderbird_counts(profile: Path) -> tuple[dict[str, dict], float | None]:
     the file or with one that is not as expected: it is a cache, not a
     contract, and Thunderbird's planned global database does away with it.
     """
+    cache, saved = _folder_cache(profile)
+    counts = {}
+    for key, entry in cache.items():
+        total, waiting = entry.get("totalMsgs"), entry.get("expungedBytes", 0)
+        # Thunderbird writes -1 for a count it has not established yet.
+        if type(total) is int and total >= 0:
+            counts[os.path.normcase(key[:-4])] = {
+                "messages": total, "awaiting_compaction_bytes": waiting if type(waiting) is int and waiting > 0 else 0}
+    return counts, saved
+
+
+def folder_flags(profile: Path) -> dict[str, int]:
+    """Each folder's nsMsgFolderFlags as folderCache.json keeps them, by mail file path; none without the file."""
+    return {os.path.normcase(key[:-4]): entry["flags"] for key, entry in _folder_cache(profile)[0].items()
+            if type(entry.get("flags")) is int and 0 <= entry["flags"] < 1 << 32}
+
+
+def _folder_cache(profile: Path) -> tuple[dict[str, dict], float | None]:
+    """folderCache.json's entries of folder summaries (``<file>.msf``), and when it was saved."""
     path = profile / "folderCache.json"
     try:
         with open_regular(path) as stream:
@@ -539,16 +558,8 @@ def thunderbird_counts(profile: Path) -> tuple[dict[str, dict], float | None]:
         # Optional, and written by another program: unreadable, malformed or
         # nested past what the parser takes, it is as if it were not there.
         return {}, None
-    counts = {}
-    for key, entry in cache.items() if isinstance(cache, dict) else ():
-        if not key.endswith(".msf") or not isinstance(entry, dict):
-            continue
-        total, waiting = entry.get("totalMsgs"), entry.get("expungedBytes", 0)
-        # Thunderbird writes -1 for a count it has not established yet.
-        if type(total) is int and total >= 0:
-            counts[os.path.normcase(key[:-4])] = {
-                "messages": total, "awaiting_compaction_bytes": waiting if type(waiting) is int and waiting > 0 else 0}
-    return counts, saved
+    return {key: entry for key, entry in cache.items() if key.endswith(".msf") and isinstance(entry, dict)
+            } if isinstance(cache, dict) else {}, saved
 
 
 class NotRegularFile(OSError):
