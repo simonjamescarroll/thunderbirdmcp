@@ -330,7 +330,10 @@ def list_folders(account: str | None = None) -> dict:
     ones it has not downloaded, which are among messages and are found by
     sender, recipients, subject and date only) and unsettled (messages of the
     file that stay indexed because the list does not account for them: deleted
-    mail it does not prove deleted, or mail newer than the list).
+    mail it does not prove deleted, or mail newer than the list). A trash or
+    junk folder also has kind ("trash" or "junk") and left_out: the messages
+    it lists without a body in its file, which are not indexed there (live
+    search reads them).
     Any other folder has thunderbird, Thunderbird's own count of it when that
     is current, and cause where the evidence settles a difference:
     awaiting_compaction (an IMAP folder's file still holds mail deleted or

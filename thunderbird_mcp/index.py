@@ -640,11 +640,17 @@ def ensure_listing_schema(conn: sqlite3.Connection) -> None:
     the summary could not be used: the folder is then indexed as if it had
     none. ``header_only`` counts its entries that have no body and
     ``unsettled`` the messages in its file that the listing does not account
-    for and that stay indexed.
+    for and that stay indexed. In a trash or junk folder, ``kind`` says which
+    and ``left_out`` counts the messages it lists that get no entry (see
+    _left_out); ``left_out`` is NULL in a record written before there was
+    such a rule, whose folder is then due again.
     """
     conn.execute("CREATE TABLE IF NOT EXISTS folder_listing(folder TEXT PRIMARY KEY, summary_size INTEGER NOT NULL,"
                  " summary_mtime REAL NOT NULL, size INTEGER, mtime REAL, indexed_at INTEGER, listed INTEGER,"
                  " header_only INTEGER NOT NULL DEFAULT 0, unsettled INTEGER NOT NULL DEFAULT 0)")
+    if "left_out" not in {row[1] for row in conn.execute("PRAGMA table_info(folder_listing)")}:
+        conn.execute("ALTER TABLE folder_listing ADD COLUMN left_out INTEGER")
+        conn.execute("ALTER TABLE folder_listing ADD COLUMN kind TEXT")
 
 
 def listing_records(conn: sqlite3.Connection) -> dict:
@@ -661,7 +667,7 @@ def _listing_due(record, prior, folder: Folder) -> bool:
     """
     if folder.summary is None or prior is None:
         return False
-    return record is None or (
+    return record is None or "left_out" not in record.keys() or record["left_out"] is None or (
         (record["summary_size"], record["summary_mtime"], record["size"], record["mtime"], record["indexed_at"])
         != (*folder.summary, folder.size, folder.mtime, prior["indexed_at"]))
 
@@ -699,6 +705,8 @@ class _Placement:
     # to, under another Message-ID than the listed one: Thunderbird may have
     # read the id otherwise (from a second Message-ID header, say).
     pointed: set[int] = field(default_factory=set)
+    # "trash" or "junk" for a folder whose messages without a body get no entry (see _left_out).
+    kind: str | None = None
 
     def dead(self, offset: int | None) -> bool:
         """Whether the message whose headers begin at ``offset`` lies where one Thunderbird no longer lists would.
@@ -881,7 +889,30 @@ def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
     awaited = ({key(message) for message in headers} - {key(message) for message in at.values() if key(message)}
                | {key(message) for message in stale})
     return _Placement(at, headers + stale, len(listing.messages), max(at, default=-1), settled,
-                      (listing.size, listing.mtime), awaited, pointed)
+                      (listing.size, listing.mtime), awaited, pointed, _left_out(folder, listing.folder_flags))
+
+
+# nsMsgFolderFlags::Trash and ::Junk.
+_TRASH, _JUNK = 0x100, 0x40000000
+# The names Thunderbird and the common servers give those folders.
+_TRASH_NAMES = {"trash", "deleted items", "deleted messages", "bin"}
+_JUNK_NAMES = {"junk", "spam", "junk e-mail", "junk email", "bulk mail"}
+
+
+def _left_out(folder: Folder, flags: int | None) -> str | None:
+    """"trash" or "junk" for a folder whose listed messages get no entry made of their headers; None for others.
+
+    Thousands of headers of junk and of deleted mail would crowd every search,
+    and Thunderbird's own global search leaves those folders out too. Mail
+    with its body in their file is indexed all the same. The folder's flags
+    are the ones Thunderbird set, whatever the folder is called, as its
+    summary keeps them. Every summary seen keeps them; for one that does not,
+    the usual names stand in.
+    """
+    if flags is not None:
+        return "trash" if flags & _TRASH else "junk" if flags & _JUNK else None
+    name = folder.path.name.lower()
+    return "trash" if name in _TRASH_NAMES else "junk" if name in _JUNK_NAMES else None
 
 
 def headers_only(row) -> bool:
@@ -1270,11 +1301,15 @@ def _apply_listing(conn: sqlite3.Connection, folder: Folder, placement: _Placeme
             lines.close()
     if not parsed and len(placement.at.keys() - placed) > _unreadable(conn, folder):
         raise _Unindexed
-    entries = []
+    entries, left_out = [], 0
     for message in placement.headers:
         _in_time(deadline)
         entry = _header_entry(message)
-        if entry.stable_key not in bodies:
+        if entry.stable_key in bodies:
+            continue
+        if placement.kind:
+            left_out += 1  # Counted, not made: one an earlier version made goes with the rest of ``held``.
+        else:
             entries.append((held[entry.stable_key].popleft() if held[entry.stable_key] else None, entry))
     gone.extend(row_id for ids in held.values() for row_id in ids)
     conn.executemany("DELETE FROM emails WHERE id=?", [(row_id,) for row_id in gone])
@@ -1284,7 +1319,8 @@ def _apply_listing(conn: sqlite3.Connection, folder: Folder, placement: _Placeme
             row_id, next_id = next_id, next_id + 1
         _store(conn, row_id, folder.name, entry)
     return {"listed": placement.listed, "header_only": len(entries), "unsettled": unsettled,
-            "hidden": len(gone) - sum(len(ids) for ids in held.values())}, next_id
+            "hidden": len(gone) - sum(len(ids) for ids in held.values()),
+            **({"left_out": left_out, "kind": placement.kind} if placement.kind else {})}, next_id
 
 
 def _unreadable(conn: sqlite3.Connection, folder: Folder) -> int:
@@ -1303,9 +1339,9 @@ def _record_listing(conn: sqlite3.Connection, folder: Folder, summary: tuple[int
             "SELECT count(*) FROM emails WHERE folder=? AND body_truncated=?",
             (folder.name, BODY_NOT_DOWNLOADED)).fetchone()[0]}
     conn.execute("INSERT OR REPLACE INTO folder_listing(folder, summary_size, summary_mtime, size, mtime, indexed_at,"
-                 " listed, header_only, unsettled) VALUES (?,?,?,?,?,?,?,?,?)",
+                 " listed, header_only, unsettled, left_out, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                  (folder.name, *summary, folder.size, folder.mtime, indexed_at, applied["listed"],
-                  applied["header_only"], applied["unsettled"]))
+                  applied["header_only"], applied["unsettled"], applied.get("left_out", 0), applied.get("kind")))
 
 
 def _note_hidden(conn: sqlite3.Connection, folder: Folder, prior, hidden: int) -> None:

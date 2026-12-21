@@ -489,6 +489,9 @@ _LISTING_ADVICE = {
     "header_only": "Mail listed by headers only is on the server: Thunderbird has not downloaded it. It is found by "
                    "sender, recipients, subject and date, not by its text. Search its text with --live, or let "
                    "Thunderbird download the folder for offline use and run tbmail reindex.",
+    "left_out": "Mail in a trash or junk folder is indexed only if its body is in the folder's file: Thunderbird's "
+                "own search leaves those folders out, and thousands of headers of junk and deleted mail would "
+                "crowd every search. Search them with --live.",
     "unsettled": "Mail that Thunderbird's list does not account for is deleted there without the list proving it, "
                  "or arrived after the list was written, which Thunderbird does some time after the mail. It stays "
                  "indexed until the list settles it; compacting the folder in Thunderbird (right-click > Compact) "
@@ -525,6 +528,9 @@ def _folder_line(folder: dict, indexed: int) -> list[str]:
         lines.append(f"  {count} not indexed: {_SKIP_REASONS.get(reason, _safe(reason))}")
         if reason == "deleted" and folder.get("removed"):
             lines[-1] += f" ({folder['removed']} of them left the index now)"
+    if listing and listing.get("left_out"):
+        lines.append(f"  {listing['left_out']} listed and not indexed: no body in the file, and a {listing['kind']}"
+                     " folder is not indexed by headers")
     if listing and listing["unsettled"]:
         lines.append(f"  {listing['unsettled']} indexed that Thunderbird's list does not account for")
     for item in folder.get("skipped_at", []):

@@ -134,7 +134,8 @@ class CapturedFolderTests(ListingFixture):
         self.assertEqual(entry["stable_key"], "mid:<synthetic-011@example.test>")
         self.assertEqual(self.record() | {"indexed_at": None, "summary_mtime": None, "mtime": None},
                          {"folder": FOLDER, "summary_size": 28343, "summary_mtime": None, "size": 21180,
-                          "mtime": None, "indexed_at": None, "listed": 40, "header_only": 7, "unsettled": 0})
+                          "mtime": None, "indexed_at": None, "listed": 40, "header_only": 7, "unsettled": 0,
+                          "left_out": 0, "kind": None})
         self.assertEqual(stats.listings[FOLDER], {"listed": 40, "header_only": 7, "unsettled": 0, "hidden": 0})
         self.assertEqual(self.audit(), {"in_file": 33})
 
@@ -231,9 +232,13 @@ class CapturedFolderTests(ListingFixture):
     def test_mail_moved_into_a_folder_by_thunderbird(self):
         # Thunderbird's Trash after three deletions: it copied the two messages it had, and lists the third.
         self.place("trash")
-        self.refresh()
-        self.assertEqual((numbers(self.bodies()), numbers(self.entries())), ([6, 7], [13]))
-        self.assertEqual(self.record()["unsettled"], 0)
+        stats = self.refresh()
+        # Its summary carries the folder's Trash flag: what has no body there gets no entry.
+        self.assertEqual((numbers(self.bodies()), numbers(self.entries())), ([6, 7], []))
+        self.assertEqual({key: self.record()[key] for key in ("listed", "header_only", "unsettled", "left_out", "kind")},
+                         {"listed": 3, "header_only": 0, "unsettled": 0, "left_out": 1, "kind": "trash"})
+        self.assertEqual(stats.listings[FOLDER] | {"hidden": 0},
+                         {"listed": 3, "header_only": 0, "unsettled": 0, "hidden": 0, "left_out": 1, "kind": "trash"})
 
     def test_a_summary_of_another_state_of_the_file_is_not_trusted(self):
         # Thunderbird compacted the folder; the summary beside it is the one from before.
@@ -572,6 +577,98 @@ class PlaceTests(ListingFixture):
             self.assertEqual(stats.listings[FOLDER]["unsettled"], 0)
         # Numbered by their "From " lines, 3 and 5 are the first and third.
         self.both_ways(mail, summary_text([*copied, *listed(mail, keep={1, 3})]), check)
+
+
+# nsMsgFolderFlags of a Thunderbird IMAP Trash, junk folder and inbox, as their summaries keep them.
+TRASH, JUNK, INBOX = 0x82114, 0x40082014, 0x8083014
+
+
+class TrashAndJunkTests(ListingFixture):
+    """Thunderbird's trash and junk folders: what has no body in the file gets no entry."""
+
+    def folder(self, flags, name="Listed"):
+        """A folder whose file holds 1 to 3, 2 deleted in Thunderbird, and that lists two messages with no body."""
+        mail = stored(1) + stored(2) + stored(3)
+        on_server = [{"key": 10 + number, "flags": STARRED, "message_id": f"server-{number}@example.test",
+                      "subject": f"On the server {number}"} for number in (1, 2)]
+        self.place(mail=mail, folder=name, text=summary_text(
+            [*listed(mail, keep={1, 3}, m3={"flags": OFFLINE | READ}), *on_server], flags=flags))
+        return f"imap.example.test-1/{name}"
+
+    def test_a_trash_or_junk_folder_indexes_its_mail_with_a_body_and_nothing_else(self):
+        for flags, kind in ((TRASH, "trash"), (JUNK, "junk")):
+            with self.subTest(kind):
+                self.db.unlink(missing_ok=True)
+                name = self.folder(flags)
+                stats = self.refresh()
+                self.assertEqual(self.subjects(self.bodies(name)), ["Generated message 1", "Generated message 3"])
+                self.assertEqual(self.entries(name), [])
+                self.assertEqual([(row["unread"], row["starred"]) for row in self.bodies(name)], [(1, 0), (0, 0)])
+                self.assertEqual(stats.listings[name], {"listed": 4, "header_only": 0, "unsettled": 0, "hidden": 0,
+                                                        "left_out": 2, "kind": kind})
+                self.assertEqual(self.audit(name), {"in_file": 3, "skipped": {"deleted": 1}})
+
+    def test_any_other_folder_still_lists_mail_by_its_headers(self):
+        for flags in (INBOX, None):
+            with self.subTest(flags=flags):
+                self.db.unlink(missing_ok=True)
+                name = self.folder(flags)
+                self.refresh()
+                self.assertEqual(self.subjects(self.entries(name)), ["On the server 1", "On the server 2"])
+                self.assertEqual((self.record(name)["left_out"], self.record(name)["kind"]), (0, None))
+
+    def test_without_the_folders_flags_the_usual_names_stand_in(self):
+        for name in ("Trash", "Deleted Items", "Spam", "Junk"):
+            with self.subTest(name):
+                self.db.unlink(missing_ok=True)
+                folder = self.folder(None, name)
+                self.refresh()
+                self.assertEqual((len(self.bodies(folder)), self.entries(folder)), (2, []))
+        # The flags say otherwise: a folder called Spam that Thunderbird does not take for junk.
+        folder = self.folder(INBOX, "Spam")
+        self.refresh()
+        self.assertEqual(len(self.entries(folder)), 2)
+
+    def test_entries_an_earlier_version_made_there_are_removed(self):
+        name = self.folder(TRASH)
+        with patch.object(index, "_left_out", return_value=None):
+            self.refresh()
+        self.assertEqual(len(self.entries(name)), 2)
+        # Its record has no count of mail left out: the folder is due though nothing changed.
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE folder_listing SET left_out=NULL")
+        conn.commit()
+        conn.close()
+        with patch.object(index, "_iter_messages", side_effect=AssertionError("parsed the mail file")):
+            stats = self.refresh()
+        self.assertEqual((self.entries(name), len(self.bodies(name))), ([], 2))
+        self.assertEqual((stats.listings[name]["hidden"], stats.listings[name]["left_out"]), (0, 2))
+        self.assertEqual(self.refresh().listings, {})
+
+    def test_an_index_from_before_the_rule_gets_it(self):
+        name = self.folder(TRASH)
+        with patch.object(index, "_left_out", return_value=None):
+            self.refresh()
+        conn = sqlite3.connect(self.db)
+        conn.executescript("ALTER TABLE folder_listing DROP COLUMN left_out; ALTER TABLE folder_listing DROP COLUMN kind;")
+        conn.close()
+        self.refresh()
+        self.assertEqual((self.entries(name), self.record(name)["kind"]), ([], "trash"))
+
+    def test_the_folder_report_says_why_listed_mail_is_not_indexed(self):
+        name = self.folder(JUNK, "Spam")
+        self.refresh()
+        args = cli.parser().parse_args(["folders"])
+        with patch.object(server, "_background_builds", False):
+            shown = cli.render(cli.dispatch(args), args).splitlines()
+        at = shown.index(f"{name}: 2 indexed of 3 in the file · Thunderbird lists 4")
+        self.assertEqual(shown[at + 1:at + 3], [
+            "  1 not indexed: deleted in Thunderbird, in the file until the folder is compacted",
+            "  2 listed and not indexed: no body in the file, and a junk folder is not indexed by headers"])
+        self.assertTrue(any(line.startswith("Mail in a trash or junk folder is indexed only if") for line in shown))
+        listing = server.list_folders()["folders"]
+        self.assertEqual(next(folder for folder in listing if folder["folder"] == name)["listing"],
+                         {"listed": 4, "header_only": 0, "unsettled": 0, "left_out": 2, "kind": "junk"})
 
 
 class EntryTests(ListingFixture):
@@ -966,7 +1063,7 @@ class ReportTests(ListingFixture):
     def test_status_counts_what_the_lists_hid_and_what_has_no_body(self):
         self.refresh()
         report = server.mail_status()["index"]
-        self.assertEqual(report["thunderbird_listing"], {"folders": 1, "header_only": 9, "unsettled": 0})
+        self.assertEqual(report["thunderbird_listing"], {"folders": 1, "header_only": 9, "unsettled": 0, "left_out": 0})
         self.assertEqual(report["skipped_messages"]["deleted"], 8)
         # Compared by count are only the folders that have no list to go by.
         self.assertEqual(report["thunderbird_counts"]["folders_compared"], 1)

@@ -58,14 +58,18 @@ def folder_listings(conn) -> dict[str, dict]:
     because Thunderbird has not downloaded them, and ``unsettled`` how many
     messages of the folder's file are indexed although the list does not
     account for them: deleted mail the list does not prove deleted, or mail
-    that arrived after the list was written. The numbers are those of the
-    last refresh. A folder is left out when the index has no usable list for
+    that arrived after the list was written. A trash or junk folder also has
+    ``kind`` ("trash" or "junk") and ``left_out``, the messages it lists
+    without a body in its file, which get no entry there. The numbers are
+    those of the last refresh. A folder is left out when the index has no usable list for
     it (see index.ensure_listing_schema) or its rows were written again since
     by something that did not apply one.
     """
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='folder_listing'").fetchone():
         return {}
-    return {row["folder"]: {key: row[key] for key in ("listed", "header_only", "unsettled")}
+    return {row["folder"]: {**{key: row[key] for key in ("listed", "header_only", "unsettled")},
+                            **({"left_out": row["left_out"], "kind": row["kind"]}
+                               if "kind" in row.keys() and row["kind"] else {})}
             for row in conn.execute("SELECT l.* FROM folder_listing l JOIN folders f ON f.folder=l.folder"
                                     " AND f.indexed_at IS l.indexed_at WHERE l.listed IS NOT NULL")}
 
@@ -241,7 +245,8 @@ def mail_status(check_network: bool = False, account: str | None = None) -> dict
             # IMAP folders indexed by Thunderbird's own list of their messages; the mail it showed
             # to be deleted is counted above. Headers only: listed there, not downloaded.
             result["index"]["thunderbird_listing"] = {"folders": len(listings), **{
-                key: sum(listing[key] for listing in listings.values()) for key in ("header_only", "unsettled")}}
+                key: sum(listing.get(key, 0) for listing in listings.values())
+                for key in ("header_only", "unsettled", "left_out")}}
             unindexed = sum(count for reason, count in skipped.items() if reason != "deleted")
             if unindexed:
                 result["warnings"].append(f"{unindexed} message(s) could not be indexed; tbmail folders shows where.")
