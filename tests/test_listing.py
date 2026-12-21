@@ -664,7 +664,7 @@ class TrashAndJunkTests(ListingFixture):
         at = shown.index(f"{name}: 2 indexed of 3 in the file · Thunderbird lists 4")
         self.assertEqual(shown[at + 1:at + 3], [
             "  1 not indexed: deleted in Thunderbird, in the file until the folder is compacted",
-            "  2 listed and not indexed: no body in the file, and a junk folder is not indexed by headers"])
+            "  2 listed and not indexed: a junk folder is not indexed by headers"])
         self.assertTrue(any(line.startswith("Mail in a trash or junk folder is indexed only if") for line in shown))
         listing = server.list_folders()["folders"]
         self.assertEqual(next(folder for folder in listing if folder["folder"] == name)["listing"],

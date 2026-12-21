@@ -529,8 +529,8 @@ def _folder_line(folder: dict, indexed: int) -> list[str]:
         if reason == "deleted" and folder.get("removed"):
             lines[-1] += f" ({folder['removed']} of them left the index now)"
     if listing and listing.get("left_out"):
-        lines.append(f"  {listing['left_out']} listed and not indexed: no body in the file, and a {listing['kind']}"
-                     " folder is not indexed by headers")
+        lines.append(f"  {listing['left_out']} listed and not indexed: a {listing['kind']} folder is not indexed"
+                     " by headers")
     if listing and listing["unsettled"]:
         lines.append(f"  {listing['unsettled']} indexed that Thunderbird's list does not account for")
     for item in folder.get("skipped_at", []):
