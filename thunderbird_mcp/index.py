@@ -687,10 +687,12 @@ class _Placement:
     settled: bool
     # Size and modification time of the summary read.
     summary: tuple[int, float]
-    # Stable keys of the messages listed without a body and nowhere with one.
-    # A message in the file that has such a key is the body of a message
-    # Thunderbird lists, whatever its place says: Thunderbird has not noted
-    # the download yet, or has made the summary anew and lost track of it.
+    # Stable keys of the messages listed without a body and nowhere with one,
+    # and of those listed with a body that is not where the summary says; ""
+    # for one without a Message-ID. A message in the file that has such a key
+    # is the body of a message Thunderbird lists, whatever its place says:
+    # Thunderbird has not noted the download yet, has made the summary anew
+    # and lost track of it, or kept a place the file no longer has.
     awaited: set[str] = field(default_factory=set)
 
     def dead(self, offset: int | None) -> bool:
@@ -701,9 +703,18 @@ class _Placement:
         was in the file when the summary was written and was left out because
         it had been removed. One after the last listed message is newer than
         the summary unless the summary is known to be the newer of the two.
-        A message in such a place is deleted unless its key is ``awaited``.
+        A message in such a place is deleted unless ``awaits`` its key.
         """
         return offset is not None and offset not in self.at and (offset < self.top or self.settled)
+
+    def awaits(self, key: str) -> bool:
+        """Whether a message of the file whose stable key is ``key`` may be one Thunderbird lists elsewhere.
+
+        Without a Message-ID the file's copy cannot be told from the one
+        awaited, nor can one whose header Thunderbird reads otherwise (an id
+        without angle brackets): such a message is kept while any is awaited.
+        """
+        return bool(self.awaited) and (key in self.awaited or not key.startswith("mid:"))
 
     def state(self, offset: int | None) -> dict:
         """Read/starred state of the message at ``offset``: Thunderbird's, or unknown if it lists none there."""
@@ -733,13 +744,22 @@ def _listed_at(source, message: Listed) -> int | None:
     belongs to another state of the file (written before a compaction, or
     restored from a backup) gives offsets that lead elsewhere, so the headers
     there must name the listed Message-ID; headers that run past
-    _IDENTITY_MAX_BYTES unchecked do not show it.
+    _IDENTITY_MAX_BYTES unchecked do not show it. A message that Thunderbird
+    before 128 copied into the folder offline (moved to the Trash or marked
+    as junk) was written without a "From " line (CopyStoreMessage): its
+    headers begin at the offset itself, which is then the answer.
     """
-    before = 1 if message.token else 0
-    source.seek(message.token - before)
-    data = source.read(before + _IDENTITY_CHUNK)
-    line = data.find(b"\n", before)
-    if (before and data[:1] != b"\n") or not data.startswith(b"From ", before) or line < 0:
+    source.seek(max(message.token - 1, 0))
+    # From the line break before the message, made up at the file's start.
+    data = (b"" if message.token else b"\n") + source.read(1 + _IDENTITY_CHUNK)
+    if data[:1] != b"\n":
+        return None
+    if data.startswith(b"From ", 1):
+        line = data.find(b"\n", 1)
+    else:
+        # Without a "From " line only the Message-ID itself, not a made-up one, says a message begins here.
+        line = -1 if message.message_id.startswith("md5:") else 0
+    if line < 0:
         return None
     # From the line break that ends the "From " line: a message without
     # headers has its blank line right there.
@@ -752,7 +772,7 @@ def _listed_at(source, message: Listed) -> int | None:
         return None
     if not _is_listed(data[line:end.end() if end else len(data)], message.message_id):
         return None
-    return message.token - before + line + 1
+    return message.token + line
 
 
 def _written_last(path: Path, mtime: float) -> bool:
@@ -790,13 +810,16 @@ def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
     """Thunderbird's listing of an mbox folder, checked against the mail file; None if there is none to go by.
 
     That is the case without a usable summary (see ``folder_listing``) and
-    when any listed message is not where the summary says: the summary is
-    then not of this file, and none of it is trusted.
+    when as many listed messages are not where the summary says as are: the
+    summary is then of another state of the file, and none of it is trusted.
+    Fewer such places are those of bodies Thunderbird no longer has, with the
+    flag that says it has them left behind: those messages are taken as
+    listed without a body, so that any copy of them in the file stays.
     """
     listing = folder_listing(folder.path)
     if listing is None:
         return None
-    at, headers = {}, []
+    at, headers, stale = {}, [], []
     try:
         with open(folder.path, "rb") as source:
             for message in listing.messages:
@@ -806,19 +829,28 @@ def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
                     continue
                 offset = _listed_at(source, message)
                 if offset is None:
-                    return None
-                at[offset] = message
+                    stale.append(message)
+                elif offset == message.token:
+                    # No "From " line: the mbox parser takes it for part of the message before it.
+                    headers.append(message)
+                else:
+                    at[offset] = message
     except (OSError, ValueError, OverflowError):
         # Also a place no file can have: the summary is damaged, and is not used.
+        return None
+    if stale and len(stale) >= sum(message.token is not None for message in listing.messages) - len(stale):
         return None
     # Strictly later: two writes within one tick of the file system's clock say
     # nothing. A summary that ends in an unfinished transaction has the time
     # of that write, and lists what it listed before.
     settled = listing.complete and listing.mtime > folder.mtime and _written_last(folder.path, folder.mtime)
-    awaited = ({"mid:" + _listed_id(message) for message in headers if _listed_id(message)}
-               - {"mid:" + _listed_id(message) for message in at.values()})
-    return _Placement(at, headers, len(listing.messages), max(at, default=-1), settled, (listing.size, listing.mtime),
-                      awaited)
+    def key(message: Listed) -> str:
+        return "mid:" + _listed_id(message) if _listed_id(message) else ""
+    # A body whose place is wrong is awaited even beside a copy in its place: which of them it is cannot be told.
+    awaited = ({key(message) for message in headers} - {key(message) for message in at.values() if key(message)}
+               | {key(message) for message in stale})
+    return _Placement(at, headers + stale, len(listing.messages), max(at, default=-1), settled,
+                      (listing.size, listing.mtime), awaited)
 
 
 def headers_only(row) -> bool:
@@ -896,7 +928,7 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
                 stop = getattr(source, "_stop", None)
             length = stop - offset if offset is not None and stop is not None else None
             if listing is not None and listing.dead(offset) and not (
-                    listing.awaited and _key_at(box, key) in listing.awaited):
+                    listing.awaited and listing.awaits(_key_at(box, key))):
                 audit.skip("deleted")
                 _in_time(deadline)
                 continue
@@ -1184,7 +1216,7 @@ def _apply_listing(conn: sqlite3.Connection, folder: Folder, placement: _Placeme
         _in_time(deadline)
         if row["body_truncated"] == BODY_NOT_DOWNLOADED:
             held[row["stable_key"]].append(row["id"])
-        elif placement.dead(row["source_offset"]) and row["stable_key"] not in placement.awaited:
+        elif placement.dead(row["source_offset"]) and not placement.awaits(row["stable_key"]):
             gone.append(row["id"])
         else:
             bodies.add(row["stable_key"])

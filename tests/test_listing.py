@@ -458,6 +458,86 @@ class DoubtTests(ListingFixture):
         self.assertEqual([row["id"] for row in self.entries()], ids[:1])
 
 
+def bare(number, **storing) -> bytes:
+    """A message as Thunderbird before 128 copied one into a folder offline: no "From " line."""
+    return stored(number, **storing).split(b"\n", 1)[1]
+
+
+class PlaceTests(ListingFixture):
+    """A listed message whose body is not where the summary says."""
+
+    def both_ways(self, mail, text, check):
+        """Index ``mail`` with ``text`` by a parse, and by the listing alone after a parse with another; ``check`` each."""
+        for parsed in (True, False):
+            with self.subTest(parsed=parsed):
+                self.db.unlink(missing_ok=True)
+                self.place(mail=mail, text=text if parsed else summary_text(listed(mail)))
+                if not parsed:
+                    self.refresh()
+                    self.place(text=text)
+                check(self.refresh())
+
+    def test_a_body_thunderbird_no_longer_has_is_listed_by_its_headers_and_the_rest_of_the_list_holds(self):
+        mail = stored(1) + stored(2) + stored(3) + stored(4)
+        # Its place, kept from another state of the file, now lies inside message 3; 2 was deleted.
+        lost = {"key": 9, "flags": OFFLINE | READ, "token": offsets(mail)[2] + 40, "message_id": "lost@example.test",
+                "subject": "Lost body"}
+
+        def check(stats):
+            self.assertEqual(self.subjects(self.bodies()), [f"Generated message {number}" for number in (1, 3, 4)])
+            self.assertEqual([(row["subject"], row["unread"]) for row in self.entries()], [("Lost body", 0)])
+            self.assertEqual(stats.listings[FOLDER] | {"hidden": None},
+                             {"listed": 4, "header_only": 1, "unsettled": 0, "hidden": None})
+            self.assertEqual(self.audit()["skipped"], {"deleted": 1})
+        self.both_ways(mail, summary_text([*listed(mail, keep={1, 3, 4}), lost]), check)
+
+    def test_a_copy_of_a_message_whose_place_is_wrong_stays_wherever_it_lies(self):
+        mail = stored(1) + stored(2) + stored(3) + stored(4)
+
+        def check(stats):
+            # 3 lies before a listed message and is deleted; 2 is listed, though not where the summary says.
+            self.assertEqual(self.subjects(self.bodies()), [f"Generated message {number}" for number in (1, 2, 4)])
+            self.assertEqual(self.entries(), [])
+        self.both_ways(mail, summary_text(listed(mail, keep={1, 2, 4}, m2={"token": offsets(mail)[3] + 40})), check)
+
+    def test_a_copy_without_an_id_the_index_can_read_stays_while_a_message_is_awaited(self):
+        # Thunderbird keeps "odd@example.test" for a header without angle brackets; the index reads no id there.
+        odd = stored(2, mid="odd@example.test").replace(b"<odd@example.test>", b"odd@example.test")
+        mail = stored(1) + odd + stored(3, mid="") + stored(4)
+        kept = lambda stats: self.assertEqual(len(self.bodies()), 4)
+        self.both_ways(mail, summary_text(listed(mail, keep={1, 4}) + [
+            {"key": 9, "flags": OFFLINE, "token": offsets(mail)[3] + 40, "message_id": "odd@example.test"}]), kept)
+        self.both_ways(mail, summary_text(listed(mail, keep={1, 4}) + [
+            {"key": 9, "flags": 0, "message_id": "md5:made-up"}]), kept)
+        # Nothing awaited: both are deleted like any other.
+        self.both_ways(mail, summary_text(listed(mail, keep={1, 4})), lambda stats: self.assertEqual(
+            self.subjects(self.bodies()), ["Generated message 1", "Generated message 4"]))
+
+    def test_a_summary_with_as_many_wrong_places_as_right_ones_is_not_used(self):
+        mail = stored(1) + stored(2) + stored(3) + stored(4)
+        wrong = {"token": offsets(mail)[0] + 40}
+        for changes, used in (({"m2": wrong}, True), ({"m2": wrong, "m3": wrong}, False)):
+            with self.subTest(wrong=len(changes)):
+                self.db.unlink(missing_ok=True)
+                self.place(mail=mail, text=summary_text(listed(mail, **changes)))
+                stats = self.refresh()
+                self.assertEqual(FOLDER in stats.listings, used)
+                self.assertEqual(len(self.bodies()), 4)
+
+    def test_mail_copied_in_without_from_lines_is_listed_by_its_headers(self):
+        # Thunderbird 115 moved 1 and 2 into this folder offline; 3 to 5 came later, and 4 was deleted.
+        mail = bare(1) + bare(2) + stored(3) + stored(4) + stored(5)
+        copied = [{"key": 10 + number, "flags": OFFLINE | READ, "token": token, "subject": f"Generated message {number}",
+                   "message_id": f"generated-{number}@example.test"} for number, token in ((1, 0), (2, len(bare(1))))]
+
+        def check(stats):
+            self.assertEqual(self.subjects(self.bodies()), ["Generated message 3", "Generated message 5"])
+            self.assertEqual(self.subjects(self.entries()), ["Generated message 1", "Generated message 2"])
+            self.assertEqual(stats.listings[FOLDER]["unsettled"], 0)
+        # Numbered by their "From " lines, 3 and 5 are the first and third.
+        self.both_ways(mail, summary_text([*copied, *listed(mail, keep={1, 3})]), check)
+
+
 class EntryTests(ListingFixture):
     def test_an_entry_becomes_the_message_when_its_body_arrives(self):
         mail = stored(1) + stored(2)
