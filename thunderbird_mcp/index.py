@@ -78,6 +78,7 @@ SKIP_EXAMPLES = 20
 # "From " line, and the line is within this many bytes of the file's end.
 LAST_WRITE_SECONDS = 5
 _LAST_MESSAGE_BYTES = 1024 * 1024
+_FROM_LINE_MAX_BYTES = 1024
 SCHEMA_VERSION = 6
 # Lets a search by read/starred state count each folder's messages of unknown
 # state and find the few unread or starred ones without reading every row.
@@ -694,6 +695,10 @@ class _Placement:
     # Thunderbird has not noted the download yet, has made the summary anew
     # and lost track of it, or kept a place the file no longer has.
     awaited: set[str] = field(default_factory=set)
+    # Where the headers begin of messages that a listed message's place leads
+    # to, under another Message-ID than the listed one: Thunderbird may have
+    # read the id otherwise (from a second Message-ID header, say).
+    pointed: set[int] = field(default_factory=set)
 
     def dead(self, offset: int | None) -> bool:
         """Whether the message whose headers begin at ``offset`` lies where one Thunderbird no longer lists would.
@@ -703,9 +708,11 @@ class _Placement:
         was in the file when the summary was written and was left out because
         it had been removed. One after the last listed message is newer than
         the summary unless the summary is known to be the newer of the two.
-        A message in such a place is deleted unless ``awaits`` its key.
+        A message in such a place is deleted unless a listed message's place
+        leads to it (``pointed``) or ``awaits`` its key.
         """
-        return offset is not None and offset not in self.at and (offset < self.top or self.settled)
+        return (offset is not None and offset not in self.at and offset not in self.pointed
+                and (offset < self.top or self.settled))
 
     def awaits(self, key: str) -> bool:
         """Whether a message of the file whose stable key is ``key`` may be one Thunderbird lists elsewhere.
@@ -737,8 +744,9 @@ def _is_listed(headers: bytes, listed_id: str) -> bool:
     return value.removeprefix("<").removesuffix(">") == listed_id
 
 
-def _listed_at(source, message: Listed) -> int | None:
-    """Where the headers of a listed message begin in the open mbox ``source``; None if it is not there.
+def _message_at(source, message: Listed) -> tuple[int, bool] | None:
+    """Where the headers of the message at a listed message's place begin in the open mbox ``source``,
+    and whether they are those of the listed message; None if no message begins there.
 
     The summary gives the offset of the message's "From " line. A summary that
     belongs to another state of the file (written before a compaction, or
@@ -747,7 +755,7 @@ def _listed_at(source, message: Listed) -> int | None:
     _IDENTITY_MAX_BYTES unchecked do not show it. A message that Thunderbird
     before 128 copied into the folder offline (moved to the Trash or marked
     as junk) was written without a "From " line (CopyStoreMessage): its
-    headers begin at the offset itself, which is then the answer.
+    headers begin at the offset itself, and only its Message-ID says so.
     """
     source.seek(max(message.token - 1, 0))
     # From the line break before the message, made up at the file's start.
@@ -768,11 +776,31 @@ def _listed_at(source, message: Listed) -> int | None:
         if not more:
             break  # The file ends inside the headers: they are all there is.
         data += more
-    if end is None and len(data) >= _IDENTITY_MAX_BYTES:
-        return None
-    if not _is_listed(data[line:end.end() if end else len(data)], message.message_id):
-        return None
-    return message.token + line
+    listed = not (end is None and len(data) >= _IDENTITY_MAX_BYTES) and _is_listed(
+        data[line:end.end() if end else len(data)], message.message_id)
+    return (message.token + line, listed) if listed or line else None
+
+
+def _from_time(line: bytes) -> tuple | None:
+    """The time in a "From " line as Thunderbird writes one, "From - Mon Dec 21 08:31:33 2026"; None without one."""
+    return parsedate(b" ".join(line.split()[2:]).decode("ascii", "replace"))
+
+
+def _written_by_thunderbird(source, offset: int | None) -> bool:
+    """Whether the "From " line before the headers at ``offset`` of the open mbox ``source`` is one Thunderbird wrote.
+
+    Before 128 Thunderbird did not escape a line of a message's text that
+    begins with "From " (one real mailbox held 43 such lines). The mbox parser
+    takes one for the start of a message, and what follows it for a message
+    Thunderbird does not list: it is the rest of a listed one.
+    """
+    if source is None or not offset:
+        return False
+    begin = max(0, offset - _FROM_LINE_MAX_BYTES)
+    source.seek(begin)
+    data = source.read(offset - begin)
+    start = data.rfind(b"\n", 0, len(data) - 1) + 1
+    return (start > 0 or not begin) and data.startswith(b"From ", start) and _from_time(data[start:]) is not None
 
 
 def _written_last(path: Path, mtime: float) -> bool:
@@ -797,8 +825,7 @@ def _written_last(path: Path, mtime: float) -> bool:
     at = tail.rfind(b"\nFrom ") + 1
     if not at and (begin or not tail.startswith(b"From ")):
         return False
-    # "From - Mon Dec 21 08:31:33 2026": the time follows the sender.
-    written = parsedate(b" ".join(tail[at:tail.find(b"\n", at)].split()[2:]).decode("ascii", "replace"))
+    written = _from_time(tail[at:tail.find(b"\n", at)])
     try:
         return written is not None and any(
             -1 <= mtime - moment <= LAST_WRITE_SECONDS for moment in (calendar.timegm(written), time.mktime(written)))
@@ -819,7 +846,7 @@ def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
     listing = folder_listing(folder.path)
     if listing is None:
         return None
-    at, headers, stale = {}, [], []
+    at, headers, stale, pointed = {}, [], [], set()
     try:
         with open(folder.path, "rb") as source:
             for message in listing.messages:
@@ -827,9 +854,11 @@ def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
                 if message.token is None:
                     headers.append(message)
                     continue
-                offset = _listed_at(source, message)
-                if offset is None:
+                offset, listed = _message_at(source, message) or (None, False)
+                if not listed:
                     stale.append(message)
+                    if offset is not None:
+                        pointed.add(offset)
                 elif offset == message.token:
                     # No "From " line: the mbox parser takes it for part of the message before it.
                     headers.append(message)
@@ -842,15 +871,17 @@ def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
         return None
     # Strictly later: two writes within one tick of the file system's clock say
     # nothing. A summary that ends in an unfinished transaction has the time
-    # of that write, and lists what it listed before.
-    settled = listing.complete and listing.mtime > folder.mtime and _written_last(folder.path, folder.mtime)
+    # of that write, and lists what it listed before. One with a wrong place
+    # may be of another state of the file, restored from a backup say.
+    settled = (not stale and listing.complete and listing.mtime > folder.mtime
+               and _written_last(folder.path, folder.mtime))
     def key(message: Listed) -> str:
         return "mid:" + _listed_id(message) if _listed_id(message) else ""
     # A body whose place is wrong is awaited even beside a copy in its place: which of them it is cannot be told.
     awaited = ({key(message) for message in headers} - {key(message) for message in at.values() if key(message)}
                | {key(message) for message in stale})
     return _Placement(at, headers + stale, len(listing.messages), max(at, default=-1), settled,
-                      (listing.size, listing.mtime), awaited)
+                      (listing.size, listing.mtime), awaited, pointed)
 
 
 def headers_only(row) -> bool:
@@ -911,10 +942,12 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
         factory=lambda f: email.message_from_binary_file(f, policy=_POLICY),
         create=False,
     )
-    states = None
+    states = lines = None
     try:
         if state:
             states = open(mbox_path, "rb")
+        if listing is not None:
+            lines = open(mbox_path, "rb")
         if start is not None:
             # Appended mail: index the tail without scanning the whole file.
             box._toc = _toc_from(box._file, start, first_key, deadline)
@@ -927,7 +960,7 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
                 offset = getattr(source, "_start", None)
                 stop = getattr(source, "_stop", None)
             length = stop - offset if offset is not None and stop is not None else None
-            if listing is not None and listing.dead(offset) and not (
+            if listing is not None and listing.dead(offset) and _written_by_thunderbird(lines, offset) and not (
                     listing.awaited and listing.awaits(_key_at(box, key))):
                 audit.skip("deleted")
                 _in_time(deadline)
@@ -956,8 +989,9 @@ def _iter_messages(mbox_path: Path, start: int | None = None, first_key: int = 0
             yield parsed
     finally:
         box.close()
-        if states:
-            states.close()
+        for handle in (states, lines):
+            if handle:
+                handle.close()
 
 
 # --- indexing ---------------------------------------------------------------
@@ -1211,20 +1245,29 @@ def _apply_listing(conn: sqlite3.Connection, folder: Folder, placement: _Placeme
     # Two queries, each answered from an index: one over every column would read each message.
     stored = {row[0]: (row[1], row[2]) for row in conn.execute(
         "SELECT id, unread, starred FROM emails WHERE folder=?", (folder.name,))}
-    for row in conn.execute("SELECT id, source_offset, body_truncated, stable_key FROM emails WHERE folder=?",
-                            (folder.name,)).fetchall():
-        _in_time(deadline)
-        if row["body_truncated"] == BODY_NOT_DOWNLOADED:
-            held[row["stable_key"]].append(row["id"])
-        elif placement.dead(row["source_offset"]) and not placement.awaits(row["stable_key"]):
-            gone.append(row["id"])
-        else:
-            bodies.add(row["stable_key"])
-            placed.add(row["source_offset"])
-            unsettled += row["source_offset"] not in placement.at
-            state = tuple(placement.state(row["source_offset"]).values())
-            if state != stored[row["id"]]:
-                states.append((*state, row["id"]))
+    try:
+        lines = open(folder.path, "rb")
+    except OSError:
+        lines = None  # Nothing can be checked, so nothing is deleted.
+    try:
+        for row in conn.execute("SELECT id, source_offset, body_truncated, stable_key FROM emails WHERE folder=?",
+                                (folder.name,)).fetchall():
+            _in_time(deadline)
+            if row["body_truncated"] == BODY_NOT_DOWNLOADED:
+                held[row["stable_key"]].append(row["id"])
+            elif (placement.dead(row["source_offset"]) and not placement.awaits(row["stable_key"])
+                  and _written_by_thunderbird(lines, row["source_offset"])):
+                gone.append(row["id"])
+            else:
+                bodies.add(row["stable_key"])
+                placed.add(row["source_offset"])
+                unsettled += row["source_offset"] not in placement.at
+                state = tuple(placement.state(row["source_offset"]).values())
+                if state != stored[row["id"]]:
+                    states.append((*state, row["id"]))
+    finally:
+        if lines:
+            lines.close()
     if not parsed and len(placement.at.keys() - placed) > _unreadable(conn, folder):
         raise _Unindexed
     entries = []

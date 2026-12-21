@@ -208,7 +208,8 @@ class WrittenSummaryTests(SummaryFixture):
         far = whole.replace(b"{1:^80", b"<(7FFF0=far@example.test)(80000=Far away)>\n{1:^80", 1)
         listing = self.place(text=far.replace(b"[1(^88=0)", b"[1(^88=0)(^83^7FFF0)(^81^80000)", 1))
         self.assertGreater(0x7FFF0, len(far))
-        self.assertEqual((listing.messages[0].message_id, listing.messages[0].subject), ("far@example.test", "Far away"))
+        first = listing.messages[0]
+        self.assertEqual((first.message_id, first.subject), ("far@example.test", "Far away"))
         self.assertIsNone(self.place(text=far.replace(b"[1(^88=0)", b"[1(^88=0)(^83^7FFF1)", 1)))
 
     def test_bytes_lost_between_transactions_are_passed_over_if_no_change_to_the_list_fits_in_them(self):

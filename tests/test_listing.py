@@ -467,7 +467,7 @@ class PlaceTests(ListingFixture):
     """A listed message whose body is not where the summary says."""
 
     def both_ways(self, mail, text, check):
-        """Index ``mail`` with ``text`` by a parse, and by the listing alone after a parse with another; ``check`` each."""
+        """Index ``mail`` with ``text``, by a parse and by the listing alone after a parse; ``check`` each way."""
         for parsed in (True, False):
             with self.subTest(parsed=parsed):
                 self.db.unlink(missing_ok=True)
@@ -513,6 +513,41 @@ class PlaceTests(ListingFixture):
         self.both_ways(mail, summary_text(listed(mail, keep={1, 4})), lambda stats: self.assertEqual(
             self.subjects(self.bodies()), ["Generated message 1", "Generated message 4"]))
 
+    def test_a_message_whose_place_is_right_and_its_id_read_otherwise_stays(self):
+        # Two Message-ID headers: Thunderbird may keep the second, where this index reads the first.
+        twice = stored(2).replace(b"Message-ID: <generated-2@example.test>\n",
+                                  b"Message-ID: <first-2@example.test>\nMessage-ID: <second-2@example.test>\n")
+        mail = stored(1) + twice + stored(3) + stored(4)
+        text = summary_text(listed(mail, keep={1, 2, 4}, m2={"message_id": "second-2@example.test"}))
+
+        def check(stats):
+            self.assertEqual(self.subjects(self.bodies()), [f"Generated message {number}" for number in (1, 2, 4)])
+        self.both_ways(mail, text, check)
+
+    def test_a_summary_with_a_wrong_place_is_not_taken_for_the_newer_file(self):
+        mail = stored(1) + stored(2) + stored(3)
+        lost = {"key": 9, "flags": OFFLINE, "token": offsets(mail)[0] + 40, "message_id": "lost@example.test"}
+
+        def check(stats):
+            # 3 was deleted, or arrived after the summary: only a summary of this very file could tell.
+            self.assertEqual(len(self.bodies()), 3)
+            self.assertEqual(stats.listings[FOLDER]["unsettled"], 1)
+        self.both_ways(mail, summary_text([*listed(mail, keep={1, 2}), lost]), check)
+
+    def test_the_rest_of_a_message_after_a_from_line_in_its_text_stays(self):
+        # Thunderbird before 128 left such a line unescaped: the parser takes it for a message of its own.
+        quoted = stored(2, body="Forwarded below.\n\nFrom the desk of the editor:\n\nThe platypus is back.")
+        mail = stored(1) + quoted + stored(3) + stored(4)
+        pieces = offsets(mail)
+        self.assertEqual(len(pieces), 4)  # The line of text does not begin with "From - ".
+        text = summary_text(listed(mail, keep={1, 2, 4}))
+
+        def check(stats):
+            self.assertEqual(len(self.bodies()), 4)
+            self.assertTrue(any("platypus" in row["body"] for row in self.bodies()))
+            self.assertNotIn("Generated message 3", self.subjects(self.bodies()))
+        self.both_ways(mail, text, check)
+
     def test_a_summary_with_as_many_wrong_places_as_right_ones_is_not_used(self):
         mail = stored(1) + stored(2) + stored(3) + stored(4)
         wrong = {"token": offsets(mail)[0] + 40}
@@ -528,7 +563,8 @@ class PlaceTests(ListingFixture):
         # Thunderbird 115 moved 1 and 2 into this folder offline; 3 to 5 came later, and 4 was deleted.
         mail = bare(1) + bare(2) + stored(3) + stored(4) + stored(5)
         copied = [{"key": 10 + number, "flags": OFFLINE | READ, "token": token, "subject": f"Generated message {number}",
-                   "message_id": f"generated-{number}@example.test"} for number, token in ((1, 0), (2, len(bare(1))))]
+                   "message_id": f"generated-{number}@example.test"}
+                  for number, token in ((1, 0), (2, len(bare(1))))]
 
         def check(stats):
             self.assertEqual(self.subjects(self.bodies()), ["Generated message 3", "Generated message 5"])
