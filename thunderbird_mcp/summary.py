@@ -69,6 +69,10 @@ _POSITION = re.compile(rb"\s*!\s*[0-9A-Fa-f]+")
 _GROUP = re.compile(rb"@\$\$\{([0-9A-Fa-f]+)\{@")
 _GROUP_END = re.compile(rb"@\$\$\}(~~|[0-9A-Fa-f]+)\}@")
 _ESCAPE = re.compile(rb"\\(\r\n|[\s\S])|\$([0-9A-Fa-f]{2})")
+_ZEROS = re.compile(rb"\0+")
+# Fewer bytes than the shortest transaction that can change a table: its two
+# marks and a table's head, "@$${1{@" "{1:^80 {(s=9)}}" "@$$}1}@".
+_HOLE_MAX = 28
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +215,13 @@ class _Reader:
                     raise _Unreadable("a transaction that was given up, or closed by another's mark")
                 self._content(start.end(), finish.start(), grouped=True)
                 pos = finish.end()
+            elif mark == 0 and not grouped and (hole := _ZEROS.match(data, pos, end)).end() - pos <= _HOLE_MAX:
+                # Zeros where Thunderbird had written something that did not reach
+                # the disk, and went on writing after it: one summary had an empty
+                # transaction's room zeroed. Too few to have held a change to the
+                # list. Thunderbird's own reader refuses such a file when it next
+                # opens it (morkParser::ReadContent).
+                pos = hole.end()
             else:
                 raise _Unreadable("unexpected byte")
             if pos > end:

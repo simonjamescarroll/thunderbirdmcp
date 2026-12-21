@@ -211,6 +211,20 @@ class WrittenSummaryTests(SummaryFixture):
         self.assertEqual((listing.messages[0].message_id, listing.messages[0].subject), ("far@example.test", "Far away"))
         self.assertIsNone(self.place(text=far.replace(b"[1(^88=0)", b"[1(^88=0)(^83^7FFF1)", 1)))
 
+    def test_bytes_lost_between_transactions_are_passed_over_if_no_change_to_the_list_fits_in_them(self):
+        whole = summary_text([{"key": 1, "flags": 0}, {"key": 2, "flags": 0}])
+        later = b"\n@$${3{@\n[1:^80(^88=5)]\n@$$}3}@\n"
+        # An empty transaction that never reached the disk: Thunderbird went on writing after it.
+        lost = b"\n@$${2{@\n@$$}2}@\n"
+        listing = self.place(text=whole + b"\0" * len(lost) + later)
+        self.assertEqual([(message.key, message.unread, message.starred) for message in listing.messages],
+                         [(1, 0, 1), (2, 1, 0)])
+        # Room enough for a transaction that takes a message off the list; or inside a transaction.
+        removal = b"\n@$${2{@\n{1:^80 {(s=9)} -2}\n@$$}2}@\n"
+        for text in (whole + b"\0" * len(removal) + later, whole + b"\0" * 29 + later,
+                     whole + later.replace(b"\n[1:", b"\n" + b"\0" * 4 + b"[1:"), whole + b"\0" * 4 + b"x" + later):
+            self.assertIsNone(self.place(text=text), text[len(whole):])
+
     def test_text_that_never_ends_is_given_up_at_once(self):
         whole = summary_text([{"key": key, "flags": 0} for key in range(1, 400)])
         started = time.monotonic()
