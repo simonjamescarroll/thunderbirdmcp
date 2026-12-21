@@ -14,7 +14,9 @@ from email.utils import parsedate
 from pathlib import Path
 from unittest.mock import patch
 
-from thunderbird_mcp import freshness, index, summary
+import numpy as np
+
+from thunderbird_mcp import cli, freshness, index, messages, search, server, summary
 from test_state import StateFixture
 from test_summary import FIXTURES, HAS_RE, OFFLINE, READ, STARRED, summary_text
 
@@ -529,6 +531,145 @@ class RefreshTests(ListingFixture):
         self.assertEqual((len(self.bodies()), len(self.entries())), (33, 0))
         self.refresh()
         self.assertEqual((len(self.bodies()), len(self.entries())), (27, 6))
+
+
+class ToolTests(ListingFixture):
+    """What the tools make of state from the listing and of entries without a body."""
+
+    def test_search_by_state_covers_imap_folders_that_have_a_listing(self):
+        self.place("first_sync")
+        self.refresh()
+        result = self.find(starred=True, deduplicate_threads=False)
+        self.assertEqual(self.found(result), ["<both@example.test>", "<starred@example.test>",
+                                              "<synthetic-003@example.test>"])
+        self.assertEqual([(row["unread"], row["starred"]) for row in result["results"]
+                          if "synthetic" in row["message_id"]], [(True, True)])
+        state = result["diagnostics"]["state"]
+        # The fixture's other IMAP folder has an empty summary: it alone is left out, and named as a part.
+        self.assertTrue(state["notice"].startswith("Not searched: 1 folder(s) of account1. "), state["notice"])
+        self.assertIn("search_live_email(starred=True)", state["notice"])
+        self.assertEqual((state["excluded_accounts"], state["excluded_messages"], state["searched_messages"]),
+                         (["account1"], 2, 44))
+        scoped = self.find(unread=True, folder="Listed", deduplicate_threads=False, limit=100)
+        self.assertNotIn("notice", scoped)
+        self.assertNotIn("error", scoped)
+        # 40 listed, nine of them read; mail without a body is found by its state as well.
+        self.assertEqual(scoped["count"], 31)
+        self.assertIn("<synthetic-014@example.test>", self.found(scoped))
+        args = cli.parser().parse_args(["search", "--starred", "--keyword", "--folder", "Listed"])
+        self.assertTrue(cli.render(cli.dispatch(args), args).startswith("1 matches"))
+
+    def test_a_summary_change_alone_reaches_a_search_by_state(self):
+        mail = stored(1) + stored(2)
+        self.place(mail=mail, text=summary_text(listed(mail)))
+        self.refresh()
+        self.assertEqual(self.find(starred=True, folder="Listed")["count"], 0)
+        self.place(text=summary_text(listed(mail, m2={"flags": OFFLINE | STARRED})))
+        result = self.find(starred=True, folder="Listed")
+        self.assertEqual(self.found(result), ["<generated-2@example.test>"])
+        self.assertTrue(result["freshness"]["current"])
+
+    def test_mail_not_in_the_summary_yet_is_left_out_of_a_search_by_state_and_counted(self):
+        mail = stored(1) + stored(2) + stored(3)
+        self.place(mail=mail, text=summary_text(listed(mail, keep={1})), settled=False)
+        self.refresh()
+        result = self.find(unread=True, folder="Listed", deduplicate_threads=False)
+        self.assertEqual(self.found(result), ["<generated-1@example.test>"])
+        state = result["diagnostics"]["state"]
+        self.assertEqual((state["searched_messages"], state["unknown_messages"]), (1, 2))
+        self.assertIn("2 are in IMAP folders and not in Thunderbird's own list of them", state["note"])
+        # Without the filter all three are found, as ever.
+        self.assertEqual(self.find("wombat", folder="Listed", deduplicate_threads=False)["count"], 3)
+
+    def test_mail_without_a_body_is_found_by_its_headers_and_says_so(self):
+        self.place("first_sync")
+        self.refresh()
+        result = self.find("synthetic 011", folder="Listed")
+        (row,) = result["results"]
+        # The snippet shows where the words were found: in the subject, since there is no body.
+        self.assertEqual((row["subject"], row["from"], row["date"], row["snippet"]),
+                         ("Synthetic message 011 about topic-4", "Sender 11 <sender11@example.test>", "2026-05-29",
+                          "»Synthetic« message »011« about topic-4"))
+        self.assertIs(row["body_downloaded"], False)
+        self.assertEqual(self.found(self.find(sender="sender12@example.test")), ["<synthetic-012@example.test>"])
+        self.assertEqual(self.found(self.find(recipient="copy13@example.test")), ["<synthetic-013@example.test>"])
+        # Messages 28 to 40 are of that day; 31 and 32 have no body.
+        of_the_day = self.find(folder="Listed", since="2026-05-30", until="2026-05-30", limit=100)
+        self.assertEqual((of_the_day["count"], sum(row.get("body_downloaded") is False for row in of_the_day["results"])),
+                         (13, 2))
+        # A message with its body does not carry the mark, and words of a body find no entry without one.
+        self.assertNotIn("body_downloaded", self.find("synthetic 010", folder="Listed")["results"][0])
+        self.assertEqual(self.found(self.find('"body-token-011"')), [])
+        args = cli.parser().parse_args(["search", "synthetic", "011", "--keyword", "--folder", "Listed"])
+        rendered = cli.render(cli.dispatch(args), args)
+        self.assertIn("\n  Headers only: Thunderbird has not downloaded this message's body\n", rendered)
+        self.assertEqual(rendered.count("Headers only"), 1)
+
+    def test_reading_mail_without_a_body_says_what_is_missing(self):
+        self.place("first_sync")
+        self.refresh()
+        entry = next(row for row in self.entries() if "synthetic-011@" in row["message_id"])
+        message = server.get_email(id=entry["id"])
+        self.assertEqual((message["body"], message["body_truncated"], message["body_downloaded"]), ("", False, False))
+        self.assertIn("has not downloaded its body", message["notice"])
+        self.assertEqual((message["subject"], message["to"], message["cc"]),
+                         ("Synthetic message 011 about topic-4", "Reader <reader@example.test>",
+                          "Copy 11 <copy11@example.test>"))
+        args = cli.parser().parse_args(["read", str(entry["id"])])
+        rendered = cli.render(cli.dispatch(args), args)
+        self.assertIn("[Thunderbird lists this message but has not downloaded its body", rendered)
+        self.assertNotIn("Body truncated", rendered)
+        # The summary keeps no Reply-To: a reply could go to the wrong address.
+        with self.assertRaisesRegex(ValueError, "reply headers are unavailable"):
+            server.draft_reply(reference=message["reference"], body="Thanks")
+        for read in (lambda: messages.export_email(entry["id"], self.root / "out.eml"),
+                     lambda: messages.list_attachments(entry["id"])):
+            with self.assertRaisesRegex(LookupError, "has not downloaded its body"):
+                read()
+        self.assertFalse((self.root / "out.eml").exists())
+        thread = server.get_thread(reference=message["reference"], include_bodies=True)["messages"]
+        self.assertEqual([(item["body"], item["body_truncated"], item["body_downloaded"]) for item in thread],
+                         [("", False, False)])
+        # A message with its body reads as before.
+        whole = server.get_email(id=self.bodies()[0]["id"])
+        self.assertNotIn("body_downloaded", whole)
+        self.assertNotIn("notice", whole)
+
+    def test_a_copy_with_its_body_stands_for_the_message(self):
+        mail = stored(1)
+        entry = {"key": 3, "flags": 0, "message_id": "generated-3@example.test", "subject": "Generated message 3",
+                 "sender": "Sender 3 <sender3@example.test>"}
+        self.place(mail=mail, text=summary_text([*listed(mail), entry]))
+        self.refresh()
+        # Indexed after the entry, so with a higher id: the same message, with its body, in another folder.
+        other = stored(3)
+        self.place(mail=other, text=summary_text([{**listed(other)[0], "key": 3}]), folder="Archive")
+        self.refresh()
+        self.assertEqual(len(self.entries()), 1)
+        reference = "thunderbird://message/mid%3A%3Cgenerated-3%40example.test%3E"
+        message = server.get_email(reference=reference)
+        self.assertEqual((message["folder"], message["body"].strip()),
+                         ("imap.example.test-1/Archive", "Generated body 3 wombat."))
+        self.assertEqual(message["copies"], ["imap.example.test-1/Archive", FOLDER])
+        (row,) = self.find('"generated message 3"')["results"]
+        self.assertEqual(row["folder_path"], "imap.example.test-1/Archive")
+        self.assertNotIn("body_downloaded", row)
+        (item,) = server.get_thread(reference=reference)["messages"]
+        self.assertNotIn("body_downloaded", item)
+        self.assertEqual(messages.export_email(reference, self.root / "out.eml")["reference"], reference)
+
+        embedded = {}
+
+        class Model:
+            def embed(self, documents, batch_size=64):
+                embedded.update(dict.fromkeys(documents))
+                return [np.array([1, 0], dtype=np.float32) for _ in documents]
+        with patch.object(search, "_embedder", return_value=Model()):
+            search.embed_missing(progress=None, db_path=self.db)
+            self.assertEqual(len([doc for doc in embedded if "Generated message 3" in doc]), 1)
+            self.assertTrue(any("Generated body 3 wombat" in doc for doc in embedded))
+            # Nothing is left to do, also not for the entry that has no body.
+            self.assertEqual(search.embed_missing(progress=None, db_path=self.db), 0)
 
 
 if __name__ == "__main__":

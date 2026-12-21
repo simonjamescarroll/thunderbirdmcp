@@ -102,7 +102,8 @@ def parser() -> argparse.ArgumentParser:
     search.add_argument("--live-inbox", action="store_true",
                         help="Also list matching INBOX mail on the server that is newer than the local index")
     search.add_argument("--subject", help="Subject filter (live search only)")
-    # Locally these cover Local Folders and POP3 mail; IMAP state needs --live.
+    # Locally these cover Local Folders, POP3 and IMAP folders whose Thunderbird summary
+    # could be read; the search names what it left out, and --live covers that.
     flags = search.add_mutually_exclusive_group()
     flags.add_argument("--unread", action="store_true", default=None, help="Find unread messages")
     flags.add_argument("--read", action="store_false", dest="unread", help="Find read messages")
@@ -516,7 +517,9 @@ def _message(message: dict) -> str:
     for key, title in (("subject", "Subject"), ("date", "Date"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("account_id", "Account"), ("folder", "Folder"), ("reference", "Reference"), ("id", "ID")):
         if message.get(key) not in (None, "", []):
             lines.append(f"{title}: {_safe(message[key])}")
-    if "body" in message:
+    if message.get("body_downloaded") is False:
+        lines.extend(("", "[" + _safe(message.get("notice") or "Body not downloaded by Thunderbird.") + "]"))
+    elif "body" in message:
         lines.extend(("", _safe(message["body"])))
     if message.get("body_truncated"):
         lines.append("\n[Body truncated; use tbmail export for the original.]")
@@ -551,6 +554,8 @@ def render(result: dict, args: argparse.Namespace) -> str:
         for row in result.get("results", []):
             lines.append(f"\n{_safe(row.get('id') or '')}  {_safe(row.get('date', ''))}  {_safe(row.get('subject', ''))}")
             lines.append(f"  From: {_safe(row.get('from', row.get('sender', '')))} · {_safe(row.get('folder', ''))}")
+            if row.get("body_downloaded") is False:
+                lines.append("  Headers only: Thunderbird has not downloaded this message's body")
             if row.get("snippet"):
                 lines.append("  " + _safe(row["snippet"]).replace("\n", " "))
             if row.get("reference"):

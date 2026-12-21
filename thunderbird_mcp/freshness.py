@@ -273,8 +273,10 @@ def live_inbox(query: str = "", *, account: str | None = None, sender: str | Non
                     raise TimeoutError("Live INBOX time limit reached")
                 prefix = outgoing.account_config(account_id)["account_prefix"]
                 # A future-dated message must not hide everything that follows.
-                newest = conn.execute("SELECT max(date_ts) FROM emails WHERE substr(folder,1,?)=? AND date_ts<=?",
-                                      (len(prefix), prefix, int(time.time()))).fetchone()[0] or 0
+                # Mail with its body: what Thunderbird lists by headers alone is still to be had from the server.
+                newest = conn.execute("SELECT max(date_ts) FROM emails WHERE substr(folder,1,?)=? AND date_ts<=?"
+                                      " AND body_truncated<>?", (len(prefix), prefix, int(time.time()),
+                                                                 index.BODY_NOT_DOWNLOADED)).fetchone()[0] or 0
                 lower = max([newest, *lower_bounds])
                 page = live.search_email(
                     query, limit=min(limit, LIVE_LIMIT), folder="INBOX", account=account_id,
@@ -284,8 +286,9 @@ def live_inbox(query: str = "", *, account: str | None = None, sender: str | Non
                 found = [row for row in page["results"]
                          if (not row["date"] or dt.datetime.fromisoformat(row["date"]).timestamp() > newest)
                          and not (row["message_id"] and conn.execute(
-                             "SELECT 1 FROM emails WHERE message_id=? AND substr(folder,1,?)=? LIMIT 1",
-                             (row["message_id"], len(prefix), prefix)).fetchone())]
+                             "SELECT 1 FROM emails WHERE message_id=? AND substr(folder,1,?)=?"
+                             " AND body_truncated<>? LIMIT 1",
+                             (row["message_id"], len(prefix), prefix, index.BODY_NOT_DOWNLOADED)).fetchone())]
                 results.extend(found)
                 entry.update(count=len(found), newer_than=_iso(newest))
             except Exception as exc:  # One account's failure never hides another's mail.

@@ -808,6 +808,17 @@ def _placement(folder: Folder, deadline: float | None) -> _Placement | None:
     return _Placement(at, headers, len(listing.messages), max(at, default=-1), settled, (listing.size, listing.mtime))
 
 
+def headers_only(row) -> bool:
+    """Whether an indexed row is the entry of a message Thunderbird lists without a body."""
+    return row["body_truncated"] == BODY_NOT_DOWNLOADED
+
+
+NOT_DOWNLOADED_NOTICE = (
+    "Thunderbird lists this message but has not downloaded its body, so only its sender, recipients, subject and "
+    "date are in the local index. Open it in Thunderbird, or let Thunderbird download the folder for offline "
+    "use, and refresh; live search (search_live_email, `tbmail search --live`) reads it from the server.")
+
+
 def _header_entry(message: Listed) -> ParsedMessage:
     """What is indexed of a message Thunderbird lists without a body: the headers its summary keeps."""
     sender, to, cc = decoded(message.sender), decoded(message.recipients), decoded(message.cc)

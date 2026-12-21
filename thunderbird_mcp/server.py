@@ -147,8 +147,12 @@ def search_email(
     account limits the search to one account. sender/recipient/folder are
     substring matches ("INBOX" finds every account's Inbox and subfolders).
     since and until accept ISO dates; until includes that whole day.
-    unread/starred cover Local Folders and POP3 only; use search_live_email
-    for IMAP accounts.
+    unread/starred cover Local Folders, POP3 and the IMAP folders whose list
+    of messages Thunderbird keeps in a readable summary file; notice and
+    diagnostics.state say what was left out, and search_live_email covers it.
+    A result with body_downloaded false is mail Thunderbird lists but has not
+    downloaded: it was found by its sender, recipients, subject or date, and
+    has no body or attachment text here.
     Empty query lists recent mail, one result per message. A query with words
     returns one result per conversation (more_in_conversation counts the rest);
     deduplicate_threads=False lists every matching message.
@@ -251,7 +255,9 @@ def get_email(id: int | None = None, reference: str | None = None,
     Returns sender, recipients, reply headers, body, and a durable reference.
     Live IMAP references read from the account bound to the reference.
     body_truncated reports a cut body; raise max_body_chars (up to 50000) only
-    when the rest is needed.
+    when the rest is needed. body_downloaded false means Thunderbird lists the
+    message but has not downloaded it: body is empty, notice says what to do,
+    and there is no Reply-To to answer by.
     """
     return _messages.get_email(id=id, reference=reference, max_body_chars=max_body_chars)
 
