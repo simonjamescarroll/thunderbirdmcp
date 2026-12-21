@@ -32,12 +32,13 @@ def _value(text: str) -> bytes:
                     else b"$%02X" % byte for byte in text.encode())
 
 
-def summary_text(messages, count=None, legacy=False) -> bytes:
+def summary_text(messages, count=None, legacy=False, flags=None) -> bytes:
     """A small summary in Thunderbird's format that lists ``messages``, each a dict of Listed fields.
 
     ``count`` is the message count the folder's own row gives, the true one
     by default; ``legacy`` gives a body's place the way summaries from before
-    Thunderbird 115 do.
+    Thunderbird 115 do; ``flags`` are the folder's own, which the row then
+    gives as well.
     """
     rows = []
     for message in messages:
@@ -49,7 +50,8 @@ def summary_text(messages, count=None, legacy=False) -> bytes:
             cells += b"(^9C=%x)" % message["token"] if legacy else b"(^BE=%d)" % message["token"]
         rows.append(b"  [%X%s]\n" % (message["key"], cells))
     return (_HEAD + b"{1:^80 {(k^96:c)(s=9)} \n" + b"".join(rows) + b"}\n"
-            + b"{1:^9F {(k^A0:c)(s=9)} \n  [1(^A1=%x)]}\n" % (len(rows) if count is None else count))
+            + b"{1:^9F {(k^A0:c)(s=9)} \n  [1(^A1=%x)%s]}\n" % (len(rows) if count is None else count,
+                                                               b"" if flags is None else b"(flags=%x)" % flags))
 
 
 class SummaryFixture(unittest.TestCase):
@@ -166,6 +168,13 @@ class WrittenSummaryTests(SummaryFixture):
         first, second = listing.messages
         self.assertEqual((first.key, first.token, first.subject, first.unread), (7, 0, "Budget (draft) $5 \\ née", 0))
         self.assertEqual((second.key, second.token, second.starred, second.unread), (9, None, 1, 1))
+
+    def test_the_folders_own_flags_are_read(self):
+        self.assertEqual(self.place(text=summary_text([], flags=0x40082014)).folder_flags, 0x40082014)
+        self.assertIsNone(self.place(text=summary_text([])).folder_flags)
+        # Captured from Thunderbird: its Trash, and an inbox.
+        self.assertEqual(self.place("trash").folder_flags & 0x100, 0x100)
+        self.assertEqual(self.place("first_sync").folder_flags & 0x40000100, 0)
 
     def test_an_emptied_folder_lists_nothing(self):
         self.assertEqual(self.place(text=summary_text([])).messages, ())
