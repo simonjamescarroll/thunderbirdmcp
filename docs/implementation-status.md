@@ -200,10 +200,17 @@ Message-ID that Thunderbird still lists, each beside another copy that stays
 indexed. Each Message-ID Thunderbird lists has an entry with it, but nine
 whose header the index reads no id from, which are indexed without one, and
 every folder holds as many entries as Thunderbird lists, but five that also
-hold the 35 pieces of split messages, counted as not accounted for. 27,522
-entries were made of headers, nearly all in the Trash and junk folders, whose
-mail Thunderbird keeps on the server. The first refresh of the copied index
-took 6.1 s with a peak of 120 MB.
+hold the 35 pieces of split messages, counted as not accounted for. That run
+made 27,522 entries of headers, all but one in the trash and junk folders,
+whose mail Thunderbird keeps on the server; they crowded ordinary searches
+(for one word 18 of the first 20 results were such entries from the trash).
+Those two folders now get no entries made of headers, as Thunderbird's own
+global search leaves them out: a refresh of the same copy left 52,674
+messages indexed, one of them by its headers, with 27,521 messages listed in
+the trash and junk folders reported as not indexed, and none of the first 20
+results of six ordinary queries came from those folders. A refresh of an
+index the earlier build had made removed its 27,521 entries there. The first
+refresh of the copied 0.7.2 index took 7 s with a peak of 119 MB.
 
 Not checked: Thunderbird 115, 128 or a current release, running; macOS and
 Windows; mailboxes other than one. One hole is known and accepted: a profile copied

@@ -705,6 +705,15 @@ the mail file. Three things follow:
   reads it from the server, and once Thunderbird downloads it the entry becomes
   the full message and keeps its ID. A reply to such an entry is refused, since
   the summary keeps no Reply-To.
+- **Except in the trash and junk folders.** There only mail with its body in
+  the file is indexed, as before: thousands of headers of junk and deleted
+  mail would crowd every search, and Thunderbird's own global search leaves
+  those folders out too. A folder counts as one by the Trash or Junk flag
+  Thunderbird keeps in its summary, whatever it is called; only a summary
+  without flags falls back to the usual names (Trash, Deleted Items, Junk,
+  Spam and the like). `tbmail folders` says how many messages such a folder
+  lists without indexing them, and `list_folders` gives them as `left_out`
+  with `kind`. Entries an earlier build made there are removed.
 
 A change that touches the summary alone (a deletion, a flag, new mail on the
 server) is picked up by the next refresh, at search time too, without parsing
@@ -727,7 +736,8 @@ list proves it gone:
   copied into the folder offline, as when moving it to the Trash or marking
   it as junk, has no "From " line; it is found at its place by its
   Message-ID, but this index cannot read it out of the file, so it too is
-  listed by its headers;
+  listed by its headers (outside the trash and junk folders, where it is not
+  indexed, as before);
 - the message lies before a listed one, or the summary is the newer of the
   two files, ends with a finished transaction, has no place that leads
   elsewhere, and the mail file was last modified when its last message was
@@ -789,10 +799,13 @@ Limits, plainly:
 ```text
 mail.example.org/INBOX: 34 indexed of 42 in the file · 9 more listed by headers only (body not downloaded) · Thunderbird lists 43
   8 not indexed: deleted in Thunderbird, in the file until the folder is compacted
+mail.example.org/Deleted Items: 1453 indexed · Thunderbird lists 8312
+  6859 listed and not indexed: a trash folder is not indexed by headers
 ```
 
 `list_folders` returns the same as `in_file`, `skipped` and `listing`
-(`listed`, `header_only`, `unsettled`); `messages` counts the entries made of
+(`listed`, `header_only`, `unsettled`, and `left_out` and `kind` for a trash
+or junk folder); `messages` counts the entries made of
 headers too. `tbmail reindex` prints each folder it parsed and each folder
 whose list alone changed, with how many messages left the index, and
 `tbmail status` totals the entries without a body and the unsettled mail in

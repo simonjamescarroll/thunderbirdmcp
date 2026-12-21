@@ -46,8 +46,13 @@ Thunderbird's own list of each folder.
   web page says so. Its body and attachments are not searchable locally and
   cannot be exported, and a reply to it is refused because the summary keeps no
   Reply-To. When Thunderbird downloads the message the entry becomes the full
-  message and keeps its ID. A copy of the message that has its body, in any
-  folder, stands for it in results, by reference, in a conversation and for its
+  message and keeps its ID. Not in the trash and junk folders, known by the
+  Trash or Junk flag Thunderbird keeps in the summary (by the usual names
+  only where it keeps none): there only mail with its body in the file is
+  indexed, as Thunderbird's own global search leaves those folders out, and
+  `tbmail folders` and `list_folders` (`left_out`, `kind`) say how many
+  messages are listed there without being indexed. A copy of the message
+  that has its body, in any folder, stands for it in results, by reference, in a conversation and for its
   embedding.
 - **A change to the summary alone is picked up** (a deletion, a flag, new mail
   on the server) by full and search-time refreshes without parsing the mail
@@ -63,7 +68,7 @@ Thunderbird's own list of each folder.
   downloaded) · Thunderbird lists 43` with `8 not indexed: deleted in
   Thunderbird` below, where 0.7.2 said "Thunderbird lists 43 (1 more: not
   downloaded)". `list_folders` returns `listing` (`listed`, `header_only`,
-  `unsettled`); `messages` includes the entries made of headers. `reindex`
+  `unsettled`, and `left_out` and `kind` for a trash or junk folder); `messages` includes the entries made of headers. `reindex`
   also reports folders whose list alone changed (`folders_listing_applied`,
   `removed`), and `tbmail status` has `index.thunderbird_listing`. Folders
   without a usable list keep the comparison with Thunderbird's count
@@ -81,9 +86,10 @@ Thunderbird's own list of each folder.
   mail, and read-only on one real mailbox of 29 IMAP folders (54,309
   messages) with Thunderbird 140 running; Thunderbird 115 and 128 in source
   only; no macOS or Windows yet.
-- A message Thunderbird 115 or older copied into a folder offline (to the
-  Trash or the junk folder) has no "From " line and is indexed by its
-  headers only, though its body is in the file.
+- A message Thunderbird 115 or older copied into a folder offline has no
+  "From " line. In the trash and junk folders it is not indexed, as before;
+  elsewhere it is indexed by its headers only and said to have no body
+  downloaded, though its body is in the file.
 - IMAP accounts kept as mbox only. Maildir stores, Exchange and news are
   indexed as before, and so is any folder whose summary cannot be used.
 - The list is as current as Thunderbird's last save of it: with Thunderbird
