@@ -1,0 +1,81 @@
+// <!-- <mdb:mork:z v="1.4"/> -->
+< <(a=c)> // (f=iso-8859-1)
+  (B8=ns:msg:db:table:kind:pending)(B9=pseudoHdr)
+  (BA=ns:msg:db:row:scope:ops:all)(BB=ns:msg:db:table:kind:ops)(BC=op)
+  (BD=msgKey)(BE=opFlags)(BF=newFlags)(C0=srcFolderURI)(C1=srcMsgKey)
+  (C2=storeToken)(C3=gloda-id)(80=ns:msg:db:row:scope:msgs:all)
+  (81=subject)(82=sender)(83=message-id)(84=references)(85=recipients)
+  (86=date)(87=size)(88=flags)(89=priority)(8A=label)(8B=numLines)
+  (8C=ccList)(8D=bccList)(8E=msgThreadId)(8F=threadId)(90=threadFlags)
+  (91=threadNewestMsgDate)(92=children)(93=unreadChildren)
+  (94=threadSubject)(95=msgCharSet)(96=ns:msg:db:table:kind:msgs)
+  (97=ns:msg:db:table:kind:thread)(98=ns:msg:db:table:kind:allthreads)
+  (99=ns:msg:db:row:scope:threads:all)(9A=threadParent)(9B=threadRoot)
+  (9C=msgOffset)(9D=offlineMsgSize)(9E=uidOnServer)
+  (9F=ns:msg:db:row:scope:dbfolderinfo:all)
+  (A0=ns:msg:db:table:kind:dbfolderinfo)(A1=numMsgs)(A2=numNewMsgs)
+  (A3=folderSize)(A4=expungedBytes)(A5=folderDate)(A6=highWaterKey)
+  (A7=mailboxName)(A8=UIDValidity)(A9=totPendingMsgs)
+  (AA=unreadPendingMsgs)(AB=expiredMark)(AC=version)(AD=forceReparse)
+  (AE=fixedBadRefThreading)(AF=onlineName)(B0=userSortOrder)
+  (B1=folderName)(B2=indexingPriority)(B3=dateReceived)
+  (B4=ProtoThreadFlags)(B5=keywords)(B6=sender_name)
+  (B7=ns:msg:db:row:scope:pending:all)>
+<(92=ffffff80)(8C=6a195bd0)(81=0)(80=1)>
+[1:m(^9B^92)(^8F^92)(^91^8C)(^90=0)(^92=1)(^93=1)]
+<(A3=ffffff7f)(9B=6a190770)>[2:m(^9B^A3)(^8F^A3)(^91^9B)(^90=0)(^92=1)
+    (^93=1)]
+<(B1=ffffff7e)(A9=6a18f960)>[3:m(^9B^B1)(^8F^B1)(^91^A9)(^90=0)(^92=1)
+    (^93=1)]
+
+<(86=Sender 13 <sender13@example.test>)(87=Reader <reader@example.test>)
+  (88=Copy 13 <copy13@example.test>)(89
+    =Synthetic message 013 about topic-6)(8A=synthetic-013@example.test)
+  (8B=)(8D=utf-8)(8E=1fc53)(8F=ffffffff)(91
+    =0|Sender 13 <sender13@example.test>)(96=80)(97
+    =Sender 7 <sender7@example.test>)(98=Copy 7 <copy7@example.test>)
+  (99==?UTF-8?B?UmV1bmnDs24gc2ludMOpdGljYSBjb24gw7EgeSDigqw=?=)(9A
+    =synthetic-007@example.test)(9C=292)(9F=2c5)(A0=f)(A1
+    =0|Sender 7 <sender7@example.test>)(A2=3a)(A5
+    =Sender 6 <sender6@example.test>)(A6=Copy 6 <copy6@example.test>)
+  (A7=Synthetic message 006 about topic-6)(A8=synthetic-006@example.test)
+  (AA=244)(B3=744)(AD=277)(AE=e)(AF=0|Sender 6 <sender6@example.test>)
+  (B0=3b)>
+{1:^80 {(k^96:c)(s=9)} 
+  [FFFFFF80(^88=0)(^82^86)(^85^87)(^8C^88)(^81^89)(^83^8A)(^84=)(^B3^8C)
+    (^86^8C)(^89=1)(^95^8D)(^87^8E)(^9A^8F)(^8E^92)(^B4=0)(^B5=)(^B6^91)
+    (^B9=1)]
+  [FFFFFF7F(^88=80)(^82^97)(^85^87)(^8C^98)(^81^99)(^83^9A)(^84=)(^B3^9B)
+    (^86^9B)(^89=1)(^95^8D)(^87^9C)(^9A^8F)(^8E^A3)(^B4=0)(^C2=0)(^9D^9F)
+    (^8B=f)(^B5=)(^B6^A1)(^C3=3a)(^B9=1)]
+  [FFFFFF7E(^88=80)(^82^A5)(^85^87)(^8C^A6)(^81^A7)(^83^A8)(^84=)(^B3^A9)
+    (^86^A9)(^89=1)(^95^8D)(^87^AA)(^9A^8F)(^8E^B1)(^B4=0)(^C2^B3)(^9D^AD)
+    (^8B=e)(^B5=)(^B6^AF)(^C3=3b)(^B9=1)]}
+{FFFFFF7E:^80 {(k^97:c)(s=9)3:m } FFFFFF7E }
+{FFFFFF7F:^80 {(k^97:c)(s=9)2:m } FFFFFF7F }
+{FFFFFF80:^80 {(k^97:c)(s=9)1:m } FFFFFF80 }
+{FFFFFFFD:^99 {(k^98:c)(s=9)} [FFFFFF80(^94^89)]
+  [FFFFFF7F(^94^99)]
+  [FFFFFF7E(^94^A7)]}
+
+<(82=Trash)(93=10082114)(B2=3)>
+{1:^9F {(k^A0:c)(s=9u)} 
+  [1(^AC=1)(^AD=0)(^AE=1)(^AF^82)(^88^93)(^A7^82)(^A1=3)(^A2=3)(^A6^92)]}
+
+<(94=8)(95=imap://reader@127.0.0.1/INBOX)(90=d)(9D=7)(AB=6)>
+{1:^BA {(k^BB:c)(s=9)} 
+  [FFFFFF80(^BD^92)(^BF=0)(^BC=8)(^C0^95)(^C1=d)]
+  [FFFFFF7F(^BD^A3)(^BF=80)(^BC=8)(^C0^95)(^C1=7)]
+  [FFFFFF7E(^BD^B1)(^BF=80)(^BC=8)(^C0^95)(^C1=6)]}
+
+@$${B{@
+< <(a=c)> // (f=iso-8859-1)
+  (C4=account)(C5=junkscore)(C6=imapFlags)>
+{-1:^B7 {(k^B8:c)(s=9)} 
+  [-1(^83^A8)(^82^A5)(^85^87)(^8C^A6)(^81^A7)(^84=)(^B3^A9)(^86^A9)
+    (^95^8D)(^B6^AF)(^C3=3b)(^9D^AD)(^C2^B3)(^88=80)(^89=1)]
+  [-2(^83^9A)(^82^97)(^85^87)(^8C^98)(^81^99)(^84=)(^B3^9B)(^86^9B)
+    (^95^8D)(^B6^A1)(^C3=3a)(^9D^9F)(^C2=0)(^88=80)(^89=1)]
+  [-3(^83^8A)(^82^86)(^85^87)(^8C^88)(^81^89)(^84=)(^B3^8C)(^86^8C)
+    (^95^8D)(^B6^91)(^89=1)]}
+@$$}B}@

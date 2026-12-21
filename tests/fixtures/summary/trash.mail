@@ -1,0 +1,37 @@
+From - Mon Dec 21 08:34:57 2026
+X-Mozilla-Status: 0001
+X-Mozilla-Status2: 00000000
+From: Sender 7 <sender7@example.test>
+To: Reader <reader@example.test>
+Cc: Copy 7 <copy7@example.test>
+Subject: =?UTF-8?B?UmV1bmnDs24gc2ludMOpdGljYSBjb24gw7EgeSDigqw=?=
+Date: Fri, 29 May 2026 03:26:40 -0000
+Message-ID: <synthetic-007@example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+This is synthetic body number 7. Marker body-token-007.
+This is synthetic body number 7. Marker body-token-007.
+This is synthetic body number 7. Marker body-token-007.
+This is synthetic body number 7. Marker body-token-007.
+This is synthetic body number 7. Marker body-token-007.
+This is synthetic body number 7. Marker body-token-007.
+
+From - Mon Dec 21 08:34:57 2026
+X-Mozilla-Status: 0001
+X-Mozilla-Status2: 00000000
+From: Sender 6 <sender6@example.test>
+To: Reader <reader@example.test>
+Cc: Copy 6 <copy6@example.test>
+Subject: Synthetic message 006 about topic-6
+Date: Fri, 29 May 2026 02:26:40 -0000
+Message-ID: <synthetic-006@example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+This is synthetic body number 6. Marker body-token-006.
+This is synthetic body number 6. Marker body-token-006.
+This is synthetic body number 6. Marker body-token-006.
+This is synthetic body number 6. Marker body-token-006.
+This is synthetic body number 6. Marker body-token-006.
+
