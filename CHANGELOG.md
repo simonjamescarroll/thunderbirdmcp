@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-12-21
 
 Mail deleted in Thunderbird leaves the search without compacting the folder,
 read and starred filters work for IMAP, and mail Thunderbird has not downloaded
