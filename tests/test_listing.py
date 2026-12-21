@@ -228,6 +228,13 @@ class CapturedFolderTests(ListingFixture):
         self.assertEqual(self.audit(), {"in_file": 28})
         self.assertEqual((self.record()["listed"], self.record()["header_only"]), (33, 5))
 
+    def test_mail_moved_into_a_folder_by_thunderbird(self):
+        # Thunderbird's Trash after three deletions: it copied the two messages it had, and lists the third.
+        self.place("trash")
+        self.refresh()
+        self.assertEqual((numbers(self.bodies()), numbers(self.entries())), ([6, 7], [13]))
+        self.assertEqual(self.record()["unsettled"], 0)
+
     def test_a_summary_of_another_state_of_the_file_is_not_trusted(self):
         # Thunderbird compacted the folder; the summary beside it is the one from before.
         self.place("deleted_and_new", mail_capture="compacted")
@@ -296,6 +303,21 @@ class DoubtTests(ListingFixture):
         os.utime(path, (path.stat().st_mtime + index.LAST_WRITE_SECONDS + 1,) * 2)
         self.refresh()
         self.assertEqual(len(self.bodies()), 2)
+
+    def test_the_file_time_is_held_against_the_last_from_line_in_utc_and_in_local_time(self):
+        path = self.place(mail=stored(1) + stored(2, written="Mon Dec 21 09:00:00 2026"), text=b"")
+        # Thunderbird 128 and later write the time in UTC, 115 wrote local time.
+        written = parsedate("Mon Dec 21 09:00:00 2026")
+        utc, local = calendar.timegm(written), time.mktime(written)
+        for moment, expected in ((utc, True), (utc + index.LAST_WRITE_SECONDS, True), (local + 1, True),
+                                 (utc + index.LAST_WRITE_SECONDS + 1, False), (utc + 86400, False),
+                                 (utc - 86400, False)):
+            self.assertIs(index._written_last(path, moment), expected, moment - utc)
+        path.write_bytes(stored(1) + b"From nobody at any time\n\nA line.\n")
+        self.assertFalse(index._written_last(path, utc))
+        path.write_bytes(b"no mail here")
+        self.assertFalse(index._written_last(path, utc))
+        self.assertFalse(index._written_last(path.with_name("Absent"), utc))
 
     def test_summaries_that_cannot_be_used(self):
         mail = stored(1) + stored(2) + stored(3)
