@@ -277,6 +277,10 @@ class Folder:
     mtime: float
     # Whether Thunderbird writes read/starred changes into this folder's files.
     keeps_state: bool = False
+    # Size and modification time of the folder's summary file, for an mbox of
+    # an IMAP account: there the summary, not the mail file, says which
+    # messages are deleted, read or starred, and which have no body yet.
+    summary: tuple[int, float] | None = None
 
 
 _PREF = re.compile(r'^user_pref\(("(?:[^"\\]|\\.)*"),\s*(.+)\);$')
@@ -418,9 +422,9 @@ def _server_directory(profile: Path, prefs: dict, server: str) -> Path | None:
 _STATE_IN_FILES = frozenset({"none", "pop3", "rss"})
 
 
-def state_directories(profile: Path, prefs: dict) -> dict[Path, bool]:
-    """Each account's mail directory, and whether read/starred state is kept in its files."""
-    kept = {}
+def account_types(profile: Path, prefs: dict) -> dict[Path, set]:
+    """Each account's mail directory, and the types of the accounts that keep their mail in it."""
+    types: dict[Path, set] = {}
     # Only mail.server.<id>.<name>: a longer key such as mail.server.<id>.auth.type
     # is another preference, and says nothing about the account's type.
     servers = {parts[2] for parts in (key.split(".") for key in prefs)
@@ -430,10 +434,9 @@ def state_directories(profile: Path, prefs: dict) -> dict[Path, bool]:
         directory = _server_directory(profile, prefs, server)
         if directory is not None:
             kind = prefs.get(f"mail.server.{server}.type")
-            # Two accounts sharing a directory: trust it only if both keep state.
-            # An account whose type is missing or not a known string keeps none.
-            kept[directory] = kept.get(directory, True) and isinstance(kind, str) and kind in _STATE_IN_FILES
-    return kept
+            # Two accounts can share a directory. A type that is missing or not a string is None.
+            types.setdefault(directory, set()).add(kind if isinstance(kind, str) else None)
+    return types
 
 
 def _folder_name(profile: Path, mbox: Path, stores: list[tuple[Path, str]] | None = None) -> str:
@@ -458,7 +461,7 @@ def discover_folders(profile: Path, *, files: bool = True) -> list[Folder]:
     file exists — that is exactly how Thunderbird marks a real mail folder, and
     it cleanly skips .msf/.dat/.sbd and other metadata.
     """
-    from .maildir import discover, is_maildir
+    from .maildir import MaildirFolder, discover, is_maildir
     folders: list[Folder] = []
     prefs = _readable_prefs(profile)  # Parsed once: this runs before every search.
     stores = mail_stores(profile, prefs)
@@ -485,18 +488,25 @@ def discover_folders(profile: Path, *, files: bool = True) -> list[Folder]:
                 folders.append(Folder(name=_folder_name(profile, mbox, stores), path=mbox,
                                       size=st.st_size, mtime=st.st_mtime))
     folders.extend(discover(profile, stores, files=files))
-    kept, known = state_directories(profile, prefs), {}
-    for folder in folders if any(kept.values()) else ():
+    types, known = account_types(profile, prefs), {}
+    for folder in folders if types else ():
         parent = folder.path.parent
         if parent not in known:
             try:
                 resolved = parent.resolve()
             except (OSError, RuntimeError):
-                known[parent] = False
+                known[parent] = {None}
             else:
                 # The nearest account directory above the folder decides.
-                known[parent] = next((kept[above] for above in (resolved, *resolved.parents) if above in kept), False)
-        folder.keeps_state = known[parent]
+                known[parent] = next((types[above] for above in (resolved, *resolved.parents) if above in types), {None})
+        # Shared by two accounts, a directory is trusted only for what holds for both.
+        folder.keeps_state = known[parent] <= _STATE_IN_FILES
+        if known[parent] == {"imap"} and not isinstance(folder, MaildirFolder):
+            try:
+                summary = os.stat(str(folder.path) + ".msf")
+            except OSError:
+                continue  # Gone since the directory was listed: the folder has none.
+            folder.summary = (summary.st_size, summary.st_mtime)
     folders.sort(key=lambda f: f.name.lower())
     return folders
 
