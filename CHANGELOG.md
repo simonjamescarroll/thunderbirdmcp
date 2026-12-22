@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A locked keyring no longer makes the web app restart without end.** Every
+  failed start could leak a file descriptor in `gnome-keyring-daemon`, which
+  after about a thousand of them filled the system log. The systemd unit now
+  waits 30 seconds between starts and stops after 100 in a day, and the web app
+  says that the keyring is locked instead of printing a traceback. Copy the
+  updated `systemd/mail-search.service` to install it.
+
 ## 0.8.0 — 2026-12-21
 
 Mail deleted in Thunderbird leaves the search without compacting the folder,

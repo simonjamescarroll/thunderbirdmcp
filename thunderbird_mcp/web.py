@@ -11,6 +11,7 @@ from pathlib import Path
 
 import keyring
 import uvicorn
+from keyring.errors import KeyringLocked
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
@@ -29,7 +30,10 @@ PAGE = Path(__file__).with_name("web.html")
 
 
 def _password() -> str:
-    pw = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
+    try:
+        pw = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
+    except KeyringLocked:
+        raise SystemExit("The system keyring is locked. Unlock it, then start the mail web app again.") from None
     if not pw:
         pw = secrets.token_urlsafe(12)
         keyring.set_password(KEYRING_SERVICE, KEYRING_USER, pw)
