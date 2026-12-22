@@ -5,7 +5,10 @@
 [Unit]
 Description=Mail search web app (local Thunderbird index)
 After=network-online.target
-StartLimitIntervalSec=0
+# gnome-keyring-daemon can leak a file descriptor each time a start finds the keyring locked,
+# and floods the system log once it reaches its limit of 1024. Keep retries well below that.
+StartLimitIntervalSec=1d
+StartLimitBurst=100
 
 [Service]
 Type=simple
@@ -17,7 +20,7 @@ Environment=MAIL_WEB_PORT=3458
 ExecStart=%h/.local/bin/uv run --locked thunderbird-mail-web
 # Restart after transient startup failures.
 Restart=always
-RestartSec=5
+RestartSec=30
 
 [Install]
 WantedBy=default.target

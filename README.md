@@ -854,6 +854,9 @@ each completed run and run the existing authenticated web app. The web app loads
 no external page assets and renders mail as plain text. It has keyboard navigation
 (`/`, `j`, `k`, `o`) and optional cross-encoder reranking. Web credentials use the
 `thunderbird-mail-web` keyring service. The supplied service binds to loopback.
+It gives up after 100 starts in a day, for example while the keyring stays locked;
+after unlocking it, run `systemctl --user reset-failed mail-search.service` and
+`systemctl --user start mail-search.service`.
 To use a private network address, set `MAIL_WEB_HOST` in a local systemd override.
 Adjust `WorkingDirectory` if the checkout is outside `~/projects/thunderbirdmcp`.
 
